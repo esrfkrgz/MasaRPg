@@ -1,0 +1,229 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, ScrollText } from 'lucide-react';
+import {
+  SettlementId,
+  WorldEvent,
+  WorldEventKind,
+} from './economySimulation';
+
+type EventFilter = 'all' | 'trade' | 'governance' | 'alerts';
+
+interface WorldEventsPanelProps {
+  events: WorldEvent[];
+  economyVersion: number;
+  onSelectSettlement?: (id: SettlementId) => void;
+  className?: string;
+}
+
+const KIND_META: Record<
+  WorldEventKind,
+  { label: string; colorClass: string }
+> = {
+  trade_depart: { label: 'Sevkiyat', colorClass: 'text-sky-300' },
+  trade_arrive: { label: 'Teslimat', colorClass: 'text-emerald-300' },
+  policy_change: { label: 'Yönetim', colorClass: 'text-amber-300' },
+  season_change: { label: 'Mevsim', colorClass: 'text-indigo-300' },
+  stock_alert: { label: 'Ambar', colorClass: 'text-rose-300' },
+  civic: { label: 'Şehir', colorClass: 'text-teal-300' },
+  raid: { label: 'Baskın', colorClass: 'text-red-400' },
+};
+
+const FILTER_OPTIONS: { id: EventFilter; label: string }[] = [
+  { id: 'all', label: 'Tümü' },
+  { id: 'trade', label: 'Ticaret' },
+  { id: 'governance', label: 'Yönetim' },
+  { id: 'alerts', label: 'Uyarı' },
+];
+
+export function WorldEventsPanel({
+  events,
+  economyVersion,
+  onSelectSettlement,
+  className = '',
+}: WorldEventsPanelProps) {
+  const [open, setOpen] = useState(true);
+  const [filter, setFilter] = useState<EventFilter>('all');
+  const [seenEventId, setSeenEventId] = useState<number>(
+    events[0]?.id ?? 0
+  );
+
+  const latestEventId = events[0]?.id ?? 0;
+
+  useEffect(() => {
+    if (open && latestEventId > seenEventId) {
+      setSeenEventId(latestEventId);
+    }
+  }, [open, latestEventId, seenEventId, economyVersion]);
+
+  const unreadCount = useMemo(() => {
+    void economyVersion;
+    if (open) return 0;
+    let count = 0;
+    for (const ev of events) {
+      if (ev.id > seenEventId) count++;
+      else break;
+    }
+    return count;
+  }, [events, open, seenEventId, economyVersion]);
+
+  const filteredEvents = useMemo(() => {
+    void economyVersion;
+    if (filter === 'all') return events;
+    if (filter === 'trade') {
+      return events.filter(
+        (ev) => ev.kind === 'trade_depart' || ev.kind === 'trade_arrive'
+      );
+    }
+    if (filter === 'governance') {
+      return events.filter(
+        (ev) =>
+          ev.kind === 'policy_change' ||
+          ev.kind === 'season_change' ||
+          ev.kind === 'civic'
+      );
+    }
+    return events.filter(
+      (ev) => ev.kind === 'stock_alert' || ev.kind === 'raid'
+    );
+  }, [events, filter, economyVersion]);
+
+  if (!open) {
+    return (
+      <div className={className}>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+            setSeenEventId(latestEventId);
+          }}
+          className="flex items-center gap-2 rounded-lg bg-[#12161b]/88 hover:bg-[#1a2028] backdrop-blur-md border border-white/15 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <ScrollText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span>Dünya Olayları</span>
+          <span aria-hidden="true" className="text-slate-500">
+            ·
+          </span>
+          <span
+            className={`font-mono tabular-nums text-[11px] ${
+              unreadCount > 0 ? 'text-amber-300 font-semibold' : 'text-slate-400'
+            }`}
+          >
+            {unreadCount > 0 ? `+${unreadCount} yeni` : `${events.length}`}
+          </span>
+          <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <section
+      aria-label="Dünya Olayları"
+      className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className}`}
+    >
+      {/* Header Row */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <ScrollText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <h2 className="text-xs font-semibold tracking-wide text-slate-100 whitespace-nowrap">
+            Dünya Olayları
+          </h2>
+          <span aria-hidden="true" className="text-slate-500">
+            ·
+          </span>
+          <span className="font-mono tabular-nums text-[11px] text-slate-400">
+            {filteredEvents.length}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          aria-label="Dünya olayları panelini kapat"
+          title="Paneli daralt"
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <span>Gizle</span>
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Category Filter Tabs */}
+      <div className="flex items-center gap-1 px-3 py-1.5 border-b border-white/10 bg-[#0d1116]/60 shrink-0">
+        {FILTER_OPTIONS.map((opt) => {
+          const active = filter === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setFilter(opt.id)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                active
+                  ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Scrollable Chronological Feed (newest on top) */}
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-white/5">
+        {filteredEvents.length === 0 ? (
+          <div className="px-4 py-6 text-xs text-slate-400 text-center">
+            Bu kategoride henüz kaydedilmiş bir olay yok.
+          </div>
+        ) : (
+          filteredEvents.map((ev) => {
+            const meta = KIND_META[ev.kind];
+            const clickable = Boolean(ev.settlementId && onSelectSettlement);
+            return (
+              <div
+                key={ev.id}
+                onClick={
+                  clickable && ev.settlementId
+                    ? () => onSelectSettlement?.(ev.settlementId!)
+                    : undefined
+                }
+                role={clickable ? 'button' : undefined}
+                tabIndex={clickable ? 0 : undefined}
+                onKeyDown={
+                  clickable && ev.settlementId
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectSettlement?.(ev.settlementId!);
+                        }
+                      }
+                    : undefined
+                }
+                className={`px-3.5 py-2.5 space-y-1 transition-colors ${
+                  clickable
+                    ? 'hover:bg-white/[0.04] cursor-pointer focus-visible:outline-none focus-visible:bg-white/[0.06]'
+                    : ''
+                }`}
+              >
+                <div className="flex items-baseline justify-between gap-2 text-[10px]">
+                  <span className={`font-semibold ${meta.colorClass}`}>
+                    {meta.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                    {ev.timestampLabel}
+                  </span>
+                </div>
+                <div className="text-xs font-medium text-slate-100 leading-snug">
+                  {ev.title}
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  {ev.detail}
+                </p>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+}

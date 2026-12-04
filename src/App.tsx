@@ -1,0 +1,1343 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Castle,
+  Check,
+  Copy,
+  Flame,
+  Hexagon,
+  Minus,
+  Paintbrush,
+  PawPrint,
+  Plus,
+  RotateCcw,
+  SquareDashedMousePointer,
+  Trash2,
+  Trees,
+  Waves,
+  Wheat,
+} from 'lucide-react';
+import { drawAnimatedCaravans } from './caravanAnimation';
+import { drawAnimatedSeabirds } from './seabirdAnimation';
+import { WaterField, buildWaterField, drawAnimatedWater } from './waterAnimation';
+import { CityDetailView } from './CityDetailView';
+import {
+  BASE_MINUTES_PER_REAL_SEC,
+  GameSpeed,
+  INITIAL_GAME_MINUTES,
+  getDayNightLighting,
+  getGameCalendar,
+} from './gameTime';
+import { drawWorldDayNightAtmosphere } from './nightLighting';
+import {
+  CloudShadowField,
+  createCloudShadowField,
+  drawCloudShadows,
+  stepCloudShadowField,
+} from './cloudShadows';
+import { TimeHud } from './TimeHud';
+import { WorldEventsPanel } from './WorldEventsPanel';
+import { HexInspectorPanel } from './HexInspectorPanel';
+import {
+  HexClusterSummary,
+  WorldHexEnvironment,
+  buildWorldHexEnvironment,
+  evaluateHexCluster,
+} from './hexEnvironment';
+import {
+  SettlementId,
+  WorldEconomyState,
+  createInitialWorldEconomy,
+  stepWorldEconomy,
+} from './economySimulation';
+import {
+  MergedMapZone,
+  buildFeatheredPatchCanvas,
+  drawMapPatch,
+  drawZoneFloatingLabel,
+  getMergedCityZone,
+  getMergedRegionZone,
+  isPointInsideMergedZone,
+  traceMergedBoundary,
+} from './cityPatch';
+import {
+  GRID_COLS,
+  GRID_ROWS,
+  HEX_RADIUS,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  getHexVertices,
+  getHexesInRect,
+  hexKey,
+  hexToCenter,
+  parseHexKey,
+  pixelToHex,
+  sortHexKeys,
+} from './mapGrid';
+import { NAMED_REGIONS, WALLED_CITIES } from './worldData';
+
+const MAP_IMAGE_URL =
+  '/assets/aistudio/world_map_north_sea_v3.jpg';
+
+type SelectTool = 'brush' | 'box';
+
+interface BoxDragState {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  mode: 'add' | 'remove';
+}
+
+function drawHexPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius = HEX_RADIUS
+) {
+  const verts = getHexVertices(cx, cy, radius);
+  ctx.beginPath();
+  ctx.moveTo(verts[0][0], verts[0][1]);
+  for (let i = 1; i < 6; i++) {
+    ctx.lineTo(verts[i][0], verts[i][1]);
+  }
+  ctx.closePath();
+}
+
+export default function App() {
+  const [gridVisible, setGridVisible] = useState(false);
+  const [tool, setTool] = useState<SelectTool>('brush');
+  const [selectedHexes, setSelectedHexes] = useState<Set<string>>(() => new Set());
+  const [selectedZoneIds, setSelectedZoneIds] = useState<Set<string>>(() => new Set());
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
+  const [activeCityId, setActiveCityId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [gameSpeed, setGameSpeed] = useState<GameSpeed>(0);
+  const [displayedMinutes, setDisplayedMinutes] = useState<number>(
+    INITIAL_GAME_MINUTES
+  );
+  const [economyVersion, setEconomyVersion] = useState<number>(0);
+
+  const gameMinutesRef = useRef<number>(INITIAL_GAME_MINUTES);
+  const gameSpeedRef = useRef<GameSpeed>(0);
+  const economyRef = useRef<WorldEconomyState>(createInitialWorldEconomy());
+  const waterAnimSecRef = useRef<number>(0);
+  const trafficAnimSecRef = useRef<number>(0);
+  const flickerSecRef = useRef<number>(0);
+  const cloudFieldRef = useRef<CloudShadowField>(
+    createCloudShadowField(MAP_WIDTH, MAP_HEIGHT)
+  );
+
+  const calendar = useMemo(
+    () => getGameCalendar(displayedMinutes),
+    [displayedMinutes]
+  );
+
+  useEffect(() => {
+    gameSpeedRef.current = gameSpeed;
+  }, [gameSpeed]);
+
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
+  const [patchCanvases, setPatchCanvases] = useState<
+    Record<string, HTMLCanvasElement>
+  >({});
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseGridCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterFieldRef = useRef<WaterField | null>(null);
+
+  const dragModeRef = useRef<'add' | 'remove' | null>(null);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const boxDragRef = useRef<BoxDragState | null>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const [boxPreview, setBoxPreview] = useState<BoxDragState | null>(null);
+
+  // Unified merged territories: cities + roads/named regions
+  const mergedZones = useMemo<MergedMapZone[]>(
+    () => [
+      ...WALLED_CITIES.map((city) => getMergedCityZone(city)),
+      ...NAMED_REGIONS.map((region) => getMergedRegionZone(region)),
+    ],
+    []
+  );
+
+  const hexKeyToZone = useMemo(() => {
+    const map = new Map<string, MergedMapZone>();
+    for (const zone of mergedZones) {
+      for (const k of zone.hexKeys) {
+        map.set(k, zone);
+      }
+    }
+    return map;
+  }, [mergedZones]);
+
+  const activeCity = useMemo(
+    () => WALLED_CITIES.find((c) => c.id === activeCityId) ?? null,
+    [activeCityId]
+  );
+
+  const hoveredZone = useMemo(
+    () => mergedZones.find((z) => z.id === hoveredZoneId) ?? null,
+    [mergedZones, hoveredZoneId]
+  );
+
+  const hexEnv = useMemo<WorldHexEnvironment>(
+    () => buildWorldHexEnvironment(mapImage, mergedZones),
+    [mapImage, mergedZones]
+  );
+
+  const hexEnvRef = useRef<WorldHexEnvironment>(hexEnv);
+  useEffect(() => {
+    hexEnvRef.current = hexEnv;
+  }, [hexEnv]);
+
+  // Load base world map & all feathered 3D patches (cities + roads) once
+  useEffect(() => {
+    const img = new Image();
+    img.src = MAP_IMAGE_URL;
+    img.onload = () => {
+      try {
+        waterFieldRef.current = buildWaterField(img);
+      } catch {
+        waterFieldRef.current = null;
+      }
+      setMapImage(img);
+    };
+
+    WALLED_CITIES.forEach((city) => {
+      const pImg = new Image();
+      pImg.src = city.patch.imageUrl;
+      pImg.onload = () => {
+        const feathered = buildFeatheredPatchCanvas(
+          pImg,
+          city.id,
+          city.patch.featherEdges,
+          city.patch.featherShape
+        );
+        setPatchCanvases((prev) => ({ ...prev, [city.id]: feathered }));
+      };
+    });
+
+    NAMED_REGIONS.forEach((region) => {
+      if (region.patch) {
+        const pImg = new Image();
+        pImg.src = region.patch.imageUrl;
+        pImg.onload = () => {
+          const feathered = buildFeatheredPatchCanvas(
+            pImg,
+            region.id,
+            region.patch?.featherEdges,
+            region.patch?.featherShape,
+            region.patch?.corridorPath,
+            region.patch?.corridorRadius
+          );
+          setPatchCanvases((prev) => ({ ...prev, [region.id]: feathered }));
+        };
+      }
+      region.extraPatches?.forEach((extra, idx) => {
+        const key = `${region.id}__extra_${idx}`;
+        const eImg = new Image();
+        eImg.src = extra.imageUrl;
+        eImg.onload = () => {
+          const feathered = buildFeatheredPatchCanvas(
+            eImg,
+            key,
+            extra.featherEdges,
+            extra.featherShape,
+            extra.corridorPath,
+            extra.corridorRadius
+          );
+          setPatchCanvases((prev) => ({ ...prev, [key]: feathered }));
+        };
+      });
+    });
+  }, []);
+
+  // Pre-render hex grid onto offscreen canvas: omit interior lines inside all merged zones
+  const getBaseGridCanvas = useCallback(() => {
+    if (baseGridCanvasRef.current) {
+      return baseGridCanvasRef.current;
+    }
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = MAP_WIDTH;
+    offscreen.height = MAP_HEIGHT;
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return offscreen;
+
+    // 1. Regular unmerged hexes
+    ctx.beginPath();
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        if (hexKeyToZone.has(hexKey(col, row))) continue;
+        const { x, y } = hexToCenter(col, row);
+        const verts = getHexVertices(x, y, HEX_RADIUS);
+        ctx.moveTo(verts[0][0], verts[0][1]);
+        for (let i = 1; i < 6; i++) {
+          ctx.lineTo(verts[i][0], verts[i][1]);
+        }
+        ctx.closePath();
+      }
+    }
+
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(10, 16, 22, 0.34)';
+    ctx.stroke();
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.stroke();
+
+    // 2. Single unified outer boundary around each merged zone (no internal dividing hex lines)
+    for (const zone of mergedZones) {
+      traceMergedBoundary(ctx, zone.boundaryLoops);
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = 'rgba(10, 16, 22, 0.65)';
+      ctx.stroke();
+
+      ctx.lineWidth = 1.9;
+      ctx.strokeStyle =
+        zone.zoneType === 'city'
+          ? zone.id === 'yesilkoru'
+            ? 'rgba(134, 239, 172, 0.85)'
+            : zone.id === 'camliyuva'
+              ? 'rgba(251, 146, 60, 0.88)'
+              : 'rgba(253, 224, 71, 0.8)'
+          : zone.zoneType === 'village'
+            ? 'rgba(253, 230, 138, 0.86)'
+            : zone.zoneType === 'farmland'
+              ? 'rgba(190, 242, 100, 0.82)'
+              : zone.zoneType === 'river'
+                ? 'rgba(56, 189, 248, 0.88)'
+                : zone.zoneType === 'lair'
+                  ? 'rgba(248, 113, 113, 0.84)'
+                  : 'rgba(251, 191, 114, 0.82)';
+      ctx.stroke();
+    }
+
+    baseGridCanvasRef.current = offscreen;
+    return offscreen;
+  }, [hexKeyToZone, mergedZones]);
+
+  const computeWorldTransform = useCallback(
+    (viewW: number, viewH: number, targetZoom = zoom, targetPan = pan) => {
+      const fitScale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
+      const scale = fitScale * targetZoom;
+      const offsetX = (viewW - MAP_WIDTH * scale) / 2 + targetPan.x;
+      const offsetY = (viewH - MAP_HEIGHT * scale) / 2 + targetPan.y;
+      return { scale, offsetX, offsetY, fitScale };
+    },
+    [zoom, pan]
+  );
+
+  const clampPan = useCallback(
+    (nextPan: { x: number; y: number }, targetZoom: number) => {
+      const stage = stageRef.current;
+      if (!stage || targetZoom <= 1) return { x: 0, y: 0 };
+      const viewW = stage.clientWidth;
+      const viewH = stage.clientHeight;
+      const fitScale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
+      const scaledW = MAP_WIDTH * fitScale * targetZoom;
+      const scaledH = MAP_HEIGHT * fitScale * targetZoom;
+      const maxX = Math.max(0, (scaledW - viewW) / 2 + 80);
+      const maxY = Math.max(0, (scaledH - viewH) / 2 + 80);
+      return {
+        x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
+        y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
+      };
+    },
+    []
+  );
+
+  const drawWorldMap = useCallback((
+    waterSec: number,
+    trafficSec: number,
+    flickerSec: number,
+    gameMinutes: number
+  ) => {
+    const canvas = canvasRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = stage.clientWidth;
+    const cssH = stage.clientHeight;
+    if (cssW === 0 || cssH === 0) return;
+
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#0d1317';
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    const { scale, offsetX, offsetY } = computeWorldTransform(cssW, cssH);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    // 1. Base untouched terrain map
+    if (mapImage && mapImage.complete && mapImage.naturalWidth > 0) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(mapImage, 0, 0, MAP_WIDTH, MAP_HEIGHT);
+    }
+
+    // 2. Seamlessly integrated 3D cities
+    for (const city of WALLED_CITIES) {
+      drawMapPatch(ctx, city.patch, patchCanvases[city.id] ?? null);
+    }
+
+    // 3. Seamlessly integrated 3D roads & regional features
+    for (const region of NAMED_REGIONS) {
+      if (region.patch) {
+        drawMapPatch(ctx, region.patch, patchCanvases[region.id] ?? null);
+      }
+      region.extraPatches?.forEach((extra, idx) => {
+        const key = `${region.id}__extra_${idx}`;
+        drawMapPatch(ctx, extra, patchCanvases[key] ?? null);
+      });
+    }
+
+    const hourFloat = (gameMinutes % (24 * 60)) / 60;
+    const lighting = getDayNightLighting(hourFloat);
+
+    // 3a. Live animated coastal crashing surf, lake wavelets & painted sea sparkles
+    if (mapImage && mapImage.complete && mapImage.naturalWidth > 0) {
+      drawAnimatedWater(ctx, waterFieldRef.current, waterSec);
+    }
+
+    // 3b. Live animated merchant caravans, carts, walkers & lake boats
+    drawAnimatedCaravans(ctx, trafficSec, 0);
+
+    // 3c. Coastal seabird flock soaring over the eastern sea stack & cliff headland
+    drawAnimatedSeabirds(ctx, waterSec);
+
+    // 3d. Soft drifting cloud shadows sweeping organically across terrain, water & settlements
+    drawCloudShadows(ctx, cloudFieldRef.current, lighting);
+
+    // 3e. Smooth dawn / golden sunset / luminous moonlit-night grading & warm settlement lights
+    drawWorldDayNightAtmosphere(ctx, MAP_WIDTH, MAP_HEIGHT, lighting, flickerSec);
+
+    // 3f. Emit only warm lantern halos on moving caravans, carts & boats above the night wash
+    if (lighting.lanternIntensity > 0.05) {
+      drawAnimatedCaravans(ctx, trafficSec, lighting.lanternIntensity, true);
+    }
+
+    const getLiveZoneSubtitle = (zone: MergedMapZone): string | undefined => {
+      const zoneSummary = hexEnvRef.current.zoneSummaries.get(zone.id);
+      if (zone.city) {
+        const sim = economyRef.current.settlements[zone.city.id as SettlementId];
+        if (!sim) return undefined;
+        const popLabel = zone.city.populationUnit
+          ? `${sim.population.toLocaleString('tr-TR')} ${zone.city.populationUnit}`
+          : `${sim.population.toLocaleString('tr-TR')} Nüfus`;
+        const areaText = zoneSummary
+          ? ` · ${zoneSummary.areaKm2.toFixed(0)} km²`
+          : '';
+        return `${popLabel} · ${zone.city.race}${areaText}`;
+      }
+      if (zoneSummary) {
+        return `${zoneSummary.areaKm2.toFixed(0)} km² · ${zone.subtitle}`;
+      }
+      return undefined;
+    };
+
+    // 4. When grid is CLOSED: zero grid lines, strictly show hover name cleanly ABOVE the hovered location
+    if (!gridVisible && hoveredZone) {
+      drawZoneFloatingLabel(ctx, hoveredZone, true, getLiveZoneSubtitle(hoveredZone));
+    }
+
+    // 5. When grid is OPEN: show unified merged territories & hex selection overlay
+    if (gridVisible) {
+      ctx.drawImage(getBaseGridCanvas(), 0, 0);
+
+      // Selected regular hexes
+      if (selectedHexes.size > 0) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.36)';
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+        ctx.lineWidth = 2;
+
+        for (const key of selectedHexes) {
+          const { col, row } = parseHexKey(key);
+          const { x, y } = hexToCenter(col, row);
+          drawHexPath(ctx, x, y, HEX_RADIUS - 0.6);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Selected merged territories (highlighted as unified regions)
+      for (const zone of mergedZones) {
+        if (selectedZoneIds.has(zone.id)) {
+          ctx.save();
+          traceMergedBoundary(ctx, zone.boundaryLoops);
+          ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+          ctx.fill('evenodd');
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.96)';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Box selection preview
+      if (boxPreview) {
+        const previewHits = getHexesInRect(
+          boxPreview.startX,
+          boxPreview.startY,
+          boxPreview.currentX,
+          boxPreview.currentY
+        );
+
+        const touchedZones = new Set<string>();
+
+        ctx.fillStyle =
+          boxPreview.mode === 'add'
+            ? 'rgba(56, 189, 248, 0.32)'
+            : 'rgba(248, 113, 113, 0.34)';
+        ctx.strokeStyle =
+          boxPreview.mode === 'add'
+            ? 'rgba(125, 211, 252, 0.9)'
+            : 'rgba(252, 165, 165, 0.9)';
+        ctx.lineWidth = 1.6;
+
+        for (const hex of previewHits) {
+          const k = hexKey(hex.col, hex.row);
+          const z = hexKeyToZone.get(k);
+          if (z) {
+            touchedZones.add(z.id);
+            continue;
+          }
+          const { x, y } = hexToCenter(hex.col, hex.row);
+          drawHexPath(ctx, x, y, HEX_RADIUS - 0.6);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        for (const zone of mergedZones) {
+          if (!touchedZones.has(zone.id)) continue;
+          ctx.save();
+          traceMergedBoundary(ctx, zone.boundaryLoops);
+          ctx.fill('evenodd');
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const rx = Math.min(boxPreview.startX, boxPreview.currentX);
+        const ry = Math.min(boxPreview.startY, boxPreview.currentY);
+        const rw = Math.abs(boxPreview.currentX - boxPreview.startX);
+        const rh = Math.abs(boxPreview.currentY - boxPreview.startY);
+
+        ctx.save();
+        ctx.fillStyle =
+          boxPreview.mode === 'add'
+            ? 'rgba(56, 189, 248, 0.12)'
+            : 'rgba(248, 113, 113, 0.12)';
+        ctx.strokeStyle =
+          boxPreview.mode === 'add'
+            ? 'rgba(186, 230, 253, 0.95)'
+            : 'rgba(254, 202, 202, 0.95)';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([10, 6]);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+      }
+
+      // Hover highlight while grid is open
+      if (!boxPreview) {
+        if (hoveredZone) {
+          ctx.save();
+          traceMergedBoundary(ctx, hoveredZone.boundaryLoops);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+          ctx.fill('evenodd');
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.95)';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.restore();
+
+          drawZoneFloatingLabel(
+            ctx,
+            hoveredZone,
+            true,
+            getLiveZoneSubtitle(hoveredZone)
+          );
+        } else if (hoveredKey) {
+          const { col, row } = parseHexKey(hoveredKey);
+          const { x, y } = hexToCenter(col, row);
+          drawHexPath(ctx, x, y, HEX_RADIUS - 0.5);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+        }
+      }
+    }
+
+    ctx.restore();
+  }, [
+    mapImage,
+    patchCanvases,
+    gridVisible,
+    hoveredZone,
+    selectedHexes,
+    selectedZoneIds,
+    mergedZones,
+    hexKeyToZone,
+    hoveredKey,
+    boxPreview,
+    computeWorldTransform,
+    getBaseGridCanvas,
+  ]);
+
+  const drawWorldMapRef = useRef(drawWorldMap);
+  useEffect(() => {
+    drawWorldMapRef.current = drawWorldMap;
+  }, [drawWorldMap]);
+
+  const activeCityIdRef = useRef(activeCityId);
+  useEffect(() => {
+    activeCityIdRef.current = activeCityId;
+  }, [activeCityId]);
+
+  // Master simulation loop: advances in-game Year/Day/Hour continuously across both World Map & City Views
+  useEffect(() => {
+    let rafId = 0;
+    let lastNow = performance.now();
+    let lastShownIntMin = Math.floor(gameMinutesRef.current);
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+      lastNow = now;
+
+      const spd = gameSpeedRef.current;
+      if (spd > 0) {
+        gameMinutesRef.current += dt * BASE_MINUTES_PER_REAL_SEC * spd;
+        const waterScale = Math.min(2.2, 0.75 + spd * 0.25);
+        const trafficScale =
+          spd === 1 ? 1.0 : spd === 2 ? 1.8 : spd === 10 ? 5.2 : 12.0;
+        const cloudScale =
+          spd === 1 ? 1.0 : spd === 2 ? 1.7 : spd === 10 ? 4.6 : 11.0;
+        waterAnimSecRef.current += dt * waterScale;
+        trafficAnimSecRef.current += dt * trafficScale;
+        flickerSecRef.current += dt;
+        stepCloudShadowField(cloudFieldRef.current, dt * cloudScale);
+
+        const nextIntMin = Math.floor(gameMinutesRef.current);
+        if (nextIntMin !== lastShownIntMin) {
+          lastShownIntMin = nextIntMin;
+          setDisplayedMinutes(nextIntMin);
+        }
+
+        if (stepWorldEconomy(economyRef.current, gameMinutesRef.current)) {
+          setEconomyVersion((v) => v + 1);
+        }
+      }
+
+      if (!activeCityIdRef.current) {
+        drawWorldMapRef.current(
+          waterAnimSecRef.current,
+          trafficAnimSecRef.current,
+          flickerSecRef.current,
+          gameMinutesRef.current
+        );
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        setGameSpeed((prev) => (prev === 0 ? 1 : 0));
+        return;
+      }
+      if (activeCityId) return;
+      if (e.key === 'g' || e.key === 'G') {
+        setGridVisible((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeCityId]);
+
+  const clientToMapPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const stage = stageRef.current;
+      if (!stage) return null;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return null;
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const { scale, offsetX, offsetY } = computeWorldTransform(
+        rect.width,
+        rect.height
+      );
+      return {
+        x: (sx - offsetX) / scale,
+        y: (sy - offsetY) / scale,
+      };
+    },
+    [computeWorldTransform]
+  );
+
+  const findZoneAtPoint = useCallback(
+    (mx: number, my: number): MergedMapZone | null => {
+      for (const zone of mergedZones) {
+        if (isPointInsideMergedZone(zone, mx, my)) {
+          return zone;
+        }
+      }
+      return null;
+    },
+    [mergedZones]
+  );
+
+  const applyBrushSegment = useCallback(
+    (
+      from: { x: number; y: number },
+      to: { x: number; y: number },
+      mode: 'add' | 'remove'
+    ) => {
+      const dist = Math.hypot(to.x - from.x, to.y - from.y);
+      const step = HEX_RADIUS * 0.4;
+      const steps = Math.max(1, Math.ceil(dist / step));
+      const touchedHexes = new Set<string>();
+
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = from.x + (to.x - from.x) * t;
+        const y = from.y + (to.y - from.y) * t;
+        const hex = pixelToHex(x, y);
+        if (hex) {
+          const k = hexKey(hex.col, hex.row);
+          if (!hexKeyToZone.has(k)) {
+            touchedHexes.add(k);
+          }
+        }
+      }
+
+      if (touchedHexes.size === 0) return;
+
+      setSelectedHexes((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const key of touchedHexes) {
+          if (mode === 'add' && !next.has(key)) {
+            next.add(key);
+            changed = true;
+          } else if (mode === 'remove' && next.has(key)) {
+            next.delete(key);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [hexKeyToZone]
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = clientToMapPoint(e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (e.button === 1 || (!gridVisible && e.button === 0)) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      panDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+        moved: false,
+      };
+      return;
+    }
+
+    if (!gridVisible) return;
+    if (e.button !== 0 && e.button !== 2) return;
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    const isRightClick = e.button === 2;
+    const useBoxMode = tool === 'box' || e.shiftKey;
+
+    if (useBoxMode) {
+      const mode: 'add' | 'remove' = isRightClick || e.altKey ? 'remove' : 'add';
+      const boxState: BoxDragState = {
+        startX: pt.x,
+        startY: pt.y,
+        currentX: pt.x,
+        currentY: pt.y,
+        mode,
+      };
+      boxDragRef.current = boxState;
+      setBoxPreview(boxState);
+      return;
+    }
+
+    const hit = pixelToHex(pt.x, pt.y);
+    if (!hit) return;
+
+    const key = hexKey(hit.col, hit.row);
+    const mergedZone = hexKeyToZone.get(key);
+
+    if (mergedZone) {
+      setSelectedZoneIds((prev) => {
+        const next = new Set(prev);
+        if (isRightClick || next.has(mergedZone.id)) {
+          next.delete(mergedZone.id);
+        } else {
+          next.add(mergedZone.id);
+        }
+        return next;
+      });
+      return;
+    }
+
+    const mode: 'add' | 'remove' =
+      isRightClick || selectedHexes.has(key) ? 'remove' : 'add';
+
+    dragModeRef.current = mode;
+    lastPointRef.current = pt;
+    applyBrushSegment(pt, pt, mode);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current) {
+      const drag = panDragRef.current;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.hypot(dx, dy) > 4) {
+        drag.moved = true;
+      }
+      if (drag.moved && zoom > 1) {
+        setPan(
+          clampPan({ x: drag.origPanX + dx, y: drag.origPanY + dy }, zoom)
+        );
+      }
+      return;
+    }
+
+    const pt = clientToMapPoint(e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (!gridVisible) {
+      const hitZone = findZoneAtPoint(pt.x, pt.y);
+      setHoveredZoneId(hitZone ? hitZone.id : null);
+      return;
+    }
+
+    if (boxDragRef.current) {
+      const updated: BoxDragState = {
+        ...boxDragRef.current,
+        currentX: pt.x,
+        currentY: pt.y,
+      };
+      boxDragRef.current = updated;
+      setBoxPreview(updated);
+      return;
+    }
+
+    const hit = pixelToHex(pt.x, pt.y);
+    if (hit) {
+      const key = hexKey(hit.col, hit.row);
+      const mergedZone = hexKeyToZone.get(key);
+      if (mergedZone) {
+        setHoveredZoneId(mergedZone.id);
+        setHoveredKey(null);
+      } else {
+        setHoveredZoneId(null);
+        setHoveredKey(key);
+      }
+    } else {
+      setHoveredZoneId(null);
+      setHoveredKey(null);
+    }
+
+    if (dragModeRef.current && lastPointRef.current) {
+      applyBrushSegment(lastPointRef.current, pt, dragModeRef.current);
+      lastPointRef.current = pt;
+    }
+  };
+
+  const finishDrag = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current) {
+      const drag = panDragRef.current;
+      panDragRef.current = null;
+      if (!drag.moved && !gridVisible && e) {
+        const pt = clientToMapPoint(e.clientX, e.clientY);
+        if (pt) {
+          const hitZone = findZoneAtPoint(pt.x, pt.y);
+          if (hitZone?.city) {
+            setActiveCityId(hitZone.city.id);
+          }
+        }
+      }
+      return;
+    }
+
+    if (boxDragRef.current) {
+      const box = boxDragRef.current;
+      const hits = getHexesInRect(
+        box.startX,
+        box.startY,
+        box.currentX,
+        box.currentY
+      );
+
+      if (hits.length > 0) {
+        const touchedZones = new Set<string>();
+        const regularHexKeys: string[] = [];
+
+        for (const h of hits) {
+          const k = hexKey(h.col, h.row);
+          const z = hexKeyToZone.get(k);
+          if (z) {
+            touchedZones.add(z.id);
+          } else {
+            regularHexKeys.push(k);
+          }
+        }
+
+        if (regularHexKeys.length > 0) {
+          setSelectedHexes((prev) => {
+            const next = new Set(prev);
+            for (const k of regularHexKeys) {
+              if (box.mode === 'add') next.add(k);
+              else next.delete(k);
+            }
+            return next;
+          });
+        }
+
+        if (touchedZones.size > 0) {
+          setSelectedZoneIds((prev) => {
+            const next = new Set(prev);
+            for (const zid of touchedZones) {
+              if (box.mode === 'add') next.add(zid);
+              else next.delete(zid);
+            }
+            return next;
+          });
+        }
+      }
+
+      boxDragRef.current = null;
+      setBoxPreview(null);
+    }
+
+    dragModeRef.current = null;
+    lastPointRef.current = null;
+  };
+
+  const applyZoomStep = (
+    nextZoomRaw: number,
+    anchorClient?: { x: number; y: number }
+  ) => {
+    const nextZoom = Math.max(1, Math.min(4.5, Number(nextZoomRaw.toFixed(2))));
+    if (nextZoom === 1) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+
+    const stage = stageRef.current;
+    if (stage && anchorClient) {
+      const rect = stage.getBoundingClientRect();
+      const sx = anchorClient.x - rect.left;
+      const sy = anchorClient.y - rect.top;
+      const prevT = computeWorldTransform(rect.width, rect.height, zoom, pan);
+      const mapX = (sx - prevT.offsetX) / prevT.scale;
+      const mapY = (sy - prevT.offsetY) / prevT.scale;
+      const nextScale = prevT.fitScale * nextZoom;
+      const desiredPanX =
+        sx - mapX * nextScale - (rect.width - MAP_WIDTH * nextScale) / 2;
+      const desiredPanY =
+        sy - mapY * nextScale - (rect.height - MAP_HEIGHT * nextScale) / 2;
+      setZoom(nextZoom);
+      setPan(clampPan({ x: desiredPanX, y: desiredPanY }, nextZoom));
+    } else {
+      setZoom(nextZoom);
+      setPan((p) => clampPan(p, nextZoom));
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 0.87;
+    applyZoomStep(zoom * factor, { x: e.clientX, y: e.clientY });
+  };
+
+  const totalSelectedCount = selectedHexes.size + selectedZoneIds.size;
+
+  const hoveredCell = useMemo(
+    () => (hoveredKey ? hexEnv.cells.get(hoveredKey) ?? null : null),
+    [hoveredKey, hexEnv]
+  );
+
+  const activeCluster = useMemo<HexClusterSummary | null>(() => {
+    if (totalSelectedCount > 0) {
+      const coords = Array.from(selectedHexes).map((k) => parseHexKey(k));
+      const zoneNames: string[] = [];
+      for (const zone of mergedZones) {
+        if (selectedZoneIds.has(zone.id)) {
+          zoneNames.push(zone.name);
+          for (const k of zone.hexKeys) {
+            coords.push(parseHexKey(k));
+          }
+        }
+      }
+      const label =
+        zoneNames.length > 0 && selectedHexes.size === 0
+          ? zoneNames.join(' + ')
+          : zoneNames.length > 0
+            ? `${zoneNames.join(' + ')} + Seçim`
+            : 'Seçili Bölge';
+      return evaluateHexCluster(hexEnv, coords, label);
+    }
+    if (hoveredZone) {
+      return hexEnv.zoneSummaries.get(hoveredZone.id) ?? null;
+    }
+    return null;
+  }, [totalSelectedCount, selectedHexes, selectedZoneIds, mergedZones, hexEnv, hoveredZone]);
+
+  const handleCopySelection = async () => {
+    if (totalSelectedCount === 0) return;
+    const parts: string[] = [];
+
+    for (const zone of mergedZones) {
+      if (selectedZoneIds.has(zone.id)) {
+        parts.push(zone.name);
+      }
+    }
+    if (selectedHexes.size > 0) {
+      parts.push(...sortHexKeys(selectedHexes));
+    }
+
+    const text = parts.join(' ');
+
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.className = 'fixed opacity-0 pointer-events-none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleClearSelection = () => {
+    setSelectedHexes(new Set());
+    setSelectedZoneIds(new Set());
+  };
+
+  const cursorClass = gridVisible
+    ? hoveredZone
+      ? 'cursor-pointer'
+      : 'cursor-crosshair'
+    : hoveredZone?.city
+      ? 'cursor-pointer'
+      : zoom > 1
+        ? 'cursor-grab active:cursor-grabbing'
+        : 'cursor-default';
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none">
+      {/* Compact floating map toolbar */}
+      <div className="fixed top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#12161b]/85 backdrop-blur-md border border-white/15 px-2 py-1.5 text-xs text-slate-100 shadow-lg">
+        <button
+          type="button"
+          onClick={() => setGridVisible((v) => !v)}
+          title="Izgarayı aç/kapat (G)"
+          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            gridVisible
+              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+              : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
+          }`}
+        >
+          <Hexagon className="w-3.5 h-3.5" />
+          <span>Izgara {gridVisible ? 'Açık' : 'Kapalı'}</span>
+        </button>
+
+        {!gridVisible && (
+          <>
+            <div className="h-4 w-px bg-white/15 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => setActiveCityId('altinova')}
+              className="flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Castle className="w-3.5 h-3.5" />
+              <span>Altınova</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCityId('yesilkoru')}
+              className="flex items-center gap-1.5 rounded-md bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/35 text-emerald-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trees className="w-3.5 h-3.5" />
+              <span>Yeşilkoru</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCityId('camliyuva')}
+              className="flex items-center gap-1.5 rounded-md bg-orange-400/15 hover:bg-orange-400/25 border border-orange-400/35 text-orange-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <PawPrint className="w-3.5 h-3.5" />
+              <span>Çamlıyuva</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCityId('basakbuku')}
+              className="flex items-center gap-1.5 rounded-md bg-yellow-300/15 hover:bg-yellow-300/25 border border-yellow-300/35 text-yellow-100 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Wheat className="w-3.5 h-3.5" />
+              <span>Başakbükü</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCityId('sogutcay')}
+              className="flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Waves className="w-3.5 h-3.5" />
+              <span>Söğütçay</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCityId('goblin-ini')}
+              className="flex items-center gap-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/35 text-red-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Goblin İni</span>
+            </button>
+          </>
+        )}
+
+        <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => applyZoomStep(zoom - 0.35)}
+            aria-label="Uzaklaştır"
+            className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono tabular-nums text-[11px] text-slate-300 min-w-[40px] text-center">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => applyZoomStep(zoom + 0.35)}
+            aria-label="Yakınlaştır"
+            className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          {zoom > 1 && (
+            <button
+              type="button"
+              onClick={() => applyZoomStep(1)}
+              aria-label="Yakınlaştırmayı sıfırla"
+              className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {gridVisible && (
+          <>
+            <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={() => setTool('brush')}
+              title="Fırça: Tıkla veya sürükleyerek seç / kaldır (Sağ tık: sil)"
+              className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                tool === 'brush'
+                  ? 'bg-white/20 text-white'
+                  : 'text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              <Paintbrush className="w-3.5 h-3.5" />
+              <span>Fırça</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTool('box')}
+              title="Alan: Dikdörtgen çizerek toplu seç (Alt/Sağ tık: toplu kaldır)"
+              className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                tool === 'box'
+                  ? 'bg-white/20 text-white'
+                  : 'text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              <SquareDashedMousePointer className="w-3.5 h-3.5" />
+              <span>Alan</span>
+            </button>
+
+            <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+            <span
+              className={`text-[11px] min-w-[54px] text-center whitespace-nowrap ${
+                hoveredZone
+                  ? 'font-medium text-amber-300 px-1'
+                  : 'font-mono tabular-nums text-slate-300'
+              }`}
+            >
+              {hoveredZone ? hoveredZone.name : hoveredKey ?? '--,--'}
+            </span>
+
+            {totalSelectedCount > 0 && (
+              <>
+                <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+                <span className="text-amber-300 font-medium tabular-nums px-1 whitespace-nowrap">
+                  {totalSelectedCount} seçili
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handleCopySelection}
+                  title="Seçili konumları kopyala"
+                  className="flex items-center gap-1 rounded-md bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/35 text-amber-200 px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Kopyalandı</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Kopyala</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  title="Seçimi temizle"
+                  className="flex items-center justify-center rounded-md p-1 text-slate-300 hover:text-red-300 hover:bg-red-500/15 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Top-right World Calendar, Clock & Speed HUD */}
+      {!activeCity && (
+        <TimeHud
+          calendar={calendar}
+          speed={gameSpeed}
+          onChangeSpeed={setGameSpeed}
+          className="fixed top-3 right-3 z-20"
+        />
+      )}
+
+      {/* Bottom-left Collapsible World Events Chronicle */}
+      {!activeCity && (
+        <WorldEventsPanel
+          events={economyRef.current.events}
+          economyVersion={economyVersion}
+          onSelectSettlement={(id) => setActiveCityId(id)}
+          className="fixed bottom-3 left-3 z-20"
+        />
+      )}
+
+      {/* Bottom-right Live Hex & Collective Region Environmental Inspector (while Grid is open) */}
+      {!activeCity && gridVisible && (
+        <HexInspectorPanel
+          hoveredCell={hoveredCell}
+          activeCluster={activeCluster}
+          className="fixed bottom-3 right-3 z-20"
+        />
+      )}
+
+      {/* Full-viewport World Map Canvas */}
+      <div ref={stageRef} className="w-full h-full">
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishDrag}
+          onPointerCancel={() => finishDrag()}
+          onPointerLeave={() => {
+            setHoveredKey(null);
+            setHoveredZoneId(null);
+            if (!boxDragRef.current) {
+              dragModeRef.current = null;
+              lastPointRef.current = null;
+              panDragRef.current = null;
+            }
+          }}
+          onWheel={handleWheel}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`block w-full h-full touch-none ${cursorClass}`}
+        />
+      </div>
+
+      {/* Interactive 2K Panoramic City Detail View */}
+      {activeCity && (
+        <CityDetailView
+          city={activeCity}
+          calendar={calendar}
+          speed={gameSpeed}
+          gameMinutesRef={gameMinutesRef}
+          economyState={economyRef.current}
+          economyVersion={economyVersion}
+          zoneSummary={hexEnv.zoneSummaries.get(activeCity.id) ?? null}
+          onChangeSpeed={setGameSpeed}
+          onClose={() => setActiveCityId(null)}
+        />
+      )}
+    </main>
+  );
+}
