@@ -257,14 +257,6 @@ export function extractMergedHexBoundaryLoops(hexes: HexCoord[]): Point2D[][] {
   return loops;
 }
 
-/**
- * Merges a contiguous group of hexes by canceling all shared interior edges
- * and chaining the outer perimeter polygon.
- */
-export function extractMergedHexBoundary(hexes: HexCoord[]): Point2D[] {
-  return extractMergedHexBoundaryLoops(hexes)[0] ?? [];
-}
-
 export function getPolygonBounds(poly: Point2D[]): PolygonBounds {
   let minX = Infinity;
   let maxX = -Infinity;

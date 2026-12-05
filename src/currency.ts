@@ -7,14 +7,6 @@
 export const COPPER_PER_SILVER = 10;
 export const COPPER_PER_GOLD = 100;
 
-export function goldToCopper(gold: number): number {
-  return Math.round(gold * COPPER_PER_GOLD);
-}
-
-export function silverToCopper(silver: number): number {
-  return Math.round(silver * COPPER_PER_SILVER);
-}
-
 /**
  * Formats an integer Bakır (copper) amount cleanly in Altın / Gümüş / Bakır.
  * Examples:

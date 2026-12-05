@@ -1,4 +1,3 @@
-import React from 'react';
 import { Moon, Pause, Play, Sun, Sunrise, Sunset } from 'lucide-react';
 import type { WeatherId } from './economySimulation';
 import { GameCalendarState, GameSpeed } from './gameTime';

@@ -1,6 +1,5 @@
 {
-  "name": "Harita Oyunu",
-  "description": "Özel harita tabanlı etkileşimli oyun.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "MasaRPg",
+  "description": "Hex ızgarası üzerinde canlı ekonomi, lonca ve goblin tehdidi simülasyonu.",
+  "requestFramePermissions": []
 }

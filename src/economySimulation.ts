@@ -3285,7 +3285,3 @@ export function formatDurationMinutes(minutes: number): string {
   if (remHours === 0) return `${days} gün`;
   return `${days} gün ${remHours} sa`;
 }
-
-export function getTotalDaysFromMinutes(minutes: number): number {
-  return Math.floor(minutes / MINUTES_PER_DAY);
-}

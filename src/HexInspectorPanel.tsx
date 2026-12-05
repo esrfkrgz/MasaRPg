@@ -1,4 +1,3 @@
-import React from 'react';
 import { Cloud, Compass, Flame, Layers, MapPin, PawPrint, ShieldAlert } from 'lucide-react';
 import { formatMoneyCompact } from './currency';
 import type { GoblinCampState } from './economySimulation';
