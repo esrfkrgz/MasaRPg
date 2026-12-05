@@ -6,7 +6,7 @@ import {
   WorldEventKind,
 } from './economySimulation';
 
-type EventFilter = 'all' | 'trade' | 'governance' | 'alerts';
+type EventFilter = 'all' | 'quests' | 'trade' | 'governance' | 'alerts';
 
 interface WorldEventsPanelProps {
   events: WorldEvent[];
@@ -26,10 +26,12 @@ const KIND_META: Record<
   stock_alert: { label: 'Ambar', colorClass: 'text-rose-300' },
   civic: { label: 'Şehir', colorClass: 'text-teal-300' },
   raid: { label: 'Baskın', colorClass: 'text-red-400' },
+  quest: { label: 'Lonca', colorClass: 'text-amber-200' },
 };
 
 const FILTER_OPTIONS: { id: EventFilter; label: string }[] = [
   { id: 'all', label: 'Tümü' },
+  { id: 'quests', label: 'Lonca' },
   { id: 'trade', label: 'Ticaret' },
   { id: 'governance', label: 'Yönetim' },
   { id: 'alerts', label: 'Uyarı' },
@@ -69,6 +71,9 @@ export function WorldEventsPanel({
   const filteredEvents = useMemo(() => {
     void economyVersion;
     if (filter === 'all') return events;
+    if (filter === 'quests') {
+      return events.filter((ev) => ev.kind === 'quest');
+    }
     if (filter === 'trade') {
       return events.filter(
         (ev) => ev.kind === 'trade_depart' || ev.kind === 'trade_arrive'

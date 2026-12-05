@@ -1,4 +1,10 @@
 import { MergedMapZone } from './cityPatch';
+import type { GoblinCampState } from './economySimulation';
+import {
+  GOBLIN_CAMP_SORTIE_RADIUS_KM,
+  GOBLIN_CAMP_WALK_RADIUS_KM,
+  getWalkMinutesEstimate,
+} from './goblinCampGeo';
 import {
   GRID_COLS,
   GRID_ROWS,
@@ -71,6 +77,8 @@ export interface HexCellData {
   accessibility: number;
   /** Hostile raid / monster / terrain danger 0..100 */
   danger: number;
+  /** Estimated ambush/raid probability 0..100 within walking travel */
+  raidChancePct: number;
   /** Civilized patrol & administrative reach 0..100 */
   settlementInfluence: number;
   /** Nearest civilized or lair hub */
@@ -83,6 +91,20 @@ export interface HexCellData {
   avgNeighborSlopeM: number;
   /** Short human-readable environmental & neighbor influences acting on this hex */
   influenceNotes: string[];
+  /** Temporary goblin camp pitched directly on this hex (if any) */
+  campHere?: GoblinCampState | null;
+  /** Nearest goblin camp affecting this hex within walking distance */
+  nearbyCampInfluence?: {
+    campId: number;
+    campName: string;
+    campCol: number;
+    campRow: number;
+    distanceKm: number;
+    walkMinutes: number;
+    dangerBoost: number;
+    raidBoostPct: number;
+    isSortie?: boolean;
+  } | null;
 }
 
 export interface HexClusterSummary {
@@ -104,11 +126,13 @@ export interface HexClusterSummary {
   avgForestCover: number;
   avgAccessibility: number;
   avgDanger: number;
+  avgRaidChancePct: number;
   avgSettlementInfluence: number;
   nearestHubName: string;
   nearestHubDistKm: number;
   borderingZones: { id: string; name: string }[];
   influenceNotes: string[];
+  activeCamps: GoblinCampState[];
   summaryText: string;
 }
 
@@ -340,6 +364,7 @@ export function buildWorldHexEnvironment(
         forestCover,
         accessibility: 0,
         danger: 0,
+        raidChancePct: 0,
         settlementInfluence: 0,
         nearestHubId: bestHub.id,
         nearestHubName: bestHub.name,
@@ -584,6 +609,18 @@ export function buildWorldHexEnvironment(
     c.settlementInfluence = Math.round(c.settlementInfluence);
     c.forestCover = Math.round(c.forestCover);
 
+    if (c.terrain === 'sea' || c.terrain === 'lake') {
+      c.raidChancePct = 0;
+    } else if (c.zoneId === 'goblin-ini') {
+      c.raidChancePct = 92;
+    } else if (c.zoneId === 'goblin-vadisi') {
+      c.raidChancePct = Math.round(clamp(54 + (c.danger - 72) * 1.15, 54, 88));
+    } else {
+      c.raidChancePct = Math.round(
+        clamp(Math.max(1, (c.danger - 6) * 0.44 - c.settlementInfluence * 0.08), 1, 48)
+      );
+    }
+
     // Build concise human-readable neighbor influence notes
     const notes: string[] = [];
     if (c.zoneId === 'goblin-vadisi' || c.zoneId === 'goblin-ini') {
@@ -646,10 +683,154 @@ export function buildWorldHexEnvironment(
   return env;
 }
 
+function formatWalkDurationShort(minutes: number): string {
+  if (minutes < 60) return `${minutes} dk`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m >= 10 ? `${h} sa ${m} dk` : `${h} sa`;
+}
+
+/**
+ * Applies live temporary Goblin Camp walking-distance threat & raid probability on top of
+ * static terrain metrics without mutating the underlying WorldHexEnvironment cache.
+ */
+export function applyGoblinCampsToCell(
+  cell: HexCellData,
+  camps: readonly GoblinCampState[]
+): HexCellData {
+  if (
+    camps.length === 0 ||
+    cell.terrain === 'sea' ||
+    cell.terrain === 'lake'
+  ) {
+    return cell;
+  }
+
+  let campHere: GoblinCampState | null = null;
+  let bestNearby: HexCellData['nearbyCampInfluence'] = null;
+  let totalDangerBoost = 0;
+  let totalRaidBoost = 0;
+
+  const isSortieVulnerableTarget =
+    (cell.terrain === 'road' && cell.zoneId !== 'ic-gol-sandal-hatti') ||
+    (cell.terrain === 'farmland' && cell.zoneId !== 'altinova-kuzey-tarlalari') ||
+    (cell.terrain === 'settlement' &&
+      (cell.zoneId === 'sogutcay' ||
+        cell.zoneId === 'basakbuku' ||
+        cell.zoneId === 'camliyuva'));
+
+  for (const camp of camps) {
+    const distKm = Math.hypot(camp.x - cell.x, camp.y - cell.y) * KM_PER_PX;
+    if (camp.col === cell.col && camp.row === cell.row) {
+      campHere = camp;
+      const dBoost = Math.round(38 + (camp.population / 45) * 18);
+      const rBoost = Math.round(48 + (camp.population / 45) * 20);
+      totalDangerBoost = Math.max(totalDangerBoost, dBoost);
+      totalRaidBoost = Math.max(totalRaidBoost, rBoost);
+      bestNearby = {
+        campId: camp.id,
+        campName: camp.name,
+        campCol: camp.col,
+        campRow: camp.row,
+        distanceKm: 0,
+        walkMinutes: 0,
+        dangerBoost: dBoost,
+        raidBoostPct: rBoost,
+      };
+      continue;
+    }
+
+    if (distKm <= GOBLIN_CAMP_WALK_RADIUS_KM) {
+      const falloff = Math.pow(
+        1 - distKm / (GOBLIN_CAMP_WALK_RADIUS_KM + 1.1),
+        1.15
+      );
+      const sizeScale = 0.78 + (camp.population / 45) * 0.36;
+      const dBoost = Math.max(4, Math.round(42 * falloff * sizeScale));
+      const rBoost = Math.max(6, Math.round(50 * falloff * sizeScale));
+      totalDangerBoost += dBoost;
+      totalRaidBoost += rBoost;
+
+      if (!bestNearby || dBoost > bestNearby.dangerBoost) {
+        bestNearby = {
+          campId: camp.id,
+          campName: camp.name,
+          campCol: camp.col,
+          campRow: camp.row,
+          distanceKm: Number(distKm.toFixed(1)),
+          walkMinutes: getWalkMinutesEstimate(distKm, cell.accessibility),
+          dangerBoost: dBoost,
+          raidBoostPct: rBoost,
+        };
+      }
+    } else if (
+      isSortieVulnerableTarget &&
+      distKm <= GOBLIN_CAMP_SORTIE_RADIUS_KM
+    ) {
+      const sortieProgress =
+        (distKm - GOBLIN_CAMP_WALK_RADIUS_KM) /
+        Math.max(1, GOBLIN_CAMP_SORTIE_RADIUS_KM - GOBLIN_CAMP_WALK_RADIUS_KM);
+      const falloff = Math.max(0.24, 1 - sortieProgress * 0.72);
+      const sizeScale = 0.8 + (camp.population / 45) * 0.3;
+      const dBoost = Math.max(3, Math.round(13 * falloff * sizeScale));
+      const rBoost = Math.max(5, Math.round(19 * falloff * sizeScale));
+      totalDangerBoost += dBoost;
+      totalRaidBoost += rBoost;
+
+      if (!bestNearby || dBoost > bestNearby.dangerBoost) {
+        bestNearby = {
+          campId: camp.id,
+          campName: camp.name,
+          campCol: camp.col,
+          campRow: camp.row,
+          distanceKm: Number(distKm.toFixed(1)),
+          walkMinutes: getWalkMinutesEstimate(distKm, cell.accessibility),
+          dangerBoost: dBoost,
+          raidBoostPct: rBoost,
+          isSortie: true,
+        };
+      }
+    }
+  }
+
+  if (!campHere && !bestNearby) {
+    return cell;
+  }
+
+  const nextDanger = Math.round(clamp(cell.danger + totalDangerBoost, 2, 96));
+  const nextRaidChance = Math.round(
+    clamp(cell.raidChancePct + totalRaidBoost, 1, 95)
+  );
+
+  const dynamicNote = campHere
+    ? `Aktif Goblin Kampı (${campHere.name} · ${campHere.population} goblin) — baskın olasılığı %${nextRaidChance}`
+    : bestNearby
+      ? bestNearby.isSortie
+        ? `Gece baskını menzilinde (${bestNearby.campName} · ${bestNearby.distanceKm} km / ~${formatWalkDurationShort(
+            bestNearby.walkMinutes
+          )}) — baskın %${nextRaidChance}`
+        : `Yakın Goblin Kampı (${bestNearby.campName} · ${bestNearby.distanceKm} km / ~${formatWalkDurationShort(
+            bestNearby.walkMinutes
+          )} yürüyüş) — tehlike +${bestNearby.dangerBoost}, baskın %${nextRaidChance}`
+      : null;
+
+  return {
+    ...cell,
+    danger: nextDanger,
+    raidChancePct: nextRaidChance,
+    campHere,
+    nearbyCampInfluence: bestNearby,
+    influenceNotes: dynamicNote
+      ? [dynamicNote, ...cell.influenceNotes].slice(0, 3)
+      : cell.influenceNotes,
+  };
+}
+
 export function evaluateHexCluster(
   env: WorldHexEnvironment,
   coords: HexCoord[],
-  label = 'Seçili Bölge'
+  label = 'Seçili Bölge',
+  goblinCamps: readonly GoblinCampState[] = []
 ): HexClusterSummary {
   const uniqueKeys = new Set<string>();
   const clusterCells: HexCellData[] = [];
@@ -658,7 +839,9 @@ export function evaluateHexCluster(
     if (uniqueKeys.has(k)) continue;
     uniqueKeys.add(k);
     const cell = env.cells.get(k);
-    if (cell) clusterCells.push(cell);
+    if (cell) {
+      clusterCells.push(applyGoblinCampsToCell(cell, goblinCamps));
+    }
   }
 
   if (clusterCells.length === 0) {
@@ -681,11 +864,13 @@ export function evaluateHexCluster(
       avgForestCover: 0,
       avgAccessibility: 0,
       avgDanger: 0,
+      avgRaidChancePct: 0,
       avgSettlementInfluence: 0,
       nearestHubName: '-',
       nearestHubDistKm: 0,
       borderingZones: [],
       influenceNotes: [],
+      activeCamps: [],
       summaryText: 'Henüz alan seçilmedi.',
     };
   }
@@ -699,6 +884,7 @@ export function evaluateHexCluster(
   let forestSum = 0;
   let accessSum = 0;
   let dangerSum = 0;
+  let raidSum = 0;
   let infSum = 0;
   let exposedEdges = 0;
   let bestHubName = clusterCells[0].nearestHubName;
@@ -707,6 +893,7 @@ export function evaluateHexCluster(
   const terrainCounts = new Map<TerrainKind, number>();
   const borderingZoneMap = new Map<string, string>();
   const collectedNotes = new Set<string>();
+  const clusterCampsMap = new Map<number, GoblinCampState>();
 
   for (const cell of clusterCells) {
     elevSum += cell.elevationM;
@@ -718,7 +905,11 @@ export function evaluateHexCluster(
     forestSum += cell.forestCover;
     accessSum += cell.accessibility;
     dangerSum += cell.danger;
+    raidSum += cell.raidChancePct;
     infSum += cell.settlementInfluence;
+    if (cell.campHere) {
+      clusterCampsMap.set(cell.campHere.id, cell.campHere);
+    }
 
     if (cell.nearestHubDistKm < bestHubDist) {
       bestHubDist = cell.nearestHubDistKm;
@@ -770,7 +961,9 @@ export function evaluateHexCluster(
   const avgForestCover = Math.round(forestSum / n);
   const avgAccessibility = Math.round(accessSum / n);
   const avgDanger = Math.round(dangerSum / n);
+  const avgRaidChancePct = Math.round(raidSum / n);
   const avgSettlementInfluence = Math.round(infSum / n);
+  const activeCamps = Array.from(clusterCampsMap.values());
 
   const borderingZones = Array.from(borderingZoneMap.entries())
     .slice(0, 4)
@@ -778,6 +971,9 @@ export function evaluateHexCluster(
 
   const summaryParts: string[] = [];
   summaryParts.push(`${areaKm2.toFixed(1)} km² (${n} mazgal)`);
+  if (activeCamps.length > 0) {
+    summaryParts.push(`${activeCamps.length} geçici goblin kampı`);
+  }
   if (avgDanger >= 65) summaryParts.push('yüksek goblin/yaban tehlikesi');
   else if (avgFertility >= 70) summaryParts.push('yüksek tarım verimliliği');
   else if (avgForestCover >= 55) summaryParts.push('yoğun orman örtüsü');
@@ -805,11 +1001,13 @@ export function evaluateHexCluster(
     avgForestCover,
     avgAccessibility,
     avgDanger,
+    avgRaidChancePct,
     avgSettlementInfluence,
     nearestHubName: bestHubName,
     nearestHubDistKm: Number(bestHubDist.toFixed(1)),
     borderingZones,
     influenceNotes: Array.from(collectedNotes).slice(0, 3),
+    activeCamps,
     summaryText: summaryParts.join(' · '),
   };
 }

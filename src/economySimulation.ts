@@ -1,9 +1,29 @@
+import { formatMoneyCompact } from './currency';
 import {
   INITIAL_GAME_MINUTES,
   MINUTES_PER_DAY,
   SeasonId,
   getGameCalendar,
 } from './gameTime';
+import {
+  CampRaidTarget,
+  CivilizedHubId,
+  GOBLIN_CAMP_SORTIE_RADIUS_KM,
+  GOBLIN_CAMP_WALK_RADIUS_KM,
+  GoblinCampCandidate,
+  getCampRaidTargets,
+  getEligibleGoblinCampHexes,
+} from './goblinCampGeo';
+import {
+  GuildEconomyBridge,
+  GuildSystemState,
+  createInitialGuildState,
+  openCampRumorQuestFromRaid,
+  openCaravanEscortQuest,
+  stepGuildSystem,
+} from './guildSimulation';
+import { hexDistanceKm } from './mapGrid';
+import { NAMED_REGIONS } from './worldData';
 
 export type GoodId = 'tahil' | 'et' | 'tuz' | 'odun' | 'demir' | 'ozel';
 
@@ -146,6 +166,11 @@ export interface SettlementSimState {
   aggression: number;
   /** True when lair food storage is near/pushing past capacity, accelerating growth */
   foodOverflowActive: boolean;
+  /** Realistic small illness rate percentage (0.20% .. 1.25% for civilized hubs; 0 for goblin-ini) */
+  illnessRatePct: number;
+  /** Medicinal herb / remedy stock in bundles */
+  medicinalHerbStock: number;
+  medicinalHerbCapacity: number;
   policy: StewardshipPolicyId;
   stocks: StockRecord;
   capacity: StockRecord;
@@ -162,7 +187,8 @@ export type WorldEventKind =
   | 'season_change'
   | 'stock_alert'
   | 'civic'
-  | 'raid';
+  | 'raid'
+  | 'quest';
 
 export interface WorldEvent {
   id: number;
@@ -174,17 +200,60 @@ export interface WorldEvent {
   settlementId?: SettlementId;
 }
 
+export interface RouteDangerState {
+  recentRaids: number;
+  dangerUntilMinutes: number;
+  escortBonusUntilMinutes: number;
+  isDangerous: boolean;
+}
+
+export interface GoblinCampState {
+  id: number;
+  name: string;
+  col: number;
+  row: number;
+  x: number;
+  y: number;
+  terrain: 'forest' | 'mountain' | 'plains';
+  regionLabel: string;
+  createdAtMinutes: number;
+  population: number;
+  growthAcc: number;
+  foodStock: number;
+  foodCapacity: number;
+  captives: number;
+  captiveAttritionAcc: number;
+  lootCopper: number;
+  valuables: number;
+  raidCount: number;
+  notoriety: number;
+  distantRaidExposure: number;
+  nextRaidCheckAt: number;
+  nextPatrolCheckAt: number;
+  nearestCityId: CivilizedHubId;
+  nearestCityDistKm: number;
+  statusNote: string;
+}
+
 export interface WorldEconomyState {
   lastSimMinutes: number;
   nextShipmentId: number;
   nextEventId: number;
+  nextCampId: number;
   rngState: number;
   lastSeason: SeasonId;
   lastYear: number;
   lastAlertAt: Record<string, number>;
   lastPopMilestone: Record<SettlementId, number>;
   nextGoblinRaidCheckAt: number;
+  nextCampSpawnCheckAt: number;
+  nextRegionalDefenseCheckAt: number;
+  predatorActivity: number; // 0..100 (higher in winter woods)
+  predatorCalmedUntilMinutes: number;
+  routeDanger: Record<TradeRouteId, RouteDangerState>;
   settlements: Record<SettlementId, SettlementSimState>;
+  goblinCamps: GoblinCampState[];
+  guild: GuildSystemState;
   activeShipments: ActiveShipment[];
   recentTrades: CompletedTradeRecord[];
   /** Chronological world chronicle (newest first) */
@@ -365,8 +434,21 @@ function evaluatePolicy(
   return 'balanced';
 }
 
+const INITIAL_HEALTH_HERBS: Record<
+  SettlementId,
+  { illness: number; stock: number; cap: number; warmForage: number; winterForage: number }
+> = {
+  altinova: { illness: 0.32, stock: 48, cap: 80, warmForage: 0.5, winterForage: 0.18 },
+  yesilkoru: { illness: 0.24, stock: 64, cap: 90, warmForage: 2.2, winterForage: 1.4 },
+  camliyuva: { illness: 0.28, stock: 36, cap: 55, warmForage: 1.6, winterForage: 0.9 },
+  basakbuku: { illness: 0.30, stock: 22, cap: 36, warmForage: 0.65, winterForage: 0.28 },
+  sogutcay: { illness: 0.31, stock: 20, cap: 36, warmForage: 0.7, winterForage: 0.3 },
+  'goblin-ini': { illness: 0, stock: 0, cap: 1, warmForage: 0, winterForage: 0 },
+};
+
 function createInitialSettlement(id: SettlementId): SettlementSimState {
   const cfg = SETTLEMENT_CONFIGS[id];
+  const hh = INITIAL_HEALTH_HERBS[id];
   const s: SettlementSimState = {
     id,
     population: cfg.initialPop,
@@ -384,6 +466,9 @@ function createInitialSettlement(id: SettlementId): SettlementSimState {
     captiveAttritionAcc: 0,
     aggression: id === 'goblin-ini' ? 38 : 0,
     foodOverflowActive: false,
+    illnessRatePct: hh.illness,
+    medicinalHerbStock: hh.stock,
+    medicinalHerbCapacity: hh.cap,
     policy:
       id === 'camliyuva'
         ? 'bridge_relay'
@@ -488,10 +573,18 @@ export function createInitialWorldEconomy(): WorldEconomyState {
     },
   ];
 
+  const emptyRouteDanger = (): RouteDangerState => ({
+    recentRaids: 0,
+    dangerUntilMinutes: 0,
+    escortBonusUntilMinutes: 0,
+    isDangerous: false,
+  });
+
   return {
     lastSimMinutes: INITIAL_GAME_MINUTES,
     nextShipmentId: 5,
     nextEventId: 3,
+    nextCampId: 1,
     rngState: 9482713,
     lastSeason: 'spring',
     lastYear: 0,
@@ -505,7 +598,20 @@ export function createInitialWorldEconomy(): WorldEconomyState {
       'goblin-ini': settlements['goblin-ini'].population,
     },
     nextGoblinRaidCheckAt: INITIAL_GAME_MINUTES + 48 * 60,
+    nextCampSpawnCheckAt: INITIAL_GAME_MINUTES + 12 * 60,
+    nextRegionalDefenseCheckAt: INITIAL_GAME_MINUTES + 30 * 60,
+    predatorActivity: 20,
+    predatorCalmedUntilMinutes: 0,
+    routeDanger: {
+      'basakbuku-sogutcay': emptyRouteDanger(),
+      'sogutcay-altinova': emptyRouteDanger(),
+      'altinova-camliyuva': emptyRouteDanger(),
+      'camliyuva-yesilkoru': emptyRouteDanger(),
+      'dogu-kervan-yolu': emptyRouteDanger(),
+    },
     settlements,
+    goblinCamps: [],
+    guild: createInitialGuildState(INITIAL_GAME_MINUTES),
     activeShipments: seededShipments,
     recentTrades: [],
     events: initialEvents,
@@ -585,6 +691,59 @@ const SEASON_TRANSITION_NOTES: Record<SeasonId, string> = {
     'Kış bastırdı; yollar ağırlaştı, yakacak odun ve kürk talebi arttı, tahıl üretimi yavaşladı.',
 };
 
+const ROUTE_META: Record<
+  TradeRouteId,
+  { label: string; regionId: string; hubs: SettlementId[] }
+> = {
+  'basakbuku-sogutcay': {
+    label: 'Kuzey Köy Yolu',
+    regionId: 'basakbuku-sogutcay-yolu',
+    hubs: ['basakbuku', 'sogutcay'],
+  },
+  'sogutcay-altinova': {
+    label: 'Irmak Köyü Yolu',
+    regionId: 'sogutcay-altinova-yolu',
+    hubs: ['sogutcay', 'altinova', 'basakbuku'],
+  },
+  'altinova-camliyuva': {
+    label: 'Çamlıyuva Patikası',
+    regionId: 'camliyuva-patikasi',
+    hubs: ['altinova', 'camliyuva'],
+  },
+  'camliyuva-yesilkoru': {
+    label: 'İç Göl Sandal Hattı',
+    regionId: 'camliyuva-gol-yolu',
+    hubs: ['camliyuva', 'yesilkoru'],
+  },
+  'dogu-kervan-yolu': {
+    label: 'Doğu Kervan Yolu',
+    regionId: 'dogu-kervan-yolu',
+    hubs: ['altinova'],
+  },
+};
+
+export function getSettlementRouteDanger(
+  state: WorldEconomyState,
+  id: SettlementId
+): { routeId: TradeRouteId; label: string }[] {
+  const res: { routeId: TradeRouteId; label: string }[] = [];
+  (Object.keys(ROUTE_META) as TradeRouteId[]).forEach((rId) => {
+    if (state.routeDanger[rId]?.isDangerous && ROUTE_META[rId].hubs.includes(id)) {
+      res.push({ routeId: rId, label: ROUTE_META[rId].label });
+    }
+  });
+  return res;
+}
+
+function getRouteMidpointHex(routeId: TradeRouteId): { col: number; row: number } {
+  const regionId = ROUTE_META[routeId].regionId;
+  const region = NAMED_REGIONS.find((r) => r.id === regionId);
+  if (region && region.hexes.length > 0) {
+    return region.hexes[Math.floor(region.hexes.length / 2)];
+  }
+  return { col: 14, row: 20 };
+}
+
 function dispatchRouteTrade(
   state: WorldEconomyState,
   routeId: TradeRouteId,
@@ -598,6 +757,14 @@ function dispatchRouteTrade(
   const sog = state.settlements.sogutcay;
   const isWinter = season === 'winter';
   const rand = nextRand(state);
+  const rd = state.routeDanger[routeId];
+  const unescortedDanger = rd.isDangerous && nowMinutes >= rd.escortBonusUntilMinutes;
+  const escortActive = nowMinutes < rd.escortBonusUntilMinutes;
+
+  const scheduleNext = (baseHours: number) => {
+    const mult = unescortedDanger ? 1.38 : escortActive ? 0.94 : 1.0;
+    state.nextDispatchAt[routeId] = nowMinutes + baseHours * mult * 60;
+  };
 
   const enqueue = (
     from: TradeEndpointId,
@@ -610,7 +777,11 @@ function dispatchRouteTrade(
   ) => {
     const hasItems = Object.values(cargo).some((v) => (v ?? 0) > 0);
     if (!hasItems) return;
-    const travelMinutes = travelHours * 60;
+    const adjustedHours = unescortedDanger ? travelHours * 1.15 : travelHours;
+    const travelMinutes = adjustedHours * 60;
+    const finalReason = unescortedDanger
+      ? `${reason ? `${reason} · ` : ''}Tehlikeli yol (temkinli geçiş)`
+      : reason;
     state.activeShipments.push({
       id: state.nextShipmentId++,
       routeId,
@@ -621,7 +792,7 @@ function dispatchRouteTrade(
       cargo,
       departMinutes: nowMinutes,
       arriveMinutes: nowMinutes + travelMinutes,
-      reason,
+      reason: finalReason,
     });
 
     const summary = formatCargoSummary(cargo);
@@ -632,7 +803,7 @@ function dispatchRouteTrade(
       'trade_depart',
       nowMinutes,
       `${SETTLEMENT_NAMES[from]} → ${SETTLEMENT_NAMES[to]} yola çıktı`,
-      `${transportLabel}: ${summary} · tahmini ${formatDurationMinutes(travelMinutes)}`,
+      `${transportLabel}: ${summary} · tahmini ${formatDurationMinutes(travelMinutes)}${unescortedDanger ? ' (temkinli rota)' : ''}`,
       focusSettlement
     );
   };
@@ -674,8 +845,7 @@ function dispatchRouteTrade(
         );
       }
     }
-    state.nextDispatchAt[routeId] =
-      nowMinutes + ((isWinter ? 34 : 24) + rand * 8) * 60;
+    scheduleNext((isWinter ? 34 : 24) + rand * 8);
     return;
   }
 
@@ -762,8 +932,7 @@ function dispatchRouteTrade(
       );
     }
 
-    state.nextDispatchAt[routeId] =
-      nowMinutes + ((isWinter ? 36 : 24) + rand * 10) * 60;
+    scheduleNext((isWinter ? 36 : 24) + rand * 10);
     return;
   }
 
@@ -826,8 +995,7 @@ function dispatchRouteTrade(
       );
     }
 
-    state.nextDispatchAt[routeId] =
-      nowMinutes + ((isWinter ? 44 : 32) + rand * 10) * 60;
+    scheduleNext((isWinter ? 44 : 32) + rand * 10);
     return;
   }
 
@@ -877,8 +1045,7 @@ function dispatchRouteTrade(
       );
     }
 
-    state.nextDispatchAt[routeId] =
-      nowMinutes + ((isWinter ? 72 : 54) + rand * 16) * 60;
+    scheduleNext((isWinter ? 72 : 54) + rand * 16);
     return;
   }
 
@@ -937,8 +1104,7 @@ function dispatchRouteTrade(
       );
     }
 
-    state.nextDispatchAt[routeId] =
-      nowMinutes + ((isWinter ? 108 : 72) + rand * 28) * 60;
+    scheduleNext((isWinter ? 108 : 72) + rand * 28);
   }
 }
 
@@ -963,6 +1129,43 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     );
   }
 
+  // 0b. Update winter predator pressure & route danger timers
+  const targetPredator =
+    stepEndMinutes < state.predatorCalmedUntilMinutes
+      ? season === 'winter'
+        ? 36
+        : 18
+      : season === 'winter'
+        ? 74
+        : season === 'autumn'
+          ? 40
+          : 22;
+  state.predatorActivity += (targetPredator - state.predatorActivity) * (dtDays / 2.5);
+
+  const allRoutes: TradeRouteId[] = [
+    'basakbuku-sogutcay',
+    'sogutcay-altinova',
+    'altinova-camliyuva',
+    'camliyuva-yesilkoru',
+    'dogu-kervan-yolu',
+  ];
+  for (const rId of allRoutes) {
+    const rd = state.routeDanger[rId];
+    if (rd.isDangerous && stepEndMinutes >= rd.dangerUntilMinutes) {
+      rd.isDangerous = false;
+      rd.recentRaids = 0;
+      pushWorldEvent(
+        state,
+        'civic',
+        stepEndMinutes,
+        `${ROUTE_META[rId].label} yeniden güvenli hale geldi`,
+        `${ROUTE_META[rId].label} üzerindeki baskın tehdidi yatıştı; kervanlar ve köy arabaları olağan hızına döndü.`
+      );
+    } else if (!rd.isDangerous && rd.recentRaids > 0 && cal.hour === 0 && nextRand(state) < 0.25) {
+      rd.recentRaids = Math.max(0, rd.recentRaids - 1);
+    }
+  }
+
   // 1. Arrive any completed shipments whose arriveMinutes <= stepEndMinutes
   const stillMoving: ActiveShipment[] = [];
   for (const sh of state.activeShipments) {
@@ -970,6 +1173,18 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       const receiver =
         sh.to === 'dis-kita' ? null : state.settlements[sh.to];
       deliverCargo(receiver, sh.cargo);
+      if (
+        receiver &&
+        sh.to === 'altinova' &&
+        (sh.routeId === 'altinova-camliyuva' || sh.routeId === 'camliyuva-yesilkoru') &&
+        (sh.cargo.ozel ?? 0) > 0
+      ) {
+        const herbTrickle = Math.min(4, Math.max(1, Math.round((sh.cargo.ozel ?? 0) * 0.08)));
+        receiver.medicinalHerbStock = Math.min(
+          receiver.medicinalHerbCapacity,
+          receiver.medicinalHerbStock + herbTrickle
+        );
+      }
 
       state.recentTrades.unshift({
         id: sh.id,
@@ -1017,6 +1232,8 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     'goblin-ini',
   ];
 
+  const predatorDragActive = state.predatorActivity >= 45;
+
   for (const id of allIds) {
     const s = state.settlements[id];
     const cfg = SETTLEMENT_CONFIGS[id];
@@ -1024,7 +1241,19 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
 
     for (const g of GOOD_LIST) {
       const gid = g.id;
-      const dailyProd = getSeasonFactor(season, cfg.warmProd[gid], cfg.winterProd[gid]);
+      let dailyProd = getSeasonFactor(season, cfg.warmProd[gid], cfg.winterProd[gid]);
+      // Larger goblin warband puts more scavengers and hunters into Goblin Vadisi
+      if (id === 'goblin-ini' && gid === 'et') {
+        dailyProd *= 0.72 + 0.28 * Math.min(1.5, popRatio);
+      }
+      // Elevated winter wolves & bears slightly slow Söğütçay & Çamlıyuva logging and trapping
+      if (
+        predatorDragActive &&
+        (id === 'sogutcay' || id === 'camliyuva') &&
+        (gid === 'odun' || gid === 'et')
+      ) {
+        dailyProd *= 0.89;
+      }
       let dailyCons =
         getSeasonFactor(season, cfg.warmCons[gid], cfg.winterCons[gid]) * popRatio;
 
@@ -1098,9 +1327,59 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     s.foodSurplusMomentum += (targetMomentum - s.foodSurplusMomentum) * (dtDays / 10);
 
     if (id !== 'goblin-ini') {
-      // Happiness follows long-term food surplus, low crime, and trade comfort
+      // Realistic City Health & Medicinal Herb Cycle (strictly 0.20% - 1.25% illness rate)
+      const hh = INITIAL_HEALTH_HERBS[id];
+      const dailyHerbForage = getSeasonFactor(season, hh.warmForage, hh.winterForage);
+      const sickCount = (s.population * s.illnessRatePct) / 100;
+      const cityScaleNeed =
+        id === 'altinova'
+          ? 2.8
+          : id === 'yesilkoru'
+            ? 2.2
+            : id === 'camliyuva'
+              ? 0.9
+              : 0.35;
+      const dailyHerbCons =
+        cityScaleNeed + sickCount * 0.055 + (season === 'winter' ? 1.45 : 0.25);
+      s.medicinalHerbStock = clamp(
+        s.medicinalHerbStock + (dailyHerbForage - dailyHerbCons) * dtDays,
+        0,
+        s.medicinalHerbCapacity
+      );
+
+      const herbFill = s.medicinalHerbStock / Math.max(1, s.medicinalHerbCapacity);
+      const winterChill = season === 'winter' ? 0.38 : season === 'autumn' ? 0.12 : 0;
+      const foodStrain = s.foodDaysCover < 9 ? (9 - s.foodDaysCover) * 0.055 : 0;
+      const coldFuelStrain =
+        season === 'winter' && s.stocks.odun < s.reserveFloor.odun ? 0.2 : 0;
+      const herbMod =
+        herbFill >= 0.45 ? -(herbFill - 0.35) * 0.18 : (0.45 - herbFill) * 0.42;
+      const targetIllness = clamp(
+        0.28 + winterChill + foodStrain + coldFuelStrain + herbMod,
+        0.2,
+        1.25
+      );
+      s.illnessRatePct = clamp(
+        s.illnessRatePct + (targetIllness - s.illnessRatePct) * (dtDays / 4.0),
+        0.2,
+        1.25
+      );
+
+      // Dangerous trade routes slow deliveries & slightly weigh on civic morale
+      let dangerousRoutesTouch = 0;
+      for (const rId of allRoutes) {
+        if (state.routeDanger[rId].isDangerous && ROUTE_META[rId].hubs.includes(id)) {
+          dangerousRoutesTouch++;
+        }
+      }
+
+      // Happiness follows long-term food surplus, low crime, trade comfort, and safe roads
       const targetHappiness = clamp(
-        34 + s.foodSurplusMomentum * 0.56 - s.crimeRate * 0.28 + (s.stocks.ozel > s.reserveFloor.ozel ? 4 : -3),
+        34 +
+          s.foodSurplusMomentum * 0.56 -
+          s.crimeRate * 0.28 +
+          (s.stocks.ozel > s.reserveFloor.ozel ? 4 : -3) -
+          dangerousRoutesTouch * 4.5,
         18,
         96
       );
@@ -1194,23 +1473,24 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       const targetAggression = clamp(32 + hungerDrive + hordePressure, 15, 98);
       s.aggression += (targetAggression - s.aggression) * (dtDays / 2.2);
 
-      // Horde growth driven strictly by food surplus/overflow & brood capacity; scarcity triggers infighting
+      // Horde growth driven by food surplus/overflow & captives; scarcity triggers infighting
       const foodOverflowBonus = s.foodOverflowActive
-        ? 1.55
-        : foodFill >= 0.62
-          ? 0.72
-          : s.foodDaysCover >= 7
-            ? 0.28
-            : 0;
-      const winterBroodDrag = season === 'winter' ? -0.18 : 0;
-      const hungerLoss = s.foodDaysCover < 5.2 ? (5.2 - s.foodDaysCover) * 0.65 : 0;
+        ? 4.6
+        : foodFill >= 0.55
+          ? 3.1
+          : s.foodDaysCover >= 6.2
+            ? 2.0
+            : 0.55;
+      const captiveBroodBoost = Math.min(2.4, s.captives * 0.22);
+      const winterBroodDrag = season === 'winter' ? -0.35 : 0;
+      const hungerLoss = s.foodDaysCover < 4.5 ? (4.5 - s.foodDaysCover) * 0.75 : 0;
       const crowdCap = clamp(
-        (s.maxPopulation - s.population) / 80,
-        -0.4,
+        (s.maxPopulation - s.population) / 60,
+        -0.35,
         1
       );
       const goblinDailyNetPop =
-        foodOverflowBonus * Math.max(0, crowdCap) +
+        (foodOverflowBonus + captiveBroodBoost) * Math.max(0.24, crowdCap) +
         winterBroodDrag -
         hungerLoss +
         (nextRand(state) - 0.5) * 0.25;
@@ -1228,6 +1508,21 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
         s.population = Math.max(220, s.population - lost);
         s.totalDeaths += lost;
         s.recentDeaths += lost;
+      }
+
+      // Once Goblin İni population reaches 550 / 860, small breakaway warbands leave to pitch temporary camps outside Goblin Vadisi
+      if (
+        s.population >= 550 &&
+        state.goblinCamps.length < 4 &&
+        stepEndMinutes >= state.nextCampSpawnCheckAt
+      ) {
+        const spawned = trySpawnGoblinCamp(state, s, stepEndMinutes);
+        if (spawned) {
+          state.nextCampSpawnCheckAt =
+            stepEndMinutes + (28 + nextRand(state) * 32) * 60;
+        } else {
+          state.nextCampSpawnCheckAt = stepEndMinutes + 12 * 60;
+        }
       }
 
       // Captive attrition from harsh, unsanitary cave conditions, winter cold & food scarcity
@@ -1346,6 +1641,19 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     }
   }
 
+  // 2b. Simulate temporary satellite Goblin Camps (foraging, growth/collapse, raids & destruction)
+  stepGoblinCamps(state, stepEndMinutes, season);
+
+  // 2c. Yeşilkoru Elf Korucuları & Çamlıyuva Orman Avcıları regional border defense
+  if (stepEndMinutes >= state.nextRegionalDefenseCheckAt) {
+    stepRegionalDefense(state, stepEndMinutes);
+    state.nextRegionalDefenseCheckAt =
+      stepEndMinutes + (28 + nextRand(state) * 14) * 60;
+  }
+
+  // 2d. Advance Altınova Guild Quest Board, 4 adventurer parties & garrison doctrine
+  stepGuildSystem(state.guild, createGuildBridge(state), stepEndMinutes, season);
+
   // 3. Dispatch planned + adaptive trade shipments whenever each route's timer is due
   const routes: TradeRouteId[] = [
     'basakbuku-sogutcay',
@@ -1359,6 +1667,764 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       dispatchRouteTrade(state, rId, stepEndMinutes, season);
     }
   }
+}
+
+const CAMP_BAND_NAMES = [
+  'Kızıl Diş Çetesi',
+  'Kara Dal Kampı',
+  'Paslı Balta Bölüğü',
+  'Sivri Mızrak Otağı',
+  'Kül İzli Yağmacılar',
+  'Çatalkaya Sürüsü',
+  'Gölge Çalı Kampı',
+  'Boz Kaya Çetesi',
+];
+
+function trySpawnGoblinCamp(
+  state: WorldEconomyState,
+  lair: SettlementSimState,
+  stepEndMinutes: number
+): boolean {
+  const candidates = getEligibleGoblinCampHexes();
+  if (candidates.length === 0) return false;
+
+  const valid: GoblinCampCandidate[] = [];
+  for (const c of candidates) {
+    const tooCloseToCamp = state.goblinCamps.some(
+      (existing) => hexDistanceKm({ col: existing.col, row: existing.row }, c) < 10.5
+    );
+    if (!tooCloseToCamp) {
+      valid.push(c);
+    }
+  }
+  if (valid.length === 0) return false;
+
+  // Pick from top-half well-suited wilderness candidates so placement varies naturally
+  const poolSize = Math.max(1, Math.min(valid.length, Math.ceil(valid.length * 0.45)));
+  const pick = valid[Math.floor(nextRand(state) * poolSize)];
+
+  const bandSize = 16 + Math.floor(nextRand(state) * 20); // 16..35 goblins (16-20 small, 21-35 large)
+  const travelRation = Math.min(11, Math.max(6, Math.round(lair.stocks.et * 0.06)));
+  const campId = state.nextCampId++;
+  const activeNames = new Set(state.goblinCamps.map((c) => c.name));
+  let baseName = `Goblin Kampı #${campId}`;
+  for (let offset = 0; offset < CAMP_BAND_NAMES.length; offset++) {
+    const candidateName =
+      CAMP_BAND_NAMES[(campId - 1 + offset) % CAMP_BAND_NAMES.length];
+    if (!activeNames.has(candidateName)) {
+      baseName = candidateName;
+      break;
+    }
+  }
+
+  lair.population = Math.max(220, lair.population - bandSize);
+  lair.stocks.et = Math.max(0, lair.stocks.et - travelRation);
+
+  const camp: GoblinCampState = {
+    id: campId,
+    name: baseName,
+    col: pick.col,
+    row: pick.row,
+    x: pick.x,
+    y: pick.y,
+    terrain: pick.terrain,
+    regionLabel: pick.regionLabel,
+    createdAtMinutes: stepEndMinutes,
+    population: bandSize,
+    growthAcc: 0,
+    foodStock: travelRation,
+    foodCapacity: 26,
+    captives: 0,
+    captiveAttritionAcc: 0,
+    lootCopper: 20 + Math.floor(nextRand(state) * 65),
+    valuables: 0,
+    raidCount: 0,
+    notoriety: 14,
+    distantRaidExposure: 0,
+    nextRaidCheckAt: stepEndMinutes + (16 + nextRand(state) * 20) * 60,
+    nextPatrolCheckAt: stepEndMinutes + (72 + nextRand(state) * 36) * 60,
+    nearestCityId: pick.nearestCityId,
+    nearestCityDistKm: pick.nearestCityDistKm,
+    statusNote: 'Yeni kuruldu; yürüme mesafesindeki izleri kolluyor',
+  };
+
+  state.goblinCamps.push(camp);
+  pushWorldEvent(
+    state,
+    'raid',
+    stepEndMinutes,
+    `${camp.name} kuruldu (${camp.regionLabel})`,
+    `Goblin İni sürüsü 550 eşiğini aşınca ${bandSize} goblinlik grup vadi dışına çıkıp (${camp.col}, ${camp.row}) mazgalında geçici kamp kurdu. Çevredeki yürüme mesafesi tehlikesi arttı.`,
+    'goblin-ini'
+  );
+  return true;
+}
+
+function returnRescuedCaptives(
+  state: WorldEconomyState,
+  camp: GoblinCampState,
+  stepEndMinutes: number,
+  rescuedByLabel?: string
+): string {
+  if (camp.captives <= 0) return '';
+  const rescued = camp.captives;
+  const hub = state.settlements[camp.nearestCityId];
+  hub.population = Math.min(hub.maxPopulation + 12, hub.population + rescued);
+  hub.happiness = clamp(hub.happiness + rescued * 1.4, 18, 97);
+  const note = `${rescued} kurtarılan esir ${SETTLEMENT_NAMES[camp.nearestCityId]} yerleşimine sağ salim döndü (+${rescued} nüfus).`;
+  if (rescuedByLabel) {
+    pushWorldEvent(
+      state,
+      'civic',
+      stepEndMinutes,
+      `${SETTLEMENT_NAMES[camp.nearestCityId]} kurtarılan esirlerini karşıladı`,
+      `${rescuedByLabel} tarafından kurtarılan ${rescued} kişi evine döndü; yerleşimde sevinç ve moral yükseldi (+${rescued} nüfus).`,
+      camp.nearestCityId
+    );
+  }
+  return note;
+}
+
+function markRouteRaid(
+  state: WorldEconomyState,
+  routeId: TradeRouteId,
+  stepEndMinutes: number,
+  immediateDanger = false
+) {
+  const rd = state.routeDanger[routeId];
+  if (!rd) return;
+  rd.recentRaids += 1;
+  if (immediateDanger || rd.recentRaids >= 2) {
+    const wasDangerous = rd.isDangerous;
+    rd.isDangerous = true;
+    rd.dangerUntilMinutes = Math.max(
+      rd.dangerUntilMinutes,
+      stepEndMinutes + 5.5 * MINUTES_PER_DAY
+    );
+    const meta = ROUTE_META[routeId];
+    if (!wasDangerous) {
+      pushWorldEvent(
+        state,
+        'raid',
+        stepEndMinutes,
+        `${meta.label} "Tehlikeli Yol" oldu`,
+        `Ardışık saldırılar nedeniyle ${meta.label} trafiği yavaşladı; tüccarlar eskort bekliyor ve sevkiyatlar seyrekleşiyor.`,
+        meta.hubs[0]
+      );
+    }
+    const mid = getRouteMidpointHex(routeId);
+    openCaravanEscortQuest(
+      state.guild,
+      createGuildBridge(state),
+      routeId,
+      meta.label,
+      mid.col,
+      mid.row,
+      stepEndMinutes
+    );
+  }
+}
+
+function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
+  // 1. Yeşilkoru Elf Korucuları (51, 20) patrol within 28 km of elven forest borders
+  const yesilkoruCenter = { col: 51, row: 20 };
+  const nearYesilkoru = state.goblinCamps
+    .filter((c) => {
+      const ageDays = (stepEndMinutes - c.createdAtMinutes) / MINUTES_PER_DAY;
+      return (
+        ageDays >= 1.2 &&
+        hexDistanceKm({ col: c.col, row: c.row }, yesilkoruCenter) <= 28
+      );
+    })
+    .sort(
+      (a, b) =>
+        hexDistanceKm({ col: a.col, row: a.row }, yesilkoruCenter) -
+        hexDistanceKm({ col: b.col, row: b.row }, yesilkoruCenter)
+    )[0];
+
+  if (nearYesilkoru) {
+    if (nearYesilkoru.population <= 24 && nextRand(state) < 0.56) {
+      const idx = state.goblinCamps.findIndex((c) => c.id === nearYesilkoru.id);
+      if (idx !== -1) {
+        const [removed] = state.goblinCamps.splice(idx, 1);
+        const rescueNote = returnRescuedCaptives(
+          state,
+          removed,
+          stepEndMinutes,
+          'Yeşilkoru Elf Korucuları'
+        );
+        pushWorldEvent(
+          state,
+          'civic',
+          stepEndMinutes,
+          `Yeşilkoru Elf Korucuları ${removed.name} kampını dağıttı`,
+          `Orman sınırına yaklaşan ${removed.population} goblinlik kamp elf okçuları tarafından sessizce yok edildi.${rescueNote ? ` ${rescueNote}` : ''}`,
+          'yesilkoru'
+        );
+      }
+    } else if (nextRand(state) < 0.72) {
+      openCampRumorQuestFromRaid(
+        state.guild,
+        createGuildBridge(state),
+        nearYesilkoru,
+        'Yeşilkoru Elf Korucuları sınır kampı bildirdi',
+        `Yeşilkoru korucuları orman sınırında ${nearYesilkoru.population} goblinlik kamp saptadı ve Altınova Loncası'na ulak çıkardı`,
+        stepEndMinutes
+      );
+    }
+  }
+
+  // 2. Çamlıyuva Orman Avcıları (12, 40) guard their hunting grounds & thin winter predators
+  const camliyuvaCenter = { col: 12, row: 40 };
+  const nearCamliyuva = state.goblinCamps
+    .filter((c) => {
+      const ageDays = (stepEndMinutes - c.createdAtMinutes) / MINUTES_PER_DAY;
+      return (
+        ageDays >= 1.2 &&
+        hexDistanceKm({ col: c.col, row: c.row }, camliyuvaCenter) <= 26
+      );
+    })
+    .sort(
+      (a, b) =>
+        hexDistanceKm({ col: a.col, row: a.row }, camliyuvaCenter) -
+        hexDistanceKm({ col: b.col, row: b.row }, camliyuvaCenter)
+    )[0];
+
+  if (nearCamliyuva) {
+    if (nearCamliyuva.population <= 21 && nextRand(state) < 0.52) {
+      const idx = state.goblinCamps.findIndex((c) => c.id === nearCamliyuva.id);
+      if (idx !== -1) {
+        const [removed] = state.goblinCamps.splice(idx, 1);
+        const rescueNote = returnRescuedCaptives(
+          state,
+          removed,
+          stepEndMinutes,
+          'Çamlıyuva Orman Avcıları'
+        );
+        pushWorldEvent(
+          state,
+          'civic',
+          stepEndMinutes,
+          `Çamlıyuva Orman Avcıları ${removed.name} kampını temizledi`,
+          `Av sahasına sızan ${removed.population} goblinlik kamp Çamlıyuva izcileri tarafından baskınla dağıtıldı.${rescueNote ? ` ${rescueNote}` : ''}`,
+          'camliyuva'
+        );
+      }
+    } else if (nextRand(state) < 0.7) {
+      openCampRumorQuestFromRaid(
+        state.guild,
+        createGuildBridge(state),
+        nearCamliyuva,
+        'Çamlıyuva Orman Avcıları destek istedi',
+        `Çamlıyuva avcıları bölgedeki ${nearCamliyuva.population} goblinlik grubu tek başına sökemedi; Altınova Loncası'na haber gönderildi`,
+        stepEndMinutes
+      );
+    }
+  } else if (state.predatorActivity >= 58 && nextRand(state) < 0.35) {
+    state.predatorActivity = Math.max(22, state.predatorActivity - 12);
+  }
+}
+
+function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
+  const alt = state.settlements.altinova;
+  const altHerbRatio = alt.medicinalHerbStock / Math.max(1, alt.medicinalHerbCapacity);
+  const illFactor = clamp((alt.illnessRatePct - 0.35) / 0.7, 0, 1);
+  const stockDeficit = clamp((0.62 - altHerbRatio) / 0.52, 0, 1);
+  const herbUrgency = clamp(illFactor * 0.45 + stockDeficit * 0.65, 0, 1);
+  const herbRecoveryMultiplier = clamp(1.0 + altHerbRatio * 0.45, 1.0, 1.45);
+  const predatorUrgency = clamp((state.predatorActivity - 30) / 55, 0, 1);
+
+  return {
+    nextRand: () => nextRand(state),
+    goblinCamps: state.goblinCamps,
+    removeGoblinCamp: (campId: number, outcomeSummary: string) => {
+      const idx = state.goblinCamps.findIndex((c) => c.id === campId);
+      if (idx === -1) return null;
+      const [removed] = state.goblinCamps.splice(idx, 1);
+      const rescuedNote = returnRescuedCaptives(
+        state,
+        removed,
+        state.lastSimMinutes,
+        outcomeSummary
+      );
+      return { camp: removed, rescuedNote };
+    },
+    goblinLairPopulation: state.settlements['goblin-ini'].population,
+    goblinLairAggression: state.settlements['goblin-ini'].aggression,
+    herbUrgency,
+    herbRecoveryMultiplier,
+    predatorUrgency,
+    deliverMedicinalHerbs: (bundles: number, partyName: string, stepEndMinutes: number) => {
+      const prevIll = alt.illnessRatePct;
+      alt.medicinalHerbStock = Math.min(
+        alt.medicinalHerbCapacity,
+        alt.medicinalHerbStock + bundles
+      );
+      alt.illnessRatePct = clamp(alt.illnessRatePct - 0.06, 0.2, 1.25);
+      // Share a small bundle with Söğütçay & Başakbükü clinics
+      const villageShare = Math.max(1, Math.round(bundles * 0.25));
+      for (const vid of ['sogutcay', 'basakbuku'] as SettlementId[]) {
+        const vs = state.settlements[vid];
+        vs.medicinalHerbStock = Math.min(
+          vs.medicinalHerbCapacity,
+          vs.medicinalHerbStock + villageShare
+        );
+      }
+      pushWorldEvent(
+        state,
+        'civic',
+        stepEndMinutes,
+        `Altınova şifahanesine ${bundles} demet şifalı bitki geldi`,
+        `${partyName} tarafından getirilen bitkiler şehir ve köy şifahanelerini tazeledi (hastalık oranı %${prevIll.toFixed(2).replace('.', ',')} → %${alt.illnessRatePct.toFixed(2).replace('.', ',')}).`,
+        'altinova'
+      );
+      return `Altınova şifahanesine ${bundles} demet şifa otu teslim edildi (stok ${Math.round(alt.medicinalHerbStock)}/${alt.medicinalHerbCapacity}).`;
+    },
+    calmPredators: (stepEndMinutes: number) => {
+      state.predatorActivity = Math.max(20, state.predatorActivity - 22);
+      state.predatorCalmedUntilMinutes = stepEndMinutes + 2.8 * MINUTES_PER_DAY;
+      pushWorldEvent(
+        state,
+        'civic',
+        stepEndMinutes,
+        'Orman yırtıcıları kontrol altına alındı',
+        'Lonca avcıları bölgedeki kurt ve ayı tehdidini kırdı; Söğütçay ve Çamlıyuva odun/av üretimi normale dönüyor.',
+        'camliyuva'
+      );
+    },
+    markRouteEscorted: (routeId, stepEndMinutes) => {
+      const rd = state.routeDanger[routeId];
+      if (!rd) return;
+      rd.escortBonusUntilMinutes = stepEndMinutes + 4.5 * MINUTES_PER_DAY;
+      rd.dangerUntilMinutes = Math.min(
+        rd.dangerUntilMinutes,
+        stepEndMinutes + 2.5 * MINUTES_PER_DAY
+      );
+      rd.recentRaids = Math.max(0, rd.recentRaids - 1);
+      if (rd.recentRaids === 0) {
+        rd.isDangerous = false;
+      }
+      pushWorldEvent(
+        state,
+        'civic',
+        stepEndMinutes,
+        `${ROUTE_META[routeId].label} eskort eşliğiyle açıldı`,
+        `Lonca muhafızları kervanlara eşlik etti; ${ROUTE_META[routeId].label} üzerindeki ticaret trafiği tekrar hızlandı.`,
+        ROUTE_META[routeId].hubs[0]
+      );
+    },
+    getCampBountyMultiplier: (campId: number) => {
+      const camp = state.goblinCamps.find((c) => c.id === campId);
+      if (!camp) return 1.0;
+      let mult = 1.0;
+      const targets = getCampRaidTargets(camp.col, camp.row);
+      if (targets.some((t) => t.routeId && state.routeDanger[t.routeId]?.isDangerous)) {
+        mult += 0.12;
+      }
+      if (state.settlements[camp.nearestCityId].happiness < 64) {
+        mult += 0.08;
+      }
+      return mult;
+    },
+    pushEvent: (kind, atMinutes, title, detail, settlementId) => {
+      pushWorldEvent(state, kind, atMinutes, title, detail, settlementId);
+    },
+  };
+}
+
+function chooseRegionalRuralPatrol(
+  state: WorldEconomyState,
+  cityId: CivilizedHubId
+): string {
+  const r = nextRand(state);
+  // Altınova city soldiers remain inside city walls unless a major threat erupts;
+  // unattended camps elsewhere are eventually confronted by regional rangers or village militias.
+  if (cityId === 'yesilkoru' && r < 0.65) return 'Yeşilkoru Okçu Kolcuları';
+  if (cityId === 'camliyuva' && r < 0.65) return 'Çamlıyuva Avcı Birliği';
+  if (cityId === 'basakbuku' && r < 0.5) return 'Başakbükü Milis Devriyesi';
+  if (cityId === 'sogutcay' && r < 0.5) return 'Söğütçay Korucu Devriyesi';
+  return 'Gezgin Ödül Avcıları';
+}
+
+function stepGoblinCamps(
+  state: WorldEconomyState,
+  stepEndMinutes: number,
+  season: SeasonId
+) {
+  if (state.goblinCamps.length === 0) return;
+
+  const dtDays = 1 / 24;
+  const surviving: GoblinCampState[] = [];
+
+  for (const camp of state.goblinCamps) {
+    // 1. Small food stock balance (foraging vs warband consumption) & organic growth / winter collapse
+    const dailyNeed = 0.034 * camp.population * (season === 'winter' ? 1.08 : 1.0);
+    const dailyForage =
+      (camp.terrain === 'forest' ? 0.78 : camp.terrain === 'plains' ? 0.58 : 0.39) *
+      (season === 'winter' ? 0.48 : 1.0);
+    camp.foodStock = clamp(
+      camp.foodStock + (dailyForage - dailyNeed) * dtDays,
+      0,
+      camp.foodCapacity
+    );
+
+    if (camp.foodStock < 1.6) {
+      camp.growthAcc = Math.max(0, camp.growthAcc - dtDays * 0.45);
+      const starveProb = season === 'winter' ? 0.16 : 0.05;
+      if (nextRand(state) < starveProb) {
+        camp.population = Math.max(0, camp.population - 1);
+        camp.statusNote =
+          season === 'winter'
+            ? 'Kış soğuğunda erzak bulamıyor; sürü zayıflıyor'
+            : 'Erzak kıtlığı sürüyor; acil baskın arıyor';
+      }
+    } else if (camp.foodStock >= 11 && camp.population < 29 && camp.raidCount >= 1) {
+      // Successful raids & surplus food allow a small camp to swell into a B-rank threat!
+      const growthPerDay =
+        0.65 + (camp.foodStock - 11) * 0.06 + (season === 'winter' ? -0.18 : 0.1);
+      camp.growthAcc += Math.max(0, growthPerDay) * dtDays;
+      if (camp.growthAcc >= 1) {
+        camp.growthAcc -= 1;
+        const prevPop = camp.population;
+        camp.population += 1;
+        camp.foodStock = Math.max(0, camp.foodStock - 1.4);
+        if (prevPop <= 20 && camp.population > 20) {
+          pushWorldEvent(
+            state,
+            'raid',
+            stepEndMinutes,
+            `${camp.name} büyüyerek ${camp.population} gobline ulaştı!`,
+            `Bol erzak ve başarılı yağmalar sayesinde ${camp.regionLabel} kampı B-sınıfı tehdide dönüştü; artık tek başına C-sınıfı partiler için fazla kalabalık.`,
+            camp.nearestCityId
+          );
+        }
+      }
+    }
+
+    // 2. Captive attrition under harsh makeshift camp conditions
+    if (camp.captives > 0) {
+      const lossPerDay =
+        0.012 + (season === 'winter' ? 0.008 : 0) + (camp.foodStock < 4 ? 0.015 : 0);
+      camp.captiveAttritionAcc += camp.captives * lossPerDay * dtDays;
+      if (camp.captiveAttritionAcc >= 1) {
+        const lost = Math.min(camp.captives, Math.floor(camp.captiveAttritionAcc));
+        camp.captiveAttritionAcc -= lost;
+        camp.captives = Math.max(0, camp.captives - lost);
+      }
+    } else {
+      camp.captiveAttritionAcc = 0;
+    }
+
+    // 3. Periodic walking-distance & night-sortie raids (roads, convoys, farmlands, unwalled villages & local woods)
+    if (stepEndMinutes >= camp.nextRaidCheckAt && camp.population > 0) {
+      const hungerDrive = camp.foodStock < 9 ? 0.24 : 0;
+      const raidChance = clamp(
+        0.3 + hungerDrive + (camp.population - 20) * 0.008,
+        0.26,
+        0.78
+      );
+      if (nextRand(state) < raidChance) {
+        camp.raidCount += 1;
+        const targets = getCampRaidTargets(camp.col, camp.row);
+
+        // Check if any live trade shipment is currently moving along a reachable road target
+        let ambushedShipment: ActiveShipment | null = null;
+        let ambushedRoadTarget: CampRaidTarget | null = null;
+        const roadTargets = targets.filter((t) => t.kind === 'road' && t.routeId);
+        for (const rt of roadTargets) {
+          const hit = state.activeShipments.find((sh) => {
+            if (sh.routeId !== rt.routeId) return false;
+            const total = Math.max(1, sh.arriveMinutes - sh.departMinutes);
+            const prog = (stepEndMinutes - sh.departMinutes) / total;
+            return prog >= 0.12 && prog <= 0.88;
+          });
+          if (hit) {
+            ambushedShipment = hit;
+            ambushedRoadTarget = rt;
+            break;
+          }
+        }
+
+        let foodLoot = 4 + Math.floor(nextRand(state) * 8);
+        let copperLoot = 45 + Math.floor(nextRand(state) * 110);
+        let valLoot =
+          nextRand(state) < 0.65 ? (nextRand(state) < 0.28 ? 2 : 1) : 0;
+        let casualties =
+          nextRand(state) < 0.36 ? 1 : nextRand(state) < 0.12 ? 2 : 0;
+        let captiveProb = 0.25;
+        let notorietyGain = 12;
+        let raidedDistanceKm = 0;
+        let eventTitle = `${camp.name} yakın çevrede baskın düzenledi`;
+        let eventLead = `${camp.regionLabel} (${camp.col}, ${camp.row}) yürüme mesafesindeki yolcu ve avcılara pusu kuruldu`;
+        let eventHub: SettlementId = camp.nearestCityId;
+        let statusNote = `Son baskında +${foodLoot} erzak ve ${formatMoneyCompact(copperLoot)} yağmaladı`;
+
+        const formatWalkLabel = (mins: number) => {
+          const hrs = mins / 60;
+          return hrs < 1.5
+            ? `${Math.max(15, Math.round(mins))} dk`
+            : `${hrs.toFixed(1).replace('.0', '')} sa`;
+        };
+
+        if (ambushedShipment && ambushedRoadTarget && nextRand(state) < 0.72) {
+          // Ambush a live caravan / village wagon along the threatened road
+          const sh = ambushedShipment;
+          const cargoKeys = Object.keys(sh.cargo) as GoodId[];
+          let stolenFood = 0;
+          let stolenVal = 0;
+          for (const gId of cargoKeys) {
+            const qty = sh.cargo[gId] ?? 0;
+            if (qty <= 2) continue;
+            const take = Math.max(1, Math.min(Math.floor(qty * 0.2), 7));
+            sh.cargo[gId] = qty - take;
+            if (gId === 'tahil' || gId === 'et') {
+              stolenFood += take;
+            } else {
+              stolenVal += take;
+            }
+          }
+          // Slightly delay convoy arrival (2-4 hours regrouping after skirmish)
+          sh.arriveMinutes += (2 + Math.floor(nextRand(state) * 3)) * 60;
+
+          foodLoot = Math.max(5, Math.min(13, 4 + stolenFood));
+          copperLoot = 95 + Math.floor(nextRand(state) * 145) + stolenVal * 15;
+          valLoot = Math.max(1, stolenVal >= 3 ? 2 : 1);
+          casualties = nextRand(state) < 0.52 ? 1 : nextRand(state) < 0.2 ? 2 : 0;
+          captiveProb = 0.28;
+          notorietyGain = 18;
+          raidedDistanceKm = ambushedRoadTarget.distanceKm;
+          eventHub = ambushedRoadTarget.linkedSettlementId;
+
+          const walkTxt = formatWalkLabel(ambushedRoadTarget.walkMinutes);
+          const routeSpan = `${SETTLEMENT_NAMES[sh.from]} → ${SETTLEMENT_NAMES[sh.to]}`;
+          eventTitle = `${camp.name}, ${ambushedRoadTarget.name} konvoyunu bastı`;
+          eventLead = `${ambushedRoadTarget.name} (${ambushedRoadTarget.distanceKm} km / ~${walkTxt} yürüyüş) üzerinde ilerleyen ${sh.transportLabel} (${routeSpan}) pusuya düşürüldü`;
+          statusNote = `${ambushedRoadTarget.name} üzerinde ${sh.transportLabel} soydu`;
+          if (ambushedRoadTarget.routeId) {
+            markRouteRaid(state, ambushedRoadTarget.routeId, stepEndMinutes, true);
+          }
+        } else if (targets.length > 0 && nextRand(state) < 0.76) {
+          // Pick a reachable road, village farmland, or village / rural outskirts (closer targets heavily favored)
+          const weights = targets.map((t) => {
+            const distWeight = 1 / Math.pow(Math.max(4, t.distanceKm), 1.15);
+            const typeBoost =
+              t.kind === 'road'
+                ? 1.35
+                : t.kind === 'village'
+                  ? 1.15
+                  : t.kind === 'farmland'
+                    ? 1.1
+                    : 0.75;
+            return distWeight * typeBoost;
+          });
+          const totalW = weights.reduce((acc, w) => acc + w, 0);
+          let roll = nextRand(state) * totalW;
+          let picked = targets[0];
+          for (let idx = 0; idx < targets.length; idx++) {
+            roll -= weights[idx];
+            if (roll <= 0) {
+              picked = targets[idx];
+              break;
+            }
+          }
+
+          const walkTxt = formatWalkLabel(picked.walkMinutes);
+          raidedDistanceKm = picked.distanceKm;
+          eventHub = picked.linkedSettlementId;
+          const targetSettlement = state.settlements[picked.linkedSettlementId];
+
+          if (picked.kind === 'road') {
+            foodLoot = 4 + Math.floor(nextRand(state) * 7);
+            copperLoot = 75 + Math.floor(nextRand(state) * 135);
+            valLoot = nextRand(state) < 0.72 ? (nextRand(state) < 0.3 ? 2 : 1) : 0;
+            captiveProb = 0.26;
+            notorietyGain = 15;
+            eventTitle = `${camp.name}, ${picked.name} üzerinde pusu kurdu`;
+            eventLead = `${picked.distanceKm} km (~${walkTxt} yürüyüş) ötedeki ${picked.name} hattında yolcu ve yük arabalarına baskın yapıldı`;
+            statusNote = `${picked.name} (${picked.distanceKm} km) üzerinde pusu kurdu`;
+            if (picked.routeId) {
+              markRouteRaid(state, picked.routeId, stepEndMinutes, false);
+            }
+          } else if (picked.kind === 'farmland') {
+            foodLoot = 6 + Math.floor(nextRand(state) * 7);
+            copperLoot = 35 + Math.floor(nextRand(state) * 65);
+            valLoot = nextRand(state) < 0.45 ? 1 : 0;
+            captiveProb = 0.2;
+            notorietyGain = 14;
+            if (targetSettlement) {
+              const trim = Math.min(
+                4,
+                Math.max(0, Math.floor(targetSettlement.stocks.tahil - targetSettlement.reserveFloor.tahil * 0.5))
+              );
+              if (trim > 0) targetSettlement.stocks.tahil -= trim;
+            }
+            eventTitle = `${camp.name}, ${picked.name} çevresine gece baskını yaptı`;
+            eventLead = `${picked.distanceKm} km (~${walkTxt} yürüyüş) mesafedeki ${picked.name} ambar ve ağıllarına gece sızıldı`;
+            statusNote = `${picked.name} (${picked.distanceKm} km) tarlalarını yağmaladı`;
+          } else if (picked.kind === 'village') {
+            // Unwalled village (Söğütçay / Başakbükü): lucrative raid on outskirts, but watchmen fight back
+            foodLoot = 6 + Math.floor(nextRand(state) * 8);
+            copperLoot = 85 + Math.floor(nextRand(state) * 125);
+            valLoot = nextRand(state) < 0.78 ? (nextRand(state) < 0.35 ? 2 : 1) : 0;
+            casualties = 1 + (nextRand(state) < 0.55 ? 1 : 0) + (nextRand(state) < 0.2 ? 1 : 0);
+            captiveProb = 0.34;
+            notorietyGain = 21;
+            if (targetSettlement) {
+              const foodKey: GoodId = picked.id === 'sogutcay' ? 'et' : 'tahil';
+              const trim = Math.min(
+                5,
+                Math.max(0, Math.floor(targetSettlement.stocks[foodKey] - targetSettlement.reserveFloor[foodKey] * 0.55))
+              );
+              if (trim > 0) targetSettlement.stocks[foodKey] -= trim;
+            }
+            eventTitle = `${camp.name}, ${picked.name} köy çevresini bastı`;
+            eventLead = `${picked.distanceKm} km (~${walkTxt} gece yürüyüşü) ötedeki sursuz ${picked.name} köyünün dış ağıl ve depolarına baskın düzenlendi; köy bekçileri karşılık verdi`;
+            statusNote = `${picked.name} (${picked.distanceKm} km) köy çevresine gece baskını yaptı`;
+          } else {
+            // Çamlıyuva rural outskirts: outer hunter sheds & forest camps only
+            foodLoot = 4 + Math.floor(nextRand(state) * 6);
+            copperLoot = 55 + Math.floor(nextRand(state) * 95);
+            valLoot = nextRand(state) < 0.6 ? 1 : 0;
+            casualties = 1 + (nextRand(state) < 0.65 ? 1 : 0) + (nextRand(state) < 0.25 ? 1 : 0);
+            captiveProb = 0.16;
+            notorietyGain = 22;
+            eventTitle = `${camp.name}, ${picked.name} çevresine sızdı`;
+            eventLead = `${picked.distanceKm} km (~${walkTxt} yürüyüş) ötedeki ${picked.name} avcı barakaları ve tuzak hatları basıldı; izci okçular sürüyü geri püskürttü`;
+            statusNote = `${picked.name} (${picked.distanceKm} km) kırsalında çatıştı`;
+          }
+        }
+
+        // Distant raids beyond 6.2 km leave longer tracks and sharply raise patrol detection risk
+        let distantNote = '';
+        if (raidedDistanceKm > GOBLIN_CAMP_WALK_RADIUS_KM) {
+          const farRatio = clamp(
+            (raidedDistanceKm - GOBLIN_CAMP_WALK_RADIUS_KM) /
+              Math.max(1, GOBLIN_CAMP_SORTIE_RADIUS_KM - GOBLIN_CAMP_WALK_RADIUS_KM),
+            0,
+            1
+          );
+          notorietyGain += Math.round(6 + farRatio * 10);
+          camp.distantRaidExposure = Math.min(
+            1,
+            camp.distantRaidExposure + 0.14 + farRatio * 0.22
+          );
+          if (farRatio >= 0.35) {
+            distantNote = ' · uzun dönüş izleri devriyelerin dikkatini çekti';
+          }
+        }
+
+        let tookCaptive = false;
+        if (camp.captives < 4 && nextRand(state) < captiveProb) {
+          camp.captives += 1;
+          tookCaptive = true;
+        }
+
+        camp.population = Math.max(0, camp.population - casualties);
+        camp.foodStock = Math.min(camp.foodCapacity, camp.foodStock + foodLoot);
+        camp.lootCopper += copperLoot;
+        camp.valuables += valLoot;
+        camp.notoriety = clamp(
+          camp.notoriety + notorietyGain + copperLoot * 0.03 + valLoot * 6 + (tookCaptive ? 8 : 0),
+          0,
+          100
+        );
+        camp.statusNote = statusNote;
+
+        const spoilsParts: string[] = [`${foodLoot} erzak`, formatMoneyCompact(copperLoot)];
+        if (valLoot > 0) spoilsParts.push(`${valLoot} değerli eşya`);
+        if (tookCaptive) spoilsParts.push('1 esir');
+
+        pushWorldEvent(
+          state,
+          'raid',
+          stepEndMinutes,
+          eventTitle,
+          `${eventLead}: ${spoilsParts.join(', ')}${
+            casualties > 0 ? ` (${casualties} goblin kaybı)` : ''
+          }${distantNote}.`,
+          eventHub
+        );
+
+        // Rumors of the raid reach Altınova's Guild Hall and open a targeted investigation/bounty quest
+        openCampRumorQuestFromRaid(
+          state.guild,
+          createGuildBridge(state),
+          camp,
+          eventTitle,
+          eventLead,
+          stepEndMinutes
+        );
+      }
+      camp.nextRaidCheckAt = stepEndMinutes + (26 + nextRand(state) * 32) * 60;
+    }
+
+    // 4. Secondary rural attrition only if a camp lingers unchallenged for > 6.5 days
+    // (Primary elimination is performed by Altınova's guild adventurer parties!)
+    let destroyed = false;
+    if (camp.population < 7) {
+      destroyed = true;
+      const escapeNote = returnRescuedCaptives(
+        state,
+        camp,
+        stepEndMinutes,
+        'Çöken kamptan kaçış'
+      );
+      pushWorldEvent(
+        state,
+        'civic',
+        stepEndMinutes,
+        `${camp.name} dağılarak yok oldu`,
+        `${camp.regionLabel} (${camp.col}, ${camp.row}) mevkiindeki zayıflayan kamp ${season === 'winter' ? 'kış kıtlığı' : 'açlık'} ve kayıplar nedeniyle dağıldı.${escapeNote ? ` ${escapeNote}` : ''}`,
+        camp.nearestCityId
+      );
+    } else if (stepEndMinutes >= camp.nextPatrolCheckAt) {
+      const ageDays = (stepEndMinutes - camp.createdAtMinutes) / MINUTES_PER_DAY;
+      const minPatrolAgeDays = camp.distantRaidExposure >= 0.45 ? 5.5 : 7.5;
+      if (ageDays >= minPatrolAgeDays) {
+        const notorietyRisk = (camp.notoriety / 100) * 0.16;
+        const distantExposureRisk = camp.distantRaidExposure * 0.18;
+        const ageRisk = clamp((ageDays - minPatrolAgeDays) * 0.02, 0, 0.22);
+        const destroyProb = clamp(
+          notorietyRisk + distantExposureRisk + ageRisk,
+          0.03,
+          0.42
+        );
+
+        if (nextRand(state) < destroyProb) {
+          destroyed = true;
+          const destroyer = chooseRegionalRuralPatrol(state, camp.nearestCityId);
+          const rescueNote = returnRescuedCaptives(state, camp, stepEndMinutes, destroyer);
+          const lootParts: string[] = [];
+          if (camp.lootCopper > 0) lootParts.push(formatMoneyCompact(camp.lootCopper));
+          if (camp.valuables > 0) lootParts.push(`${camp.valuables} değerli eşya`);
+          const lootText =
+            lootParts.length > 0 ? `${lootParts.join(' ve ')} ele geçirildi` : '';
+          const recoverySegments = [rescueNote, lootText].filter(Boolean);
+          const recoveryNote =
+            recoverySegments.length > 0
+              ? ` Baskın sonrası ${recoverySegments.join(' ')}.`
+              : '';
+
+          pushWorldEvent(
+            state,
+            'civic',
+            stepEndMinutes,
+            `${destroyer} ${camp.name} yerleşkesini yok etti`,
+            `${camp.regionLabel} (${camp.col}, ${camp.row}) mazgalındaki ${camp.population} goblinlik geçici kamp yerel kolcularca dağıtıldı.${recoveryNote}`,
+            camp.nearestCityId
+          );
+        }
+      }
+      camp.distantRaidExposure *= 0.94;
+      camp.nextPatrolCheckAt = stepEndMinutes + (36 + nextRand(state) * 32) * 60;
+    }
+
+    if (!destroyed) {
+      surviving.push(camp);
+    }
+  }
+
+  state.goblinCamps = surviving;
 }
 
 /**

@@ -25,8 +25,11 @@ import {
   WorldEconomyState,
   formatCargoSummary,
   formatDurationMinutes,
+  getSettlementRouteDanger,
   getSettlementTrades,
 } from './economySimulation';
+import { formatMoneyCompact } from './currency';
+import { GuildBoardContent } from './GuildPanel';
 
 const NIGHT_OPACITY_CLASSES = [
   'opacity-0',
@@ -50,6 +53,7 @@ interface CityDetailViewProps {
   economyState: WorldEconomyState;
   economyVersion: number;
   zoneSummary?: HexClusterSummary | null;
+  initialLandmarkId?: LandmarkId;
   onChangeSpeed: (next: GameSpeed) => void;
   onClose: () => void;
 }
@@ -62,10 +66,11 @@ export function CityDetailView({
   economyState,
   economyVersion,
   zoneSummary = null,
+  initialLandmarkId = 'overview',
   onChangeSpeed,
   onClose,
 }: CityDetailViewProps) {
-  const [selectedId, setSelectedId] = useState<LandmarkId>('overview');
+  const [selectedId, setSelectedId] = useState<LandmarkId>(initialLandmarkId);
   const [season, setSeason] = useState<'warm' | 'winter'>(
     calendar.isWinter ? 'winter' : 'warm'
   );
@@ -100,6 +105,11 @@ export function CityDetailView({
   const settlementTrades = useMemo(() => {
     void economyVersion;
     return getSettlementTrades(economyState, city.id as SettlementId);
+  }, [economyState, city.id, economyVersion]);
+
+  const dangerousRoutes = useMemo(() => {
+    void economyVersion;
+    return getSettlementRouteDanger(economyState, city.id as SettlementId);
   }, [economyState, city.id, economyVersion]);
 
   // Load crisp daytime & moonlit-night panoramic city images & reset state when city changes
@@ -864,125 +874,193 @@ export function CityDetailView({
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-white/5">
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-slate-400">Mutluluk</div>
-                        <div
-                          className={`text-sm font-semibold tabular-nums ${
-                            happyRound >= 70
-                              ? 'text-emerald-300'
-                              : happyRound >= 50
-                                ? 'text-amber-300'
-                                : 'text-rose-300'
-                          }`}
-                        >
-                          %{happyRound}
-                        </div>
-                        <svg
-                          viewBox="0 0 100 4"
-                          preserveAspectRatio="none"
-                          className="w-full h-1 rounded-full overflow-hidden block"
-                          aria-hidden="true"
-                        >
-                          <rect
-                            width="100"
-                            height="4"
-                            fill="rgba(255,255,255,0.1)"
-                          />
-                          <rect
-                            width={happyRound}
-                            height="4"
-                            fill={
+                    <>
+                      <div className="grid grid-cols-3 gap-3 pt-2 border-t border-white/5">
+                        <div className="space-y-1">
+                          <div className="text-[11px] text-slate-400">Mutluluk</div>
+                          <div
+                            className={`text-sm font-semibold tabular-nums ${
                               happyRound >= 70
-                                ? 'rgba(52,211,153,0.82)'
+                                ? 'text-emerald-300'
                                 : happyRound >= 50
-                                  ? 'rgba(251,191,36,0.82)'
-                                  : 'rgba(251,113,133,0.82)'
-                            }
-                          />
-                        </svg>
-                      </div>
+                                  ? 'text-amber-300'
+                                  : 'text-rose-300'
+                            }`}
+                          >
+                            %{happyRound}
+                          </div>
+                          <svg
+                            viewBox="0 0 100 4"
+                            preserveAspectRatio="none"
+                            className="w-full h-1 rounded-full overflow-hidden block"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              width="100"
+                              height="4"
+                              fill="rgba(255,255,255,0.1)"
+                            />
+                            <rect
+                              width={happyRound}
+                              height="4"
+                              fill={
+                                happyRound >= 70
+                                  ? 'rgba(52,211,153,0.82)'
+                                  : happyRound >= 50
+                                    ? 'rgba(251,191,36,0.82)'
+                                    : 'rgba(251,113,133,0.82)'
+                              }
+                            />
+                          </svg>
+                        </div>
 
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-slate-400">
-                          Suç Oranı
-                        </div>
-                        <div
-                          className={`text-sm font-semibold tabular-nums ${
-                            crimeRound <= 12
-                              ? 'text-emerald-300'
-                              : crimeRound <= 28
-                                ? 'text-amber-300'
-                                : 'text-rose-300'
-                          }`}
-                        >
-                          %{crimeRound}
-                        </div>
-                        <svg
-                          viewBox="0 0 100 4"
-                          preserveAspectRatio="none"
-                          className="w-full h-1 rounded-full overflow-hidden block"
-                          aria-hidden="true"
-                        >
-                          <rect
-                            width="100"
-                            height="4"
-                            fill="rgba(255,255,255,0.1)"
-                          />
-                          <rect
-                            width={crimeRound}
-                            height="4"
-                            fill={
+                        <div className="space-y-1">
+                          <div className="text-[11px] text-slate-400">
+                            Suç Oranı
+                          </div>
+                          <div
+                            className={`text-sm font-semibold tabular-nums ${
                               crimeRound <= 12
-                                ? 'rgba(52,211,153,0.75)'
+                                ? 'text-emerald-300'
                                 : crimeRound <= 28
-                                  ? 'rgba(251,191,36,0.82)'
-                                  : 'rgba(251,113,133,0.85)'
-                            }
-                          />
-                        </svg>
+                                  ? 'text-amber-300'
+                                  : 'text-rose-300'
+                            }`}
+                          >
+                            %{crimeRound}
+                          </div>
+                          <svg
+                            viewBox="0 0 100 4"
+                            preserveAspectRatio="none"
+                            className="w-full h-1 rounded-full overflow-hidden block"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              width="100"
+                              height="4"
+                              fill="rgba(255,255,255,0.1)"
+                            />
+                            <rect
+                              width={crimeRound}
+                              height="4"
+                              fill={
+                                crimeRound <= 12
+                                  ? 'rgba(52,211,153,0.75)'
+                                  : crimeRound <= 28
+                                    ? 'rgba(251,191,36,0.82)'
+                                    : 'rgba(251,113,133,0.85)'
+                              }
+                            />
+                          </svg>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="text-[11px] text-slate-400">
+                            Gıda Güvencesi
+                          </div>
+                          <div
+                            className={`text-sm font-semibold tabular-nums ${
+                              foodDaysRound >= 14
+                                ? 'text-emerald-300'
+                                : foodDaysRound >= 7
+                                  ? 'text-amber-300'
+                                  : 'text-rose-300'
+                            }`}
+                          >
+                            {foodDaysRound} gün
+                          </div>
+                          <svg
+                            viewBox="0 0 100 4"
+                            preserveAspectRatio="none"
+                            className="w-full h-1 rounded-full overflow-hidden block"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              width="100"
+                              height="4"
+                              fill="rgba(255,255,255,0.1)"
+                            />
+                            <rect
+                              width={foodBarPct}
+                              height="4"
+                              fill={
+                                foodDaysRound >= 14
+                                  ? 'rgba(52,211,153,0.82)'
+                                  : foodDaysRound >= 7
+                                    ? 'rgba(251,191,36,0.82)'
+                                    : 'rgba(251,113,133,0.85)'
+                              }
+                            />
+                          </svg>
+                        </div>
                       </div>
 
-                      <div className="space-y-1">
-                        <div className="text-[11px] text-slate-400">
-                          Gıda Güvencesi
-                        </div>
-                        <div
-                          className={`text-sm font-semibold tabular-nums ${
-                            foodDaysRound >= 14
-                              ? 'text-emerald-300'
-                              : foodDaysRound >= 7
-                                ? 'text-amber-300'
-                                : 'text-rose-300'
-                          }`}
-                        >
-                          {foodDaysRound} gün
-                        </div>
-                        <svg
-                          viewBox="0 0 100 4"
-                          preserveAspectRatio="none"
-                          className="w-full h-1 rounded-full overflow-hidden block"
-                          aria-hidden="true"
-                        >
-                          <rect
-                            width="100"
-                            height="4"
-                            fill="rgba(255,255,255,0.1)"
-                          />
-                          <rect
-                            width={foodBarPct}
-                            height="4"
-                            fill={
-                              foodDaysRound >= 14
-                                ? 'rgba(52,211,153,0.82)'
-                                : foodDaysRound >= 7
-                                  ? 'rgba(251,191,36,0.82)'
-                                  : 'rgba(251,113,133,0.85)'
-                            }
-                          />
-                        </svg>
-                      </div>
-                    </div>
+                      {(() => {
+                        const illPct = sim.illnessRatePct;
+                        const sickPeople = Math.max(1, Math.round((sim.population * illPct) / 100));
+                        const herbStock = Math.round(sim.medicinalHerbStock);
+                        const herbCap = sim.medicinalHerbCapacity;
+                        const herbPct = Math.min(
+                          100,
+                          Math.max(4, Math.round((herbStock / Math.max(1, herbCap)) * 100))
+                        );
+                        return (
+                          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-white/5">
+                            <div className="space-y-1">
+                              <div className="flex items-baseline justify-between text-[11px]">
+                                <span className="text-slate-400">Hastalık Oranı</span>
+                                <span className="font-mono tabular-nums text-[10px] text-slate-500">
+                                  ~{sickPeople} hasta
+                                </span>
+                              </div>
+                              <div
+                                className={`text-xs font-semibold tabular-nums ${
+                                  illPct <= 0.45
+                                    ? 'text-emerald-300'
+                                    : illPct <= 0.85
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                }`}
+                              >
+                                %{illPct.toFixed(2).replace('.', ',')}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-baseline justify-between text-[11px]">
+                                <span className="text-slate-400">Şifalı Bitki</span>
+                                <span className="font-mono tabular-nums text-[10px] text-slate-300">
+                                  {herbStock}/{herbCap}
+                                </span>
+                              </div>
+                              <svg
+                                viewBox="0 0 100 4"
+                                preserveAspectRatio="none"
+                                className="w-full h-1.5 rounded-full overflow-hidden block mt-1.5"
+                                aria-hidden="true"
+                              >
+                                <rect
+                                  width="100"
+                                  height="4"
+                                  fill="rgba(255,255,255,0.1)"
+                                />
+                                <rect
+                                  width={herbPct}
+                                  height="4"
+                                  fill={
+                                    herbPct >= 50
+                                      ? 'rgba(52,211,153,0.82)'
+                                      : herbPct >= 28
+                                        ? 'rgba(251,191,36,0.82)'
+                                        : 'rgba(251,113,133,0.85)'
+                                  }
+                                />
+                              </svg>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </>
                   )}
 
                   <div className="pt-2.5 border-t border-white/5 space-y-1">
@@ -1082,6 +1160,41 @@ export function CityDetailView({
                           sıkıntısı çekmez; yalnızca çevredeki avcılık ve yağmayla
                           kıt kanaat gıda biriktirirler.
                         </p>
+
+                        {economyState.goblinCamps.length > 0 && (
+                          <div className="pt-3 mt-1 border-t border-white/10 space-y-2">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-xs font-semibold text-red-200">
+                                Dış Goblin Kampları
+                              </span>
+                              <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                                {economyState.goblinCamps.length} geçici kamp
+                              </span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {economyState.goblinCamps.map((camp) => (
+                                <div
+                                  key={camp.id}
+                                  className="rounded-md bg-red-950/30 border border-red-400/20 px-2.5 py-2 text-[11px] space-y-0.5"
+                                >
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <span className="font-medium text-red-200 truncate">
+                                      {camp.name} ({camp.col}, {camp.row})
+                                    </span>
+                                    <span className="font-mono tabular-nums text-slate-200 shrink-0">
+                                      {camp.population} goblin
+                                    </span>
+                                  </div>
+                                  <div className="text-slate-400 tabular-nums">
+                                    {Math.round(camp.foodStock)}/{camp.foodCapacity} erzak ·{' '}
+                                    {formatMoneyCompact(camp.lootCopper)} · {camp.captives} esir ·{' '}
+                                    {camp.valuables} eşya
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })()
@@ -1243,6 +1356,13 @@ export function CityDetailView({
                           : `${settlementTrades.recent.length} tamamlanan`}
                       </span>
                     </div>
+
+                    {dangerousRoutes.length > 0 && (
+                      <div className="rounded bg-amber-950/35 border border-amber-400/25 px-2.5 py-1.5 text-[11px] text-amber-200 leading-snug">
+                        <span className="font-semibold">Tehlikeli Yol: </span>
+                        {dangerousRoutes.map((r) => r.label).join(', ')} — baskınlar nedeniyle kervanlar seyrekleşti ve eskort bekliyor.
+                      </div>
+                    )}
 
                     {settlementTrades.active.length > 0 && (
                       <div className="space-y-2.5">
@@ -1411,6 +1531,18 @@ export function CityDetailView({
                       <p className="mt-1 text-xs leading-relaxed text-slate-300">
                         {eco.services.innAndGuild.detail}
                       </p>
+                      {city.id === 'altinova' && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedId('tavern')}
+                          className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
+                        >
+                          <span>Lonca Panosu &amp; 4 Maceracı Partisini Aç</span>
+                          <span className="font-mono tabular-nums text-amber-300">
+                            ({economyState.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
+                          </span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="pt-2.5 border-t border-white/5">
@@ -1537,6 +1669,24 @@ export function CityDetailView({
               </>
             );
           })()}
+
+          {city.id === 'altinova' && selectedId === 'tavern' && (
+            <div className="pt-4 border-t border-white/10 space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-xs font-semibold text-amber-200 tracking-wide">
+                  Canlı Lonca İlanları ve Maceracı Partileri
+                </h2>
+                <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                  2 C · 1 B · 1 A Sınıfı
+                </span>
+              </div>
+              <GuildBoardContent
+                guild={economyState.guild}
+                currentMinutes={economyState.lastSimMinutes}
+                economyVersion={economyVersion}
+              />
+            </div>
+          )}
 
           <div className="pt-4 border-t border-white/10">
             <h2 className="text-xs font-semibold text-slate-200 tracking-wide mb-2.5">

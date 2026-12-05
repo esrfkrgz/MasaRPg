@@ -1,5 +1,8 @@
 import React from 'react';
-import { Compass, Layers, MapPin, ShieldAlert } from 'lucide-react';
+import { Compass, Flame, Layers, MapPin, ShieldAlert } from 'lucide-react';
+import { formatMoneyCompact } from './currency';
+import type { GoblinCampState } from './economySimulation';
+import { getCampRaidTargets } from './goblinCampGeo';
 import {
   HexCellData,
   HexClusterSummary,
@@ -45,6 +48,88 @@ function MetricRow({
   );
 }
 
+function GoblinCampCard({ camp }: { camp: GoblinCampState }) {
+  const raidTargets = getCampRaidTargets(camp.col, camp.row).slice(0, 4);
+
+  return (
+    <div className="rounded-lg bg-red-950/35 border border-red-400/25 p-2.5 space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Flame className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          <span className="font-semibold text-red-200 truncate">{camp.name}</span>
+        </div>
+        <span className="text-[10px] text-amber-200/80 shrink-0">
+          Geçici · Yıkılabilir
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 gap-x-2 gap-y-1 text-[11px] tabular-nums pt-0.5">
+        <div>
+          <span className="text-slate-400 block text-[10px]">Sürü</span>
+          <span className="font-mono text-slate-100 font-medium">
+            {camp.population} goblin
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400 block text-[10px]">Gıda Stoğu</span>
+          <span className="font-mono text-emerald-200 font-medium">
+            {Math.round(camp.foodStock)}/{camp.foodCapacity}
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400 block text-[10px]">Esirler</span>
+          <span className="font-mono text-amber-200 font-medium">
+            {camp.captives}
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400 block text-[10px]">Sikke Ganimeti</span>
+          <span className="font-mono text-yellow-300 font-medium">
+            {formatMoneyCompact(camp.lootCopper)}
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400 block text-[10px]">Değerli Eşya</span>
+          <span className="font-mono text-sky-200 font-medium">
+            {camp.valuables} parça
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400 block text-[10px]">Baskın</span>
+          <span className="font-mono text-rose-300 font-medium">
+            {camp.raidCount} kez
+          </span>
+        </div>
+      </div>
+
+      {raidTargets.length > 0 && (
+        <div className="pt-1 border-t border-red-400/15 space-y-0.5">
+          <div className="text-[10px] text-amber-200/85 font-medium">
+            Baskın Menzilindeki Hedefler
+          </div>
+          <div className="space-y-0.5 text-[10px] text-slate-300 tabular-nums">
+            {raidTargets.map((t) => {
+              const walkHours = (t.walkMinutes / 60).toFixed(1).replace('.0', '');
+              return (
+                <div key={t.id} className="flex items-center justify-between gap-2">
+                  <span className="truncate">{t.name}</span>
+                  <span className="font-mono text-slate-400 shrink-0">
+                    {t.distanceKm} km (~{walkHours} sa)
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <p className="text-[10px] text-slate-400 leading-snug">
+        {camp.statusNote}. Yakın ~6,2 km çevrede pusu, ~19,5 km menzilde köy ve yol baskını yapabilir; uzak baskınlar devriye riskini artırır.
+      </p>
+    </div>
+  );
+}
+
 export function HexInspectorPanel({
   hoveredCell,
   activeCluster,
@@ -76,6 +161,12 @@ export function HexInspectorPanel({
         : activeCluster.avgDanger >= 35
           ? 'rgba(251,191,36,0.85)'
           : 'rgba(52,211,153,0.78)';
+    const raidColor =
+      activeCluster.avgRaidChancePct >= 50
+        ? 'rgba(244,63,94,0.9)'
+        : activeCluster.avgRaidChancePct >= 22
+          ? 'rgba(251,146,60,0.86)'
+          : 'rgba(148,163,184,0.68)';
     const terrainMeta = TERRAIN_META[activeCluster.dominantTerrain];
 
     return (
@@ -167,11 +258,19 @@ export function HexInspectorPanel({
             fillColor={dangerColor}
           />
           <MetricRow
-            label="Yerleşim Etkisi"
-            value={activeCluster.avgSettlementInfluence}
-            fillColor="rgba(253,224,71,0.78)"
+            label="Baskın Olasılığı"
+            value={activeCluster.avgRaidChancePct}
+            fillColor={raidColor}
           />
         </div>
+
+        {activeCluster.activeCamps.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {activeCluster.activeCamps.slice(0, 2).map((camp) => (
+              <GoblinCampCard key={camp.id} camp={camp} />
+            ))}
+          </div>
+        )}
 
         {activeCluster.terrainBreakdown.length > 1 && (
           <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400">
@@ -212,6 +311,12 @@ export function HexInspectorPanel({
       : hoveredCell.danger >= 35
         ? 'rgba(251,191,36,0.85)'
         : 'rgba(52,211,153,0.78)';
+  const raidColor =
+    hoveredCell.raidChancePct >= 50
+      ? 'rgba(244,63,94,0.9)'
+      : hoveredCell.raidChancePct >= 22
+        ? 'rgba(251,146,60,0.86)'
+        : 'rgba(148,163,184,0.68)';
 
   return (
     <aside
@@ -304,11 +409,13 @@ export function HexInspectorPanel({
           fillColor={dangerColor}
         />
         <MetricRow
-          label="Yerleşim Etkisi"
-          value={hoveredCell.settlementInfluence}
-          fillColor="rgba(253,224,71,0.78)"
+          label="Baskın Olasılığı"
+          value={hoveredCell.raidChancePct}
+          fillColor={raidColor}
         />
       </div>
+
+      {hoveredCell.campHere && <GoblinCampCard camp={hoveredCell.campHere} />}
 
       <div className="pt-2 border-t border-white/10 space-y-1 text-[11px] text-slate-400 leading-snug">
         <div>
@@ -317,7 +424,7 @@ export function HexInspectorPanel({
           <span className="font-mono tabular-nums text-slate-200">
             {hoveredCell.nearestHubDistKm} km
           </span>
-          ) · {hoveredCell.neighbors.length} komşu mazgal
+          ) · Yerleşim etkisi %{hoveredCell.settlementInfluence}
         </div>
         {hoveredCell.influenceNotes.map((note, idx) => (
           <div key={idx} className="flex items-start gap-1.5">

@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   SquareDashedMousePointer,
+  Swords,
   Trash2,
   Trees,
   Waves,
@@ -45,15 +46,29 @@ import { HexInspectorPanel } from './HexInspectorPanel';
 import {
   HexClusterSummary,
   WorldHexEnvironment,
+  applyGoblinCampsToCell,
   buildWorldHexEnvironment,
   evaluateHexCluster,
 } from './hexEnvironment';
+import {
+  drawGoblinCampFloatingLabel,
+  drawGoblinCampThreatRings,
+  drawGoblinCampsDaylight,
+  drawGoblinCampsNightGlow,
+  findHoveredGoblinCamp,
+} from './goblinCampRender';
+import {
+  drawAdventurerParties,
+  findHoveredParty,
+} from './guildRender';
+import { WorldGuildDrawer } from './GuildPanel';
 import {
   SettlementId,
   WorldEconomyState,
   createInitialWorldEconomy,
   stepWorldEconomy,
 } from './economySimulation';
+import type { LandmarkId } from './worldData';
 import {
   MergedMapZone,
   buildFeatheredPatchCanvas,
@@ -115,7 +130,11 @@ export default function App() {
   const [selectedZoneIds, setSelectedZoneIds] = useState<Set<string>>(() => new Set());
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
+  const [hoveredCampId, setHoveredCampId] = useState<number | null>(null);
+  const [hoveredPartyId, setHoveredPartyId] = useState<string | null>(null);
+  const [guildDrawerOpen, setGuildDrawerOpen] = useState(false);
   const [activeCityId, setActiveCityId] = useState<string | null>(null);
+  const [initialLandmarkId, setInitialLandmarkId] = useState<LandmarkId>('overview');
   const [copied, setCopied] = useState(false);
   const [gameSpeed, setGameSpeed] = useState<GameSpeed>(0);
   const [displayedMinutes, setDisplayedMinutes] = useState<number>(
@@ -424,10 +443,17 @@ export default function App() {
 
     const hourFloat = (gameMinutes % (24 * 60)) / 60;
     const lighting = getDayNightLighting(hourFloat);
+    const goblinCamps = economyRef.current.goblinCamps;
 
     // 3a. Live animated coastal crashing surf, lake wavelets & painted sea sparkles
     if (mapImage && mapImage.complete && mapImage.naturalWidth > 0) {
       drawAnimatedWater(ctx, waterFieldRef.current, waterSec);
+    }
+
+    // 3a2. Temporary satellite Goblin Camps & walking-distance threat radius
+    if (goblinCamps.length > 0) {
+      drawGoblinCampThreatRings(ctx, goblinCamps, hoveredCampId, gridVisible);
+      drawGoblinCampsDaylight(ctx, goblinCamps, waterSec, hoveredCampId);
     }
 
     // 3b. Live animated merchant caravans, carts, walkers & lake boats
@@ -442,10 +468,23 @@ export default function App() {
     // 3e. Smooth dawn / golden sunset / luminous moonlit-night grading & warm settlement lights
     drawWorldDayNightAtmosphere(ctx, MAP_WIDTH, MAP_HEIGHT, lighting, flickerSec);
 
-    // 3f. Emit only warm lantern halos on moving caravans, carts & boats above the night wash
+    // 3f. Emit only warm lantern halos on moving caravans, carts & goblin campfires above the night wash
     if (lighting.lanternIntensity > 0.05) {
       drawAnimatedCaravans(ctx, trafficSec, lighting.lanternIntensity, true);
+      if (goblinCamps.length > 0) {
+        drawGoblinCampsNightGlow(ctx, goblinCamps, lighting.lanternIntensity, flickerSec);
+      }
     }
+
+    // 3g. Live Altınova Adventurer Parties marching on quests or retreating across the map
+    drawAdventurerParties(
+      ctx,
+      economyRef.current.guild.parties,
+      economyRef.current.guild.quests,
+      gameMinutes,
+      hoveredPartyId,
+      lighting.lanternIntensity
+    );
 
     const getLiveZoneSubtitle = (zone: MergedMapZone): string | undefined => {
       const zoneSummary = hexEnvRef.current.zoneSummaries.get(zone.id);
@@ -467,8 +506,15 @@ export default function App() {
     };
 
     // 4. When grid is CLOSED: zero grid lines, strictly show hover name cleanly ABOVE the hovered location
-    if (!gridVisible && hoveredZone) {
-      drawZoneFloatingLabel(ctx, hoveredZone, true, getLiveZoneSubtitle(hoveredZone));
+    if (!gridVisible) {
+      if (hoveredZone) {
+        drawZoneFloatingLabel(ctx, hoveredZone, true, getLiveZoneSubtitle(hoveredZone));
+      } else if (hoveredCampId !== null) {
+        const hoveredCamp = goblinCamps.find((c) => c.id === hoveredCampId);
+        if (hoveredCamp) {
+          drawGoblinCampFloatingLabel(ctx, hoveredCamp);
+        }
+      }
     }
 
     // 5. When grid is OPEN: show unified merged territories & hex selection overlay
@@ -609,6 +655,8 @@ export default function App() {
     patchCanvases,
     gridVisible,
     hoveredZone,
+    hoveredCampId,
+    hoveredPartyId,
     selectedHexes,
     selectedZoneIds,
     mergedZones,
@@ -856,8 +904,26 @@ export default function App() {
     if (!pt) return;
 
     if (!gridVisible) {
+      const hitParty = findHoveredParty(
+        economyRef.current.guild.parties,
+        gameMinutesRef.current,
+        pt.x,
+        pt.y
+      );
+      setHoveredPartyId(hitParty ? hitParty.id : null);
+
       const hitZone = findZoneAtPoint(pt.x, pt.y);
       setHoveredZoneId(hitZone ? hitZone.id : null);
+      if (hitZone || hitParty) {
+        setHoveredCampId(null);
+      } else {
+        const hitCamp = findHoveredGoblinCamp(
+          economyRef.current.goblinCamps,
+          pt.x,
+          pt.y
+        );
+        setHoveredCampId(hitCamp ? hitCamp.id : null);
+      }
       return;
     }
 
@@ -879,13 +945,19 @@ export default function App() {
       if (mergedZone) {
         setHoveredZoneId(mergedZone.id);
         setHoveredKey(null);
+        setHoveredCampId(null);
       } else {
         setHoveredZoneId(null);
         setHoveredKey(key);
+        const campAtHex = economyRef.current.goblinCamps.find(
+          (c) => c.col === hit.col && c.row === hit.row
+        );
+        setHoveredCampId(campAtHex ? campAtHex.id : null);
       }
     } else {
       setHoveredZoneId(null);
       setHoveredKey(null);
+      setHoveredCampId(null);
     }
 
     if (dragModeRef.current && lastPointRef.current) {
@@ -903,6 +975,7 @@ export default function App() {
         if (pt) {
           const hitZone = findZoneAtPoint(pt.x, pt.y);
           if (hitZone?.city) {
+            setInitialLandmarkId('overview');
             setActiveCityId(hitZone.city.id);
           }
         }
@@ -1004,12 +1077,26 @@ export default function App() {
 
   const totalSelectedCount = selectedHexes.size + selectedZoneIds.size;
 
-  const hoveredCell = useMemo(
-    () => (hoveredKey ? hexEnv.cells.get(hoveredKey) ?? null : null),
-    [hoveredKey, hexEnv]
-  );
+  const hoveredCell = useMemo(() => {
+    void economyVersion;
+    const camps = economyRef.current.goblinCamps;
+    if (hoveredKey) {
+      const base = hexEnv.cells.get(hoveredKey) ?? null;
+      return base ? applyGoblinCampsToCell(base, camps) : null;
+    }
+    if (!gridVisible && hoveredCampId !== null) {
+      const camp = camps.find((c) => c.id === hoveredCampId);
+      if (camp) {
+        const base = hexEnv.cells.get(hexKey(camp.col, camp.row)) ?? null;
+        return base ? applyGoblinCampsToCell(base, camps) : null;
+      }
+    }
+    return null;
+  }, [hoveredKey, gridVisible, hoveredCampId, hexEnv, economyVersion]);
 
   const activeCluster = useMemo<HexClusterSummary | null>(() => {
+    void economyVersion;
+    const camps = economyRef.current.goblinCamps;
     if (totalSelectedCount > 0) {
       const coords = Array.from(selectedHexes).map((k) => parseHexKey(k));
       const zoneNames: string[] = [];
@@ -1027,13 +1114,14 @@ export default function App() {
           : zoneNames.length > 0
             ? `${zoneNames.join(' + ')} + Seçim`
             : 'Seçili Bölge';
-      return evaluateHexCluster(hexEnv, coords, label);
+      return evaluateHexCluster(hexEnv, coords, label, camps);
     }
     if (hoveredZone) {
-      return hexEnv.zoneSummaries.get(hoveredZone.id) ?? null;
+      const coords = Array.from(hoveredZone.hexKeys).map((k) => parseHexKey(k));
+      return evaluateHexCluster(hexEnv, coords, hoveredZone.name, camps);
     }
     return null;
-  }, [totalSelectedCount, selectedHexes, selectedZoneIds, mergedZones, hexEnv, hoveredZone]);
+  }, [totalSelectedCount, selectedHexes, selectedZoneIds, mergedZones, hexEnv, hoveredZone, economyVersion]);
 
   const handleCopySelection = async () => {
     if (totalSelectedCount === 0) return;
@@ -1104,7 +1192,10 @@ export default function App() {
             <div className="h-4 w-px bg-white/15 mx-0.5" />
             <button
               type="button"
-              onClick={() => setActiveCityId('altinova')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('altinova');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Castle className="w-3.5 h-3.5" />
@@ -1112,7 +1203,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveCityId('yesilkoru')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('yesilkoru');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/35 text-emerald-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Trees className="w-3.5 h-3.5" />
@@ -1120,7 +1214,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveCityId('camliyuva')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('camliyuva');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-orange-400/15 hover:bg-orange-400/25 border border-orange-400/35 text-orange-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <PawPrint className="w-3.5 h-3.5" />
@@ -1128,7 +1225,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveCityId('basakbuku')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('basakbuku');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-yellow-300/15 hover:bg-yellow-300/25 border border-yellow-300/35 text-yellow-100 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Wheat className="w-3.5 h-3.5" />
@@ -1136,7 +1236,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveCityId('sogutcay')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('sogutcay');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Waves className="w-3.5 h-3.5" />
@@ -1144,11 +1247,31 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveCityId('goblin-ini')}
+              onClick={() => {
+                setInitialLandmarkId('overview');
+                setActiveCityId('goblin-ini');
+              }}
               className="flex items-center gap-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/35 text-red-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Flame className="w-3.5 h-3.5" />
               <span>Goblin İni</span>
+            </button>
+            <div className="h-4 w-px bg-white/15 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => setGuildDrawerOpen((v) => !v)}
+              title="Altınova Lonca Panosu ve 4 Maceracı Partisi"
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                guildDrawerOpen
+                  ? 'bg-amber-400/25 text-amber-100 border border-amber-400/50'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/35'
+              }`}
+            >
+              <Swords className="w-3.5 h-3.5" />
+              <span>Lonca</span>
+              <span className="font-mono tabular-nums text-[10px] text-amber-300">
+                ({economyRef.current.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
+              </span>
             </button>
           </>
         )}
@@ -1287,13 +1410,32 @@ export default function App() {
         <WorldEventsPanel
           events={economyRef.current.events}
           economyVersion={economyVersion}
-          onSelectSettlement={(id) => setActiveCityId(id)}
+          onSelectSettlement={(id) => {
+            setInitialLandmarkId('overview');
+            setActiveCityId(id);
+          }}
           className="fixed bottom-3 left-3 z-20"
         />
       )}
 
-      {/* Bottom-right Live Hex & Collective Region Environmental Inspector (while Grid is open) */}
-      {!activeCity && gridVisible && (
+      {/* Floating Guild Quest Board & Adventurer Parties Drawer */}
+      {!activeCity && guildDrawerOpen && (
+        <WorldGuildDrawer
+          guild={economyRef.current.guild}
+          currentMinutes={economyRef.current.lastSimMinutes}
+          economyVersion={economyVersion}
+          onClose={() => setGuildDrawerOpen(false)}
+          onOpenAltinovaGuild={() => {
+            setGuildDrawerOpen(false);
+            setInitialLandmarkId('tavern');
+            setActiveCityId('altinova');
+          }}
+          className="fixed top-16 left-3 z-30"
+        />
+      )}
+
+      {/* Bottom-right Live Hex & Collective Region Environmental Inspector (Grid open OR hovering a Goblin Camp) */}
+      {!activeCity && (gridVisible || (!hoveredZone && hoveredCell?.campHere)) && (
         <HexInspectorPanel
           hoveredCell={hoveredCell}
           activeCluster={activeCluster}
@@ -1312,6 +1454,8 @@ export default function App() {
           onPointerLeave={() => {
             setHoveredKey(null);
             setHoveredZoneId(null);
+            setHoveredCampId(null);
+            setHoveredPartyId(null);
             if (!boxDragRef.current) {
               dragModeRef.current = null;
               lastPointRef.current = null;
@@ -1334,6 +1478,7 @@ export default function App() {
           economyState={economyRef.current}
           economyVersion={economyVersion}
           zoneSummary={hexEnv.zoneSummaries.get(activeCity.id) ?? null}
+          initialLandmarkId={initialLandmarkId}
           onChangeSpeed={setGameSpeed}
           onClose={() => setActiveCityId(null)}
         />
