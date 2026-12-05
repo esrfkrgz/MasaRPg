@@ -46,7 +46,7 @@ import { HexInspectorPanel } from './HexInspectorPanel';
 import {
   HexClusterSummary,
   WorldHexEnvironment,
-  applyGoblinCampsToCell,
+  applyLivingWorldToCell,
   buildWorldHexEnvironment,
   evaluateHexCluster,
 } from './hexEnvironment';
@@ -64,6 +64,7 @@ import {
 import { WorldGuildDrawer } from './GuildPanel';
 import {
   SettlementId,
+  WEATHER_META,
   WorldEconomyState,
   createInitialWorldEconomy,
   stepWorldEconomy,
@@ -1079,16 +1080,16 @@ export default function App() {
 
   const hoveredCell = useMemo(() => {
     void economyVersion;
-    const camps = economyRef.current.goblinCamps;
+    const economy = economyRef.current;
     if (hoveredKey) {
       const base = hexEnv.cells.get(hoveredKey) ?? null;
-      return base ? applyGoblinCampsToCell(base, camps) : null;
+      return base ? applyLivingWorldToCell(base, economy) : null;
     }
     if (!gridVisible && hoveredCampId !== null) {
-      const camp = camps.find((c) => c.id === hoveredCampId);
+      const camp = economy.goblinCamps.find((c) => c.id === hoveredCampId);
       if (camp) {
         const base = hexEnv.cells.get(hexKey(camp.col, camp.row)) ?? null;
-        return base ? applyGoblinCampsToCell(base, camps) : null;
+        return base ? applyLivingWorldToCell(base, economy) : null;
       }
     }
     return null;
@@ -1096,7 +1097,7 @@ export default function App() {
 
   const activeCluster = useMemo<HexClusterSummary | null>(() => {
     void economyVersion;
-    const camps = economyRef.current.goblinCamps;
+    const economy = economyRef.current;
     if (totalSelectedCount > 0) {
       const coords = Array.from(selectedHexes).map((k) => parseHexKey(k));
       const zoneNames: string[] = [];
@@ -1114,11 +1115,11 @@ export default function App() {
           : zoneNames.length > 0
             ? `${zoneNames.join(' + ')} + Seçim`
             : 'Seçili Bölge';
-      return evaluateHexCluster(hexEnv, coords, label, camps);
+      return evaluateHexCluster(hexEnv, coords, label, economy);
     }
     if (hoveredZone) {
       const coords = Array.from(hoveredZone.hexKeys).map((k) => parseHexKey(k));
-      return evaluateHexCluster(hexEnv, coords, hoveredZone.name, camps);
+      return evaluateHexCluster(hexEnv, coords, hoveredZone.name, economy);
     }
     return null;
   }, [totalSelectedCount, selectedHexes, selectedZoneIds, mergedZones, hexEnv, hoveredZone, economyVersion]);
@@ -1400,6 +1401,8 @@ export default function App() {
         <TimeHud
           calendar={calendar}
           speed={gameSpeed}
+          weatherId={economyRef.current.weather}
+          weatherLabel={WEATHER_META[economyRef.current.weather].shortLabel}
           onChangeSpeed={setGameSpeed}
           className="fixed top-3 right-3 z-20"
         />

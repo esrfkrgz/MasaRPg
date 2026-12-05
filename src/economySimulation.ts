@@ -13,6 +13,8 @@ import {
   GoblinCampCandidate,
   getCampRaidTargets,
   getEligibleGoblinCampHexes,
+  getForestQuestHexes,
+  getPatrolCoverageAt,
 } from './goblinCampGeo';
 import {
   GuildEconomyBridge,
@@ -22,8 +24,16 @@ import {
   openCaravanEscortQuest,
   stepGuildSystem,
 } from './guildSimulation';
-import { hexDistanceKm } from './mapGrid';
-import { NAMED_REGIONS } from './worldData';
+import {
+  GRID_COLS,
+  GRID_ROWS,
+  getHexNeighbors,
+  hexDistanceKm,
+  hexKey,
+  hexToCenter,
+} from './mapGrid';
+import { NAMED_REGIONS, WALLED_CITIES } from './worldData';
+import { getAtlasHexSample } from './worldTerrainAtlas';
 
 export type GoodId = 'tahil' | 'et' | 'tuz' | 'odun' | 'demir' | 'ozel';
 
@@ -235,6 +245,96 @@ export interface GoblinCampState {
   statusNote: string;
 }
 
+export type WeatherId = 'clear' | 'rain' | 'storm' | 'snow';
+
+export const WEATHER_META: Record<
+  WeatherId,
+  {
+    label: string;
+    shortLabel: string;
+    movePenalty: number;
+    moistureDelta: number;
+    accessDelta: number;
+    foragingMult: number;
+  }
+> = {
+  clear: {
+    label: 'Açık Gökyüzü',
+    shortLabel: 'Açık',
+    movePenalty: 1.0,
+    moistureDelta: -2,
+    accessDelta: 4,
+    foragingMult: 1.0,
+  },
+  rain: {
+    label: 'Yağmurlu',
+    shortLabel: 'Yağmur',
+    movePenalty: 1.07,
+    moistureDelta: 12,
+    accessDelta: -8,
+    foragingMult: 0.92,
+  },
+  storm: {
+    label: 'Şiddetli Sağanak & Fırtına',
+    shortLabel: 'Fırtına',
+    movePenalty: 1.18,
+    moistureDelta: 18,
+    accessDelta: -18,
+    foragingMult: 0.74,
+  },
+  snow: {
+    label: 'Karlı & Ayaz',
+    shortLabel: 'Karlı',
+    movePenalty: 1.16,
+    moistureDelta: 6,
+    accessDelta: -20,
+    foragingMult: 0.65,
+  },
+};
+
+export interface RoadConditionState {
+  integrityPct: number;
+  label: 'Açık' | 'Çamurlu' | 'Karlı / Buzlu' | 'Bozuk';
+}
+
+export type WildlifeKind = 'deer_herd' | 'boar_sounder' | 'wolf_pack' | 'bear' | 'lynx';
+
+export interface WildlifeGroupState {
+  id: string;
+  name: string;
+  kind: WildlifeKind;
+  category: 'herbivore' | 'predator';
+  col: number;
+  row: number;
+  x: number;
+  y: number;
+  homeCol: number;
+  homeRow: number;
+  count: number;
+  aggression: number; // 0..100
+  hunger: number; // 0..100
+  calmUntilMinutes: number;
+  lastMovedAt: number;
+  statusNote: string;
+}
+
+export type RuralWorkId = 'basakbuku' | 'sogutcay' | 'camliyuva';
+
+export type RuralWorkStatus =
+  | 'working'
+  | 'sheltered_night'
+  | 'sheltered_threat'
+  | 'weather_slowed';
+
+export interface RuralWorkState {
+  settlementId: RuralWorkId;
+  activityLabel: string;
+  status: RuralWorkStatus;
+  statusLabel: string;
+  efficiency: number; // 0.7..1.05
+  threatSource?: string;
+}
+
 export interface WorldEconomyState {
   lastSimMinutes: number;
   nextShipmentId: number;
@@ -243,6 +343,9 @@ export interface WorldEconomyState {
   rngState: number;
   lastSeason: SeasonId;
   lastYear: number;
+  weather: WeatherId;
+  weatherUntilMinutes: number;
+  nextNatureStepAt: number;
   lastAlertAt: Record<string, number>;
   lastPopMilestone: Record<SettlementId, number>;
   nextGoblinRaidCheckAt: number;
@@ -251,6 +354,11 @@ export interface WorldEconomyState {
   predatorActivity: number; // 0..100 (higher in winter woods)
   predatorCalmedUntilMinutes: number;
   routeDanger: Record<TradeRouteId, RouteDangerState>;
+  roadCondition: Record<TradeRouteId, RoadConditionState>;
+  wildlifeGroups: WildlifeGroupState[];
+  ruralWork: Record<RuralWorkId, RuralWorkState>;
+  /** Sparse map of forest hex keys with richness < 1.0 (0.18..0.99) */
+  hexHerbRichness: Record<string, number>;
   settlements: Record<SettlementId, SettlementSimState>;
   goblinCamps: GoblinCampState[];
   guild: GuildSystemState;
@@ -580,6 +688,136 @@ export function createInitialWorldEconomy(): WorldEconomyState {
     isDangerous: false,
   });
 
+  const initialRoad = (): RoadConditionState => ({
+    integrityPct: 94,
+    label: 'Açık',
+  });
+
+  const seedWildlife = (
+    id: string,
+    name: string,
+    kind: WildlifeKind,
+    category: 'herbivore' | 'predator',
+    col: number,
+    row: number,
+    count: number,
+    aggression: number,
+    statusNote: string
+  ): WildlifeGroupState => {
+    const pos = hexToCenter(col, row);
+    return {
+      id,
+      name,
+      kind,
+      category,
+      col,
+      row,
+      x: pos.x,
+      y: pos.y,
+      homeCol: col,
+      homeRow: row,
+      count,
+      aggression,
+      hunger: 25,
+      calmUntilMinutes: 0,
+      lastMovedAt: INITIAL_GAME_MINUTES,
+      statusNote,
+    };
+  };
+
+  const wildlifeGroups: WildlifeGroupState[] = [
+    seedWildlife(
+      'w-deer-west',
+      'Batı Ormanı Kızıl Geyikleri',
+      'deer_herd',
+      'herbivore',
+      14,
+      24,
+      18,
+      8,
+      'Çayır ve orman sınırında sakin otluyor'
+    ),
+    seedWildlife(
+      'w-deer-east',
+      'Zümrüt Vadi Geyik Sürüsü',
+      'deer_herd',
+      'herbivore',
+      38,
+      22,
+      22,
+      8,
+      'Vadi açıklıklarında sürü halinde dolaşıyor'
+    ),
+    seedWildlife(
+      'w-boar-north',
+      'Söğütçay Kıyısı Yaban Domuzları',
+      'boar_sounder',
+      'herbivore',
+      10,
+      14,
+      11,
+      36,
+      'Dere boyu meşe altlarında yem arıyor'
+    ),
+    seedWildlife(
+      'w-wolf-north',
+      'Kuzey Orman Kurt Sürüsü',
+      'wolf_pack',
+      'predator',
+      15,
+      16,
+      7,
+      54,
+      'Orman içindeki geyik izlerini takip ediyor'
+    ),
+    seedWildlife(
+      'w-bear-south',
+      'Güney Çamlık Kaya Ayısı',
+      'bear',
+      'predator',
+      21,
+      35,
+      2,
+      62,
+      'Sık çamlık ve kayalıklarda bölge tutuyor'
+    ),
+    seedWildlife(
+      'w-lynx-ridge',
+      'Göl Sırtı Gölge Vaşakları',
+      'lynx',
+      'predator',
+      29,
+      29,
+      4,
+      58,
+      'İç Göl sırtlarında sessizce avlanıyor'
+    ),
+  ];
+
+  const ruralWork: Record<RuralWorkId, RuralWorkState> = {
+    basakbuku: {
+      settlementId: 'basakbuku',
+      activityLabel: 'Tarla ekimi ve değirmen işleri',
+      status: 'working',
+      statusLabel: 'Tarlalarda gündüz çalışması sürüyor',
+      efficiency: 1.0,
+    },
+    sogutcay: {
+      settlementId: 'sogutcay',
+      activityLabel: 'Kereste kesimi ve ırmak balıkçılığı',
+      status: 'working',
+      statusLabel: 'Orman kenarı ve ırmakta iş sürüyor',
+      efficiency: 1.0,
+    },
+    camliyuva: {
+      settlementId: 'camliyuva',
+      activityLabel: 'Orman avcılığı ve şifalı bitki toplama',
+      status: 'working',
+      statusLabel: 'Avcılar ve toplayıcılar ormanda',
+      efficiency: 1.0,
+    },
+  };
+
   return {
     lastSimMinutes: INITIAL_GAME_MINUTES,
     nextShipmentId: 5,
@@ -588,6 +826,9 @@ export function createInitialWorldEconomy(): WorldEconomyState {
     rngState: 9482713,
     lastSeason: 'spring',
     lastYear: 0,
+    weather: 'clear',
+    weatherUntilMinutes: INITIAL_GAME_MINUTES + 16 * 60,
+    nextNatureStepAt: INITIAL_GAME_MINUTES + 4 * 60,
     lastAlertAt: {},
     lastPopMilestone: {
       altinova: settlements.altinova.population,
@@ -609,6 +850,16 @@ export function createInitialWorldEconomy(): WorldEconomyState {
       'camliyuva-yesilkoru': emptyRouteDanger(),
       'dogu-kervan-yolu': emptyRouteDanger(),
     },
+    roadCondition: {
+      'basakbuku-sogutcay': initialRoad(),
+      'sogutcay-altinova': initialRoad(),
+      'altinova-camliyuva': initialRoad(),
+      'camliyuva-yesilkoru': initialRoad(),
+      'dogu-kervan-yolu': initialRoad(),
+    },
+    wildlifeGroups,
+    ruralWork,
+    hexHerbRichness: {},
     settlements,
     goblinCamps: [],
     guild: createInitialGuildState(INITIAL_GAME_MINUTES),
@@ -735,6 +986,32 @@ export function getSettlementRouteDanger(
   return res;
 }
 
+export function getSettlementRoadStatuses(
+  state: WorldEconomyState,
+  id: SettlementId
+): { routeId: TradeRouteId; label: string; integrityPct: number; conditionLabel: string; isDangerous: boolean }[] {
+  const res: {
+    routeId: TradeRouteId;
+    label: string;
+    integrityPct: number;
+    conditionLabel: string;
+    isDangerous: boolean;
+  }[] = [];
+  (Object.keys(ROUTE_META) as TradeRouteId[]).forEach((rId) => {
+    if (ROUTE_META[rId].hubs.includes(id)) {
+      const cond = state.roadCondition[rId];
+      res.push({
+        routeId: rId,
+        label: ROUTE_META[rId].label,
+        integrityPct: Math.round(cond?.integrityPct ?? 95),
+        conditionLabel: cond?.label ?? 'Açık',
+        isDangerous: Boolean(state.routeDanger[rId]?.isDangerous),
+      });
+    }
+  });
+  return res;
+}
+
 function getRouteMidpointHex(routeId: TradeRouteId): { col: number; row: number } {
   const regionId = ROUTE_META[routeId].regionId;
   const region = NAMED_REGIONS.find((r) => r.id === regionId);
@@ -758,11 +1035,16 @@ function dispatchRouteTrade(
   const isWinter = season === 'winter';
   const rand = nextRand(state);
   const rd = state.routeDanger[routeId];
+  const roadCond = state.roadCondition[routeId];
   const unescortedDanger = rd.isDangerous && nowMinutes >= rd.escortBonusUntilMinutes;
   const escortActive = nowMinutes < rd.escortBonusUntilMinutes;
+  const roadSlowdownMult =
+    roadCond && roadCond.integrityPct < 84
+      ? 1 + ((84 - roadCond.integrityPct) / 44) * 0.22
+      : 1.0;
 
   const scheduleNext = (baseHours: number) => {
-    const mult = unescortedDanger ? 1.38 : escortActive ? 0.94 : 1.0;
+    const mult = (unescortedDanger ? 1.38 : escortActive ? 0.94 : 1.0) * (roadSlowdownMult > 1.08 ? 1.08 : 1.0);
     state.nextDispatchAt[routeId] = nowMinutes + baseHours * mult * 60;
   };
 
@@ -777,11 +1059,15 @@ function dispatchRouteTrade(
   ) => {
     const hasItems = Object.values(cargo).some((v) => (v ?? 0) > 0);
     if (!hasItems) return;
-    const adjustedHours = unescortedDanger ? travelHours * 1.15 : travelHours;
+    const adjustedHours = travelHours * (unescortedDanger ? 1.15 : 1.0) * roadSlowdownMult;
     const travelMinutes = adjustedHours * 60;
-    const finalReason = unescortedDanger
-      ? `${reason ? `${reason} · ` : ''}Tehlikeli yol (temkinli geçiş)`
-      : reason;
+    const notes: string[] = [];
+    if (reason) notes.push(reason);
+    if (unescortedDanger) notes.push('Tehlikeli yol (temkinli geçiş)');
+    if (roadCond && roadCond.integrityPct < 74) {
+      notes.push(`${roadCond.label} zemin`);
+    }
+    const finalReason = notes.length > 0 ? notes.join(' · ') : undefined;
     state.activeShipments.push({
       id: state.nextShipmentId++,
       routeId,
@@ -1129,18 +1415,34 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     );
   }
 
-  // 0b. Update winter predator pressure & route danger timers
+  // 0b. Step live weather, road physical conditions, rural outdoor work cycle & roaming wildlife
+  stepWeatherAndRoads(state, stepEndMinutes, season);
+  if (stepEndMinutes >= state.nextNatureStepAt) {
+    stepWildlifeGroups(state, stepEndMinutes, season, cal.hour);
+    stepForestHerbRegrowth(state, season);
+    state.nextNatureStepAt = stepEndMinutes + 4 * 60;
+  }
+  updateRuralWorkState(state, stepEndMinutes, cal.hour);
+
+  // Sync winter & wildlife predator pressure + route danger timers
+  const activePredators = state.wildlifeGroups.filter(
+    (w) => w.category === 'predator' && stepEndMinutes >= w.calmUntilMinutes
+  );
+  const avgPredHunger =
+    activePredators.length > 0
+      ? activePredators.reduce((acc, p) => acc + p.hunger, 0) / activePredators.length
+      : 20;
   const targetPredator =
     stepEndMinutes < state.predatorCalmedUntilMinutes
       ? season === 'winter'
-        ? 36
+        ? 34
         : 18
       : season === 'winter'
-        ? 74
+        ? clamp(58 + avgPredHunger * 0.25, 45, 86)
         : season === 'autumn'
-          ? 40
-          : 22;
-  state.predatorActivity += (targetPredator - state.predatorActivity) * (dtDays / 2.5);
+          ? clamp(32 + avgPredHunger * 0.16, 24, 56)
+          : clamp(18 + avgPredHunger * 0.12, 16, 40);
+  state.predatorActivity += (targetPredator - state.predatorActivity) * (dtDays / 2.2);
 
   const allRoutes: TradeRouteId[] = [
     'basakbuku-sogutcay',
@@ -1246,13 +1548,21 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       if (id === 'goblin-ini' && gid === 'et') {
         dailyProd *= 0.72 + 0.28 * Math.min(1.5, popRatio);
       }
+      // Rural outdoor workers retreat indoors on nearby goblin/predator threats or heavy storms
+      if (id === 'basakbuku' && gid === 'tahil') {
+        dailyProd *= state.ruralWork.basakbuku.efficiency;
+      } else if (id === 'sogutcay' && (gid === 'odun' || gid === 'et')) {
+        dailyProd *= state.ruralWork.sogutcay.efficiency;
+      } else if (id === 'camliyuva' && (gid === 'et' || gid === 'ozel')) {
+        dailyProd *= state.ruralWork.camliyuva.efficiency;
+      }
       // Elevated winter wolves & bears slightly slow Söğütçay & Çamlıyuva logging and trapping
       if (
         predatorDragActive &&
         (id === 'sogutcay' || id === 'camliyuva') &&
         (gid === 'odun' || gid === 'et')
       ) {
-        dailyProd *= 0.89;
+        dailyProd *= 0.91;
       }
       let dailyCons =
         getSeasonFactor(season, cfg.warmCons[gid], cfg.winterCons[gid]) * popRatio;
@@ -1826,14 +2136,69 @@ function markRouteRaid(
 }
 
 function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
-  // 1. Yeşilkoru Elf Korucuları (51, 20) patrol within 28 km of elven forest borders
-  const yesilkoruCenter = { col: 51, row: 20 };
+  // 1. Altınova Yol Devriyesi (7, 24) sweeps outer roads & farmlands (~18 km) without pulling city soldiers off the walls
+  const altinovaCenter = { col: 7, row: 24 };
+  const nearAltinova = state.goblinCamps
+    .filter((c) => {
+      const ageDays = (stepEndMinutes - c.createdAtMinutes) / MINUTES_PER_DAY;
+      return (
+        ageDays >= 0.9 &&
+        hexDistanceKm({ col: c.col, row: c.row }, altinovaCenter) <= 18
+      );
+    })
+    .sort(
+      (a, b) =>
+        hexDistanceKm({ col: a.col, row: a.row }, altinovaCenter) -
+        hexDistanceKm({ col: b.col, row: b.row }, altinovaCenter)
+    )[0];
+
+  if (nearAltinova) {
+    const altDist = hexDistanceKm({ col: nearAltinova.col, row: nearAltinova.row }, altinovaCenter);
+    if (nearAltinova.population <= 15 && altDist <= 15.5 && nextRand(state) < 0.62) {
+      const idx = state.goblinCamps.findIndex((c) => c.id === nearAltinova.id);
+      if (idx !== -1) {
+        const [removed] = state.goblinCamps.splice(idx, 1);
+        const rescueNote = returnRescuedCaptives(
+          state,
+          removed,
+          stepEndMinutes,
+          'Altınova Yol Devriyesi'
+        );
+        pushWorldEvent(
+          state,
+          'civic',
+          stepEndMinutes,
+          `Altınova Yol Devriyesi ${removed.name} kampını dağıttı`,
+          `Şehir çevresindeki devriye hattına yaklaşan ${removed.population} goblinlik küçük kamp atlı yol devriyelerince dağıtıldı.${rescueNote ? ` ${rescueNote}` : ''}`,
+          'altinova'
+        );
+      }
+    } else {
+      if (nearAltinova.population > 10 && nextRand(state) < 0.45) {
+        nearAltinova.population = Math.max(8, nearAltinova.population - 1);
+        nearAltinova.distantRaidExposure = Math.min(1, nearAltinova.distantRaidExposure + 0.16);
+      }
+      if (nextRand(state) < 0.85) {
+        openCampRumorQuestFromRaid(
+          state.guild,
+          createGuildBridge(state),
+          nearAltinova,
+          'Altınova Yol Devriyesi yakın kamp saptadı',
+          `Altınova devriyeleri şehir yakınlarında (${altDist.toFixed(1)} km) ${nearAltinova.population} goblinlik kamp izine rastladı ve loncaya bildirdi`,
+          stepEndMinutes
+        );
+      }
+    }
+  }
+
+  // 2. Yeşilkoru Elf Korucuları (53, 24) patrol within 26 km of elven forest borders
+  const yesilkoruCenter = { col: 53, row: 24 };
   const nearYesilkoru = state.goblinCamps
     .filter((c) => {
       const ageDays = (stepEndMinutes - c.createdAtMinutes) / MINUTES_PER_DAY;
       return (
-        ageDays >= 1.2 &&
-        hexDistanceKm({ col: c.col, row: c.row }, yesilkoruCenter) <= 28
+        ageDays >= 1.1 &&
+        hexDistanceKm({ col: c.col, row: c.row }, yesilkoruCenter) <= 26
       );
     })
     .sort(
@@ -1843,7 +2208,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
     )[0];
 
   if (nearYesilkoru) {
-    if (nearYesilkoru.population <= 24 && nextRand(state) < 0.56) {
+    if (nearYesilkoru.population <= 24 && nextRand(state) < 0.58) {
       const idx = state.goblinCamps.findIndex((c) => c.id === nearYesilkoru.id);
       if (idx !== -1) {
         const [removed] = state.goblinCamps.splice(idx, 1);
@@ -1862,7 +2227,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
           'yesilkoru'
         );
       }
-    } else if (nextRand(state) < 0.72) {
+    } else if (nextRand(state) < 0.76) {
       openCampRumorQuestFromRaid(
         state.guild,
         createGuildBridge(state),
@@ -1874,14 +2239,14 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
     }
   }
 
-  // 2. Çamlıyuva Orman Avcıları (12, 40) guard their hunting grounds & thin winter predators
-  const camliyuvaCenter = { col: 12, row: 40 };
+  // 3. Çamlıyuva Orman Avcıları (13, 39) guard their hunting grounds & thin winter predators
+  const camliyuvaCenter = { col: 13, row: 39 };
   const nearCamliyuva = state.goblinCamps
     .filter((c) => {
       const ageDays = (stepEndMinutes - c.createdAtMinutes) / MINUTES_PER_DAY;
       return (
-        ageDays >= 1.2 &&
-        hexDistanceKm({ col: c.col, row: c.row }, camliyuvaCenter) <= 26
+        ageDays >= 1.1 &&
+        hexDistanceKm({ col: c.col, row: c.row }, camliyuvaCenter) <= 23
       );
     })
     .sort(
@@ -1891,7 +2256,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
     )[0];
 
   if (nearCamliyuva) {
-    if (nearCamliyuva.population <= 21 && nextRand(state) < 0.52) {
+    if (nearCamliyuva.population <= 21 && nextRand(state) < 0.54) {
       const idx = state.goblinCamps.findIndex((c) => c.id === nearCamliyuva.id);
       if (idx !== -1) {
         const [removed] = state.goblinCamps.splice(idx, 1);
@@ -1910,7 +2275,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
           'camliyuva'
         );
       }
-    } else if (nextRand(state) < 0.7) {
+    } else if (nextRand(state) < 0.74) {
       openCampRumorQuestFromRaid(
         state.guild,
         createGuildBridge(state),
@@ -1922,6 +2287,22 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
     }
   } else if (state.predatorActivity >= 58 && nextRand(state) < 0.35) {
     state.predatorActivity = Math.max(22, state.predatorActivity - 12);
+  }
+
+  // 4. City & town patrols push back roaming predators that stray inside Altınova, Yeşilkoru, or Çamlıyuva patrol belts
+  for (const w of state.wildlifeGroups) {
+    if (w.category !== 'predator' || stepEndMinutes < w.calmUntilMinutes) continue;
+    const patrol = getPatrolCoverageAt(w.col, w.row);
+    if (patrol.isMajorPatrolBelt && patrol.patrolPct >= 40) {
+      const repelProb = clamp(patrol.patrolPct / 108, 0.35, 0.85);
+      if (nextRand(state) < repelProb) {
+        w.calmUntilMinutes = stepEndMinutes + 1.8 * MINUTES_PER_DAY;
+        w.hunger = Math.max(18, w.hunger - 14);
+        w.aggression = Math.max(18, w.aggression - 18);
+        w.statusNote = `${patrol.patrolName} tarafından yerleşim çevresinden uzaklaştırıldı`;
+        state.predatorActivity = Math.max(20, state.predatorActivity - 5);
+      }
+    }
   }
 }
 
@@ -1954,6 +2335,54 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
     herbUrgency,
     herbRecoveryMultiplier,
     predatorUrgency,
+    weather: state.weather,
+    pickForestQuestHex: (kind: 'herb' | 'beast') => {
+      const forestHexes = getForestQuestHexes();
+      if (forestHexes.length === 0) return null;
+      if (kind === 'beast') {
+        const activePreds = state.wildlifeGroups
+          .filter((w) => w.category === 'predator' && state.lastSimMinutes >= w.calmUntilMinutes)
+          .sort((a, b) => b.hunger + b.aggression - (a.hunger + a.aggression));
+        const topPred = activePreds[0];
+        if (topPred) {
+          const nearHex =
+            forestHexes.find((h) => h.col === topPred.col && h.row === topPred.row) ??
+            [...forestHexes].sort(
+              (a, b) =>
+                hexDistanceKm(a, { col: topPred.col, row: topPred.row }) -
+                hexDistanceKm(b, { col: topPred.col, row: topPred.row })
+            )[0];
+          if (nearHex) {
+            const creatureHint =
+              topPred.kind === 'wolf_pack'
+                ? 'Kurt'
+                : topPred.kind === 'bear'
+                  ? 'Ayı'
+                  : 'Vaşak';
+            return {
+              ...nearHex,
+              creatureHint,
+              rankHint: topPred.kind === 'wolf_pack' ? 'C' : 'B',
+            };
+          }
+        }
+      }
+
+      // Prefer rich, un-depleted forest hexes for herbs or fallback beast contracts
+      const scored = forestHexes
+        .map((h) => ({
+          hex: h,
+          richness: state.hexHerbRichness[hexKey(h.col, h.row)] ?? 1.0,
+        }))
+        .sort((a, b) => b.richness - a.richness);
+      const topPool = scored.slice(0, Math.max(4, Math.ceil(scored.length * 0.35)));
+      const pick = topPool[Math.floor(nextRand(state) * topPool.length)]?.hex ?? forestHexes[0];
+      return pick;
+    },
+    consumeForestHerbs: (col: number, row: number) => {
+      const k = hexKey(col, row);
+      state.hexHerbRichness[k] = 0.28;
+    },
     deliverMedicinalHerbs: (bundles: number, partyName: string, stepEndMinutes: number) => {
       const prevIll = alt.illnessRatePct;
       alt.medicinalHerbStock = Math.min(
@@ -1980,9 +2409,26 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
       );
       return `Altınova şifahanesine ${bundles} demet şifa otu teslim edildi (stok ${Math.round(alt.medicinalHerbStock)}/${alt.medicinalHerbCapacity}).`;
     },
-    calmPredators: (stepEndMinutes: number) => {
+    calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number) => {
       state.predatorActivity = Math.max(20, state.predatorActivity - 22);
       state.predatorCalmedUntilMinutes = stepEndMinutes + 2.8 * MINUTES_PER_DAY;
+      const preds = state.wildlifeGroups.filter((w) => w.category === 'predator');
+      if (preds.length > 0) {
+        const target =
+          targetCol !== undefined && targetRow !== undefined
+            ? [...preds].sort(
+                (a, b) =>
+                  hexDistanceKm({ col: a.col, row: a.row }, { col: targetCol, row: targetRow }) -
+                  hexDistanceKm({ col: b.col, row: b.row }, { col: targetCol, row: targetRow })
+              )[0]
+            : [...preds].sort((a, b) => b.hunger - a.hunger)[0];
+        if (target) {
+          target.calmUntilMinutes = stepEndMinutes + 4.5 * MINUTES_PER_DAY;
+          target.hunger = Math.max(15, target.hunger - 36);
+          target.aggression = Math.max(18, target.aggression - 28);
+          target.statusNote = 'Lonca avcılarınca seyreltildi; derin ormana çekildi';
+        }
+      }
       pushWorldEvent(
         state,
         'civic',
@@ -2058,10 +2504,18 @@ function stepGoblinCamps(
 
   for (const camp of state.goblinCamps) {
     // 1. Small food stock balance (foraging vs warband consumption) & organic growth / winter collapse
+    const nearbyWildPrey = state.wildlifeGroups.some(
+      (w) =>
+        w.category === 'herbivore' &&
+        hexDistanceKm({ col: w.col, row: w.row }, { col: camp.col, row: camp.row }) <= 9.5
+    );
+    const weatherForageMult = WEATHER_META[state.weather].foragingMult;
     const dailyNeed = 0.034 * camp.population * (season === 'winter' ? 1.08 : 1.0);
     const dailyForage =
       (camp.terrain === 'forest' ? 0.78 : camp.terrain === 'plains' ? 0.58 : 0.39) *
-      (season === 'winter' ? 0.48 : 1.0);
+      (season === 'winter' ? 0.48 : 1.0) *
+      weatherForageMult *
+      (nearbyWildPrey ? 1.14 : 1.0);
     camp.foodStock = clamp(
       camp.foodStock + (dailyForage - dailyNeed) * dtDays,
       0,
@@ -2154,6 +2608,8 @@ function stepGoblinCamps(
         let captiveProb = 0.25;
         let notorietyGain = 12;
         let raidedDistanceKm = 0;
+        let raidTargetCol = camp.col;
+        let raidTargetRow = camp.row;
         let eventTitle = `${camp.name} yakın çevrede baskın düzenledi`;
         let eventLead = `${camp.regionLabel} (${camp.col}, ${camp.row}) yürüme mesafesindeki yolcu ve avcılara pusu kuruldu`;
         let eventHub: SettlementId = camp.nearestCityId;
@@ -2193,6 +2649,8 @@ function stepGoblinCamps(
           captiveProb = 0.28;
           notorietyGain = 18;
           raidedDistanceKm = ambushedRoadTarget.distanceKm;
+          raidTargetCol = ambushedRoadTarget.closestCol;
+          raidTargetRow = ambushedRoadTarget.closestRow;
           eventHub = ambushedRoadTarget.linkedSettlementId;
 
           const walkTxt = formatWalkLabel(ambushedRoadTarget.walkMinutes);
@@ -2230,6 +2688,8 @@ function stepGoblinCamps(
 
           const walkTxt = formatWalkLabel(picked.walkMinutes);
           raidedDistanceKm = picked.distanceKm;
+          raidTargetCol = picked.closestCol;
+          raidTargetRow = picked.closestRow;
           eventHub = picked.linkedSettlementId;
           const targetSettlement = state.settlements[picked.linkedSettlementId];
 
@@ -2313,6 +2773,20 @@ function stepGoblinCamps(
           }
         }
 
+        // Patrol interception when raiding into Altınova / Yeşilkoru / Çamlıyuva patrol zones
+        const raidPatrol = getPatrolCoverageAt(raidTargetCol, raidTargetRow);
+        let patrolContactNote = '';
+        if (raidPatrol.patrolPct >= 28 && nextRand(state) < raidPatrol.patrolPct / 115) {
+          const extraCas = raidPatrol.patrolPct >= 55 ? 2 : 1;
+          casualties += extraCas;
+          foodLoot = Math.max(2, Math.round(foodLoot * 0.78));
+          copperLoot = Math.max(25, Math.round(copperLoot * 0.76));
+          captiveProb *= 0.45;
+          notorietyGain += 6 + Math.round(raidPatrol.patrolPct * 0.08);
+          camp.distantRaidExposure = Math.min(1, camp.distantRaidExposure + 0.16);
+          patrolContactNote = ` · ${raidPatrol.patrolName} sıcak temasla yağmayı dağıttı`;
+        }
+
         let tookCaptive = false;
         if (camp.captives < 4 && nextRand(state) < captiveProb) {
           camp.captives += 1;
@@ -2341,7 +2815,7 @@ function stepGoblinCamps(
           eventTitle,
           `${eventLead}: ${spoilsParts.join(', ')}${
             casualties > 0 ? ` (${casualties} goblin kaybı)` : ''
-          }${distantNote}.`,
+          }${distantNote}${patrolContactNote}.`,
           eventHub
         );
 
@@ -2379,20 +2853,30 @@ function stepGoblinCamps(
       );
     } else if (stepEndMinutes >= camp.nextPatrolCheckAt) {
       const ageDays = (stepEndMinutes - camp.createdAtMinutes) / MINUTES_PER_DAY;
-      const minPatrolAgeDays = camp.distantRaidExposure >= 0.45 ? 5.5 : 7.5;
+      const campPatrol = getPatrolCoverageAt(camp.col, camp.row);
+      const minPatrolAgeDays =
+        campPatrol.patrolPct >= 35
+          ? 3.8
+          : camp.distantRaidExposure >= 0.45
+            ? 5.5
+            : 7.5;
       if (ageDays >= minPatrolAgeDays) {
-        const notorietyRisk = (camp.notoriety / 100) * 0.16;
+        const notorietyRisk = (camp.notoriety / 100) * 0.15;
         const distantExposureRisk = camp.distantRaidExposure * 0.18;
+        const patrolPresenceRisk = (campPatrol.patrolPct / 100) * 0.24;
         const ageRisk = clamp((ageDays - minPatrolAgeDays) * 0.02, 0, 0.22);
         const destroyProb = clamp(
-          notorietyRisk + distantExposureRisk + ageRisk,
+          notorietyRisk + distantExposureRisk + patrolPresenceRisk + ageRisk,
           0.03,
-          0.42
+          0.48
         );
 
         if (nextRand(state) < destroyProb) {
           destroyed = true;
-          const destroyer = chooseRegionalRuralPatrol(state, camp.nearestCityId);
+          const destroyer =
+            campPatrol.patrolPct >= 35
+              ? campPatrol.patrolName
+              : chooseRegionalRuralPatrol(state, camp.nearestCityId);
           const rescueNote = returnRescuedCaptives(state, camp, stepEndMinutes, destroyer);
           const lootParts: string[] = [];
           if (camp.lootCopper > 0) lootParts.push(formatMoneyCompact(camp.lootCopper));
@@ -2448,6 +2932,323 @@ export function stepWorldEconomy(
   }
 
   return advanced;
+}
+
+const WALLED_CITY_HEX_SET: Set<string> = (() => {
+  const s = new Set<string>();
+  for (const city of WALLED_CITIES) {
+    for (const h of city.hexes) {
+      s.add(hexKey(h.col, h.row));
+    }
+  }
+  return s;
+})();
+
+const ROAD_HEX_SET: Set<string> = (() => {
+  const s = new Set<string>();
+  for (const reg of NAMED_REGIONS) {
+    if (reg.kind === 'road' && reg.id !== 'ic-gol-sandal-hatti') {
+      for (const h of reg.hexes) {
+        s.add(hexKey(h.col, h.row));
+      }
+    }
+  }
+  return s;
+})();
+
+function stepWeatherAndRoads(
+  state: WorldEconomyState,
+  stepEndMinutes: number,
+  season: SeasonId
+) {
+  if (stepEndMinutes >= state.weatherUntilMinutes) {
+    const r = nextRand(state);
+    let nextWeather: WeatherId = 'clear';
+    if (season === 'spring') {
+      nextWeather = r < 0.58 ? 'clear' : r < 0.9 ? 'rain' : 'storm';
+    } else if (season === 'summer') {
+      nextWeather = r < 0.75 ? 'clear' : r < 0.93 ? 'rain' : 'storm';
+    } else if (season === 'autumn') {
+      nextWeather = r < 0.46 ? 'clear' : r < 0.84 ? 'rain' : 'storm';
+    } else {
+      nextWeather = r < 0.38 ? 'clear' : r < 0.5 ? 'rain' : r < 0.58 ? 'storm' : 'snow';
+    }
+    const prevWeather = state.weather;
+    state.weather = nextWeather;
+    const durationHours = nextWeather === 'storm' ? 7 + nextRand(state) * 7 : 10 + nextRand(state) * 14;
+    state.weatherUntilMinutes = stepEndMinutes + durationHours * 60;
+
+    if (
+      (nextWeather === 'storm' || nextWeather === 'snow') &&
+      prevWeather !== nextWeather
+    ) {
+      const alertKey = `weather:${nextWeather}`;
+      const lastAt = state.lastAlertAt[alertKey] ?? -Infinity;
+      if (stepEndMinutes - lastAt >= 12 * MINUTES_PER_DAY) {
+        state.lastAlertAt[alertKey] = stepEndMinutes;
+        pushWorldEvent(
+          state,
+          'civic',
+          stepEndMinutes,
+          nextWeather === 'storm'
+            ? 'Bölgede şiddetli yağmur fırtınası başladı'
+            : 'Kış karı ve ayaz bölgeye bastırdı',
+          nextWeather === 'storm'
+            ? 'Sağanak yağış köy yollarını yumuşatıyor; dış tarla işleri ve kervanlar yavaşladı.'
+            : 'Kar yağışı Doğu Kervan Yolu ve yüksek geçitleri ağırlaştırdı; kurt sürüleri orman sınırına iniyor.'
+        );
+      }
+    }
+  }
+
+  const allRoutes: TradeRouteId[] = [
+    'basakbuku-sogutcay',
+    'sogutcay-altinova',
+    'altinova-camliyuva',
+    'camliyuva-yesilkoru',
+    'dogu-kervan-yolu',
+  ];
+  for (const rId of allRoutes) {
+    const cond = state.roadCondition[rId];
+    let target = 95;
+    if (state.weather === 'rain') {
+      target = rId === 'altinova-camliyuva' || rId === 'basakbuku-sogutcay' ? 70 : 79;
+    } else if (state.weather === 'storm') {
+      target = rId === 'dogu-kervan-yolu' || rId === 'altinova-camliyuva' ? 56 : 66;
+    } else if (state.weather === 'snow') {
+      target = rId === 'dogu-kervan-yolu' ? 54 : 64;
+    } else if (season === 'winter') {
+      target = rId === 'dogu-kervan-yolu' ? 72 : 80;
+    }
+
+    const rate = target < cond.integrityPct ? 1 / 18 : 1 / 28;
+    cond.integrityPct = clamp(
+      cond.integrityPct + (target - cond.integrityPct) * rate,
+      42,
+      100
+    );
+
+    if (cond.integrityPct >= 82) {
+      cond.label = 'Açık';
+    } else if (state.weather === 'snow' || (season === 'winter' && cond.integrityPct < 78)) {
+      cond.label = 'Karlı / Buzlu';
+    } else if (cond.integrityPct < 60) {
+      cond.label = 'Bozuk';
+    } else {
+      cond.label = 'Çamurlu';
+    }
+  }
+}
+
+function stepForestHerbRegrowth(state: WorldEconomyState, season: SeasonId) {
+  const regrowPer4h =
+    season === 'spring' || state.weather === 'rain'
+      ? 0.045
+      : season === 'winter'
+        ? 0.012
+        : 0.028;
+  for (const key of Object.keys(state.hexHerbRichness)) {
+    const next = state.hexHerbRichness[key] + regrowPer4h;
+    if (next >= 0.99) {
+      delete state.hexHerbRichness[key];
+    } else {
+      state.hexHerbRichness[key] = Number(next.toFixed(3));
+    }
+  }
+}
+
+function stepWildlifeGroups(
+  state: WorldEconomyState,
+  stepEndMinutes: number,
+  season: SeasonId,
+  hour: number
+) {
+  const isWinter = season === 'winter';
+  const isNightOrDusk = hour < 6 || hour >= 18;
+  const herbivores = state.wildlifeGroups.filter((w) => w.category === 'herbivore');
+
+  for (const w of state.wildlifeGroups) {
+    // Update seasonal hunger
+    const targetHunger =
+      w.category === 'predator'
+        ? isWinter
+          ? 74
+          : season === 'autumn'
+            ? 45
+            : 28
+        : isWinter
+          ? 58
+          : 22;
+    w.hunger = clamp(w.hunger + (targetHunger - w.hunger) * 0.08, 10, 95);
+
+    const neighbors = getHexNeighbors(w.col, w.row);
+    const candidateHexes: { col: number; row: number; score: number }[] = [
+      { col: w.col, row: w.row, score: w.category === 'herbivore' ? 0.55 : 0.4 },
+    ];
+
+    for (const nb of neighbors) {
+      if (nb.col <= 0 || nb.col >= GRID_COLS - 1 || nb.row <= 0 || nb.row >= GRID_ROWS - 1) {
+        continue;
+      }
+      const k = hexKey(nb.col, nb.row);
+      if (WALLED_CITY_HEX_SET.has(k)) continue;
+      const atlas = getAtlasHexSample(nb.col, nb.row);
+      if (atlas.baseCode === 'S' || atlas.baseCode === 'L' || atlas.baseCode === 'A') {
+        continue;
+      }
+
+      let score = 0.6;
+      const homeDistKm = hexDistanceKm({ col: nb.col, row: nb.row }, { col: w.homeCol, row: w.homeRow });
+      if (homeDistKm > 18) score -= (homeDistKm - 18) * 0.12;
+      else if (homeDistKm < 12) score += 0.35;
+
+      // Avoid active goblin camps (especially herbivores!)
+      for (const camp of state.goblinCamps) {
+        const dCamp = hexDistanceKm({ col: nb.col, row: nb.row }, { col: camp.col, row: camp.row });
+        if (dCamp < 8.5) {
+          score -= w.category === 'herbivore' ? 1.4 : 0.7;
+        }
+      }
+
+      // Predators avoid Altınova / Yeşilkoru / Çamlıyuva patrol belts unless driven by deep winter hunger
+      if (w.category === 'predator') {
+        const nbPatrol = getPatrolCoverageAt(nb.col, nb.row);
+        if (nbPatrol.patrolPct >= 25) {
+          const desperationRelief = isWinter && w.hunger >= 70 ? 0.45 : 1.0;
+          score -= (nbPatrol.patrolPct / 100) * 1.15 * desperationRelief;
+        }
+      }
+
+      if (w.kind === 'deer_herd') {
+        if (atlas.baseCode === 'P' || atlas.baseCode === 'F') score += 0.9;
+        if (atlas.baseCode === 'M') score -= 0.7;
+        if (ROAD_HEX_SET.has(k)) score -= 0.55;
+      } else if (w.kind === 'boar_sounder') {
+        if (atlas.baseCode === 'F') score += 0.95;
+        if (atlas.baseCode === 'P') score += 0.35;
+      } else if (w.kind === 'wolf_pack') {
+        if (atlas.baseCode === 'F' || atlas.baseCode === 'P') score += 0.65;
+        // Hungry winter wolves drift slightly closer to prey herds or twilight roads
+        if ((isWinter || isNightOrDusk) && w.hunger >= 50) {
+          const nearestPrey = herbivores.reduce(
+            (minD, h) =>
+              Math.min(minD, hexDistanceKm({ col: nb.col, row: nb.row }, { col: h.col, row: h.row })),
+            Infinity
+          );
+          if (nearestPrey < 14) score += (14 - nearestPrey) * 0.08;
+          if (ROAD_HEX_SET.has(k)) score += 0.35;
+        }
+      } else if (w.kind === 'bear') {
+        if (atlas.baseCode === 'F' || atlas.baseCode === 'M') score += 0.85;
+      } else if (w.kind === 'lynx') {
+        if (atlas.baseCode === 'F') score += 1.0;
+      }
+
+      candidateHexes.push({ col: nb.col, row: nb.row, score: Math.max(0.05, score) });
+    }
+
+    const totalW = candidateHexes.reduce((acc, c) => acc + c.score, 0);
+    let roll = nextRand(state) * totalW;
+    let picked = candidateHexes[0];
+    for (const c of candidateHexes) {
+      roll -= c.score;
+      if (roll <= 0) {
+        picked = c;
+        break;
+      }
+    }
+
+    w.col = picked.col;
+    w.row = picked.row;
+    const center = hexToCenter(picked.col, picked.row);
+    w.x = center.x;
+    w.y = center.y;
+    w.lastMovedAt = stepEndMinutes;
+
+    const isCalmed = stepEndMinutes < w.calmUntilMinutes;
+    if (w.category === 'herbivore') {
+      w.statusNote =
+        state.weather === 'storm' || state.weather === 'snow'
+          ? 'Kötü havada ağaçlık sığınağa çekilmiş'
+          : isNightOrDusk
+            ? 'Alacakaranlıkta sürü halinde dinleniyor'
+            : 'Açıklık ve orman sınırında otluyor';
+    } else if (isCalmed) {
+      w.statusNote = 'Lonca avcılarınca püskürtüldü; inine çekilmiş';
+    } else if (w.hunger >= 55 && (isWinter || isNightOrDusk)) {
+      w.statusNote = 'Kış/gece açlığıyla yol ve köy sınırlarına iniyor';
+    } else {
+      w.statusNote = 'Orman içi av bölgesinde devriye geziyor';
+    }
+  }
+}
+
+const RURAL_HUB_ANCHORS: { id: RuralWorkId; col: number; row: number; activity: string }[] = [
+  { id: 'basakbuku', col: 7, row: 6, activity: 'Tarla ekimi ve değirmen işleri' },
+  { id: 'sogutcay', col: 3, row: 13, activity: 'Kereste kesimi ve ırmak balıkçılığı' },
+  { id: 'camliyuva', col: 12, row: 40, activity: 'Orman avcılığı ve şifalı bitki toplama' },
+];
+
+function updateRuralWorkState(
+  state: WorldEconomyState,
+  stepEndMinutes: number,
+  hour: number
+) {
+  const isDaytime = hour >= 6 && hour < 20;
+
+  for (const hub of RURAL_HUB_ANCHORS) {
+    const rw = state.ruralWork[hub.id];
+    rw.activityLabel = hub.activity;
+
+    if (!isDaytime) {
+      rw.status = 'sheltered_night';
+      rw.statusLabel = 'Gece çökünce işçiler yerleşime çekildi';
+      rw.efficiency = 1.0;
+      rw.threatSource = undefined;
+      continue;
+    }
+
+    const nearCamp = state.goblinCamps.find(
+      (c) => hexDistanceKm({ col: c.col, row: c.row }, hub) <= 12.5
+    );
+    const nearPredator = state.wildlifeGroups.find(
+      (w) =>
+        w.category === 'predator' &&
+        stepEndMinutes >= w.calmUntilMinutes &&
+        w.hunger >= 48 &&
+        hexDistanceKm({ col: w.col, row: w.row }, hub) <= 10.5
+    );
+
+    if (nearCamp) {
+      rw.status = 'sheltered_threat';
+      rw.statusLabel = `${nearCamp.name} tehdidi nedeniyle dış işçiler içeri çekildi`;
+      rw.efficiency = 0.72;
+      rw.threatSource = nearCamp.name;
+    } else if (nearPredator) {
+      rw.status = 'sheltered_threat';
+      rw.statusLabel = `${nearPredator.name} yüzünden dış çalışma temkinli kısıtlandı`;
+      rw.efficiency = 0.78;
+      rw.threatSource = nearPredator.name;
+    } else if (state.weather === 'storm' || state.weather === 'snow') {
+      rw.status = 'weather_slowed';
+      rw.statusLabel =
+        state.weather === 'storm'
+          ? 'Şiddetli yağmur nedeniyle açık alan işleri yavaşladı'
+          : 'Kar ve ayaz nedeniyle açık alan verimi düştü';
+      rw.efficiency = state.weather === 'storm' ? 0.82 : 0.87;
+      rw.threatSource = undefined;
+    } else if (state.weather === 'rain') {
+      rw.status = 'working';
+      rw.statusLabel = 'Yağmur altında temkinli gündüz çalışması sürüyor';
+      rw.efficiency = 0.94;
+      rw.threatSource = undefined;
+    } else {
+      rw.status = 'working';
+      rw.statusLabel = 'Gündüz üretimi tam verimle sürüyor';
+      rw.efficiency = 1.0;
+      rw.threatSource = undefined;
+    }
+  }
 }
 
 export function formatCargoSummary(cargo: Partial<StockRecord>): string {

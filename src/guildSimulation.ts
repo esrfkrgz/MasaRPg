@@ -6,6 +6,11 @@ import {
   describeLandmarkLocation,
   getForestQuestHexes,
 } from './goblinCampGeo';
+import {
+  Waypoint,
+  findOverlandHexPath,
+  samplePolylineAt,
+} from './hexPathfinding';
 import { hexDistanceKm, hexToCenter } from './mapGrid';
 
 export type GuildRank = 'C' | 'B' | 'A';
@@ -93,6 +98,7 @@ export interface AdventurerParty {
   targetY: number;
   targetCol: number;
   targetRow: number;
+  waypoints?: Waypoint[];
   phaseStartMinutes: number;
   phaseEndMinutes: number;
   recoveryUntilMinutes: number;
@@ -189,8 +195,24 @@ export interface GuildEconomyBridge {
   herbRecoveryMultiplier: number;
   /** Elevated winter predator threat in Söğütçay/Çamlıyuva woods (0..1) */
   predatorUrgency: number;
+  /** Current regional weather affecting overland march speed */
+  weather?: 'clear' | 'rain' | 'storm' | 'snow';
+  /** Optional spatial picker for rich forest herb hexes or active predator pack locations */
+  pickForestQuestHex?: (kind: 'herb' | 'beast') => {
+    col: number;
+    row: number;
+    x: number;
+    y: number;
+    distFromAltinovaKm: number;
+    lairDistKm: number;
+    landmarkLabel: string;
+    creatureHint?: string;
+    rankHint?: GuildRank;
+  } | null;
+  /** Marks harvested forest hex herbs as temporarily thinned */
+  consumeForestHerbs?: (col: number, row: number) => void;
   deliverMedicinalHerbs: (bundles: number, partyName: string, stepEndMinutes: number) => string;
-  calmPredators: (stepEndMinutes: number) => void;
+  calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number) => void;
   markRouteEscorted: (
     routeId: 'basakbuku-sogutcay' | 'sogutcay-altinova' | 'altinova-camliyuva' | 'camliyuva-yesilkoru' | 'dogu-kervan-yolu',
     stepEndMinutes: number
@@ -686,12 +708,6 @@ function maybeSpawnForestQuest(
   const maxForestSlots = bridge.herbUrgency >= 0.45 || bridge.predatorUrgency >= 0.45 ? 4 : 3;
   if (activeForestCount >= maxForestSlots) return;
 
-  const forestHexes = getForestQuestHexes();
-  if (forestHexes.length === 0) return;
-
-  const pickHex =
-    forestHexes[Math.floor(bridge.nextRand() * forestHexes.length)];
-
   // Bias toward herb contracts when city illness/herb need is elevated, or beast contracts when winter predators surge
   const herbBias = clamp(
     0.5 + bridge.herbUrgency * 0.28 - bridge.predatorUrgency * 0.22,
@@ -699,6 +715,16 @@ function maybeSpawnForestQuest(
     0.78
   );
   const isBeast = bridge.nextRand() >= herbBias;
+
+  const spatialPick = bridge.pickForestQuestHex?.(isBeast ? 'beast' : 'herb') ?? null;
+  const forestHexes = getForestQuestHexes();
+  const fallbackHex =
+    forestHexes.length > 0
+      ? forestHexes[Math.floor(bridge.nextRand() * forestHexes.length)]
+      : null;
+
+  const pickHex = spatialPick ?? fallbackHex;
+  if (!pickHex) return;
 
   const nearbyCamp = bridge.goblinCamps.some(
     (c) =>
@@ -765,7 +791,13 @@ function maybeSpawnForestQuest(
       reqRank
     );
   } else {
+    const matchedTemplates = spatialPick?.creatureHint
+      ? BEAST_TEMPLATES.filter((t) =>
+          t.name.toLowerCase().includes(spatialPick.creatureHint!.toLowerCase())
+        )
+      : [];
     const tpl =
+      matchedTemplates[0] ??
       BEAST_TEMPLATES[Math.floor(bridge.nextRand() * BEAST_TEMPLATES.length)];
     // Strict 25–45 Altın band
     const predScale = 1 + bridge.predatorUrgency * 0.14;
@@ -805,11 +837,42 @@ function maybeSpawnForestQuest(
   }
 }
 
-function getTravelMinutes(fromX: number, fromY: number, toX: number, toY: number, rank: GuildRank): number {
-  const pxDist = Math.hypot(toX - fromX, toY - fromY);
-  const km = pxDist * (27 / 392);
-  const speedKmh = rank === 'A' ? 5.5 : rank === 'B' ? 5.0 : 4.5;
-  return Math.max(120, Math.round((km / speedKmh) * 60));
+function getWeatherSpeedMultiplier(weather?: 'clear' | 'rain' | 'storm' | 'snow'): number {
+  if (weather === 'storm') return 1.18;
+  if (weather === 'snow') return 1.16;
+  if (weather === 'rain') return 1.07;
+  return 1.0;
+}
+
+function assignPartyOverlandRoute(
+  party: AdventurerParty,
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  stepEndMinutes: number,
+  weather?: 'clear' | 'rain' | 'storm' | 'snow',
+  speedScale = 1.0
+): number {
+  const path = findOverlandHexPath(fromX, fromY, toX, toY);
+  const baseSpeedKmh = party.rank === 'A' ? 5.5 : party.rank === 'B' ? 5.0 : 4.5;
+  const effectiveKm = path.effectiveCostKm;
+  const weatherMult = getWeatherSpeedMultiplier(weather);
+  const travelMinutes = Math.max(
+    120,
+    Math.round(((effectiveKm / baseSpeedKmh) * 60 * weatherMult) / Math.max(0.5, speedScale))
+  );
+
+  party.originX = fromX;
+  party.originY = fromY;
+  party.currentX = fromX;
+  party.currentY = fromY;
+  party.targetX = toX;
+  party.targetY = toY;
+  party.waypoints = path.waypoints;
+  party.phaseStartMinutes = stepEndMinutes;
+  party.phaseEndMinutes = stepEndMinutes + travelMinutes;
+  return travelMinutes;
 }
 
 function selectQuestForParty(
@@ -914,13 +977,15 @@ function resolveArrivalAtTarget(
     if (!camp) {
       const ears = bridge.nextRand() < 0.35 ? 1 + Math.floor(bridge.nextRand() * 2) : 0;
       party.status = 'returning';
-      party.phaseStartMinutes = stepEndMinutes;
-      const travelMin = getTravelMinutes(party.currentX, party.currentY, ALTINOVA_HUB.x, ALTINOVA_HUB.y, party.rank);
-      party.phaseEndMinutes = stepEndMinutes + travelMin;
-      party.originX = party.currentX;
-      party.originY = party.currentY;
-      party.targetX = ALTINOVA_HUB.x;
-      party.targetY = ALTINOVA_HUB.y;
+      assignPartyOverlandRoute(
+        party,
+        party.currentX,
+        party.currentY,
+        ALTINOVA_HUB.x,
+        ALTINOVA_HUB.y,
+        stepEndMinutes,
+        bridge.weather
+      );
       party.earsCarried += ears;
       const scoutPay = roundToSilver(quest.rewardCopper * 0.16);
       party.pendingOutcome = {
@@ -944,15 +1009,16 @@ function resolveArrivalAtTarget(
     if (party.rank === 'C' && goblins > 20) {
       const escapeChance = clamp(0.91 - (goblins - 21) * 0.018, 0.62, 0.91);
       const escapedAlive = bridge.nextRand() < escapeChance;
-      const travelMin = Math.round(
-        getTravelMinutes(camp.x, camp.y, ALTINOVA_HUB.x, ALTINOVA_HUB.y, party.rank) * 0.85
+      assignPartyOverlandRoute(
+        party,
+        camp.x,
+        camp.y,
+        ALTINOVA_HUB.x,
+        ALTINOVA_HUB.y,
+        stepEndMinutes,
+        bridge.weather,
+        1.18
       );
-      party.originX = camp.x;
-      party.originY = camp.y;
-      party.targetX = ALTINOVA_HUB.x;
-      party.targetY = ALTINOVA_HUB.y;
-      party.phaseStartMinutes = stepEndMinutes;
-      party.phaseEndMinutes = stepEndMinutes + travelMin;
       party.status = 'retreating';
       party.retreats += 1;
 
@@ -1034,14 +1100,16 @@ function resolveArrivalAtTarget(
       party.earsCarried += rearguardEars;
       party.status = 'retreating';
       party.retreats += 1;
-      party.originX = camp.x;
-      party.originY = camp.y;
-      party.targetX = ALTINOVA_HUB.x;
-      party.targetY = ALTINOVA_HUB.y;
-      party.phaseStartMinutes = stepEndMinutes;
-      party.phaseEndMinutes =
-        stepEndMinutes +
-        getTravelMinutes(camp.x, camp.y, ALTINOVA_HUB.x, ALTINOVA_HUB.y, party.rank);
+      assignPartyOverlandRoute(
+        party,
+        camp.x,
+        camp.y,
+        ALTINOVA_HUB.x,
+        ALTINOVA_HUB.y,
+        stepEndMinutes,
+        bridge.weather,
+        1.1
+      );
 
       const escalatedRewardCopper = clamp(
         roundToHalfGold(11500 + (goblins - 25) * 340 + camp.captives * 450),
@@ -1262,9 +1330,10 @@ function finalizeReturnToAltinova(
       let extraNote = '';
       if (quest.kind === 'forest_herb') {
         const bundles = 10 + Math.floor(bridge.nextRand() * 6);
+        bridge.consumeForestHerbs?.(quest.targetCol, quest.targetRow);
         extraNote = ` ${bridge.deliverMedicinalHerbs(bundles, party.name, stepEndMinutes)}`;
       } else if (quest.kind === 'forest_beast') {
-        bridge.calmPredators(stepEndMinutes);
+        bridge.calmPredators(stepEndMinutes, quest.targetCol, quest.targetRow);
       } else if (quest.kind === 'caravan_escort' && outcome.discoveredCampId !== undefined) {
         const camp = bridge.goblinCamps.find((c) => c.id === outcome.discoveredCampId);
         if (camp) {
@@ -1286,9 +1355,10 @@ function finalizeReturnToAltinova(
       let extraNote = '';
       if (quest.kind === 'forest_herb') {
         const bundles = 8 + Math.floor(bridge.nextRand() * 5);
+        bridge.consumeForestHerbs?.(quest.targetCol, quest.targetRow);
         extraNote = ` ${bridge.deliverMedicinalHerbs(bundles, party.name, stepEndMinutes)}`;
       } else if (quest.kind === 'forest_beast') {
-        bridge.calmPredators(stepEndMinutes);
+        bridge.calmPredators(stepEndMinutes, quest.targetCol, quest.targetRow);
       }
       quest.outcomeNote = `${outcome.note}${extraNote}`;
       party.completedQuests += 1;
@@ -1313,9 +1383,10 @@ function finalizeReturnToAltinova(
       let extraNote = '';
       if (quest.kind === 'forest_herb') {
         const bundles = 10 + Math.floor(bridge.nextRand() * 5);
+        bridge.consumeForestHerbs?.(quest.targetCol, quest.targetRow);
         extraNote = ` ${bridge.deliverMedicinalHerbs(bundles, party.name, stepEndMinutes)}`;
       }
-      bridge.calmPredators(stepEndMinutes);
+      bridge.calmPredators(stepEndMinutes, quest.targetCol, quest.targetRow);
       quest.outcomeNote = `${outcome.note}${extraNote}`;
       party.completedQuests += 1;
     } else if (outcome.kind === 'forest_predator_retreat' && quest) {
@@ -1460,6 +1531,7 @@ function finalizeReturnToAltinova(
   party.targetY = ALTINOVA_HUB.y;
   party.targetCol = ALTINOVA_HUB.col;
   party.targetRow = ALTINOVA_HUB.row;
+  party.waypoints = undefined;
 
   if (party.healthPct < 75 || party.woundedCount > 0) {
     const recoveryHours =
@@ -1515,22 +1587,31 @@ export function stepGuildSystem(
     ) {
       const dur = Math.max(1, party.phaseEndMinutes - party.phaseStartMinutes);
       const t = clamp((stepEndMinutes - party.phaseStartMinutes) / dur, 0, 1);
-      party.currentX = party.originX + (party.targetX - party.originX) * t;
-      party.currentY = party.originY + (party.targetY - party.originY) * t;
+      const pos = samplePolylineAt(
+        party.waypoints,
+        party.originX,
+        party.originY,
+        party.targetX,
+        party.targetY,
+        t
+      );
+      party.currentX = pos.x;
+      party.currentY = pos.y;
 
       if (stepEndMinutes >= party.phaseEndMinutes) {
         if (party.status === 'marching_out') {
           const quest = guild.quests.find((q) => q.id === party.activeQuestId);
           if (!quest) {
             party.status = 'returning';
-            party.originX = party.currentX;
-            party.originY = party.currentY;
-            party.targetX = ALTINOVA_HUB.x;
-            party.targetY = ALTINOVA_HUB.y;
-            party.phaseStartMinutes = stepEndMinutes;
-            party.phaseEndMinutes =
-              stepEndMinutes +
-              getTravelMinutes(party.currentX, party.currentY, ALTINOVA_HUB.x, ALTINOVA_HUB.y, party.rank);
+            assignPartyOverlandRoute(
+              party,
+              party.currentX,
+              party.currentY,
+              ALTINOVA_HUB.x,
+              ALTINOVA_HUB.y,
+              stepEndMinutes,
+              bridge.weather
+            );
           } else {
             resolveArrivalAtTarget(guild, bridge, party, quest, stepEndMinutes, season);
           }
@@ -1574,19 +1655,15 @@ export function stepGuildSystem(
         party.status = 'returning';
       }
 
-      const travelMin = getTravelMinutes(
+      assignPartyOverlandRoute(
+        party,
         party.currentX,
         party.currentY,
         ALTINOVA_HUB.x,
         ALTINOVA_HUB.y,
-        party.rank
+        stepEndMinutes,
+        bridge.weather
       );
-      party.originX = party.currentX;
-      party.originY = party.currentY;
-      party.targetX = ALTINOVA_HUB.x;
-      party.targetY = ALTINOVA_HUB.y;
-      party.phaseStartMinutes = stepEndMinutes;
-      party.phaseEndMinutes = stepEndMinutes + travelMin;
     }
   }
 
@@ -1632,25 +1709,19 @@ export function stepGuildSystem(
       picked.status = 'active';
       picked.assignedPartyId = party.id;
 
-      const travelMin = getTravelMinutes(
+      party.status = 'marching_out';
+      party.activeQuestId = picked.id;
+      party.targetCol = picked.targetCol;
+      party.targetRow = picked.targetRow;
+      assignPartyOverlandRoute(
+        party,
         ALTINOVA_HUB.x,
         ALTINOVA_HUB.y,
         picked.targetX,
         picked.targetY,
-        party.rank
+        stepEndMinutes,
+        bridge.weather
       );
-      party.status = 'marching_out';
-      party.activeQuestId = picked.id;
-      party.originX = ALTINOVA_HUB.x;
-      party.originY = ALTINOVA_HUB.y;
-      party.currentX = ALTINOVA_HUB.x;
-      party.currentY = ALTINOVA_HUB.y;
-      party.targetX = picked.targetX;
-      party.targetY = picked.targetY;
-      party.targetCol = picked.targetCol;
-      party.targetRow = picked.targetRow;
-      party.phaseStartMinutes = stepEndMinutes;
-      party.phaseEndMinutes = stepEndMinutes + travelMin;
       party.lastOutcomeNote = `${picked.title} görevi için yola çıktı.`;
 
       pushGuildLog(

@@ -20,11 +20,14 @@ import { TimeHud } from './TimeHud';
 import {
   GOOD_LIST,
   POLICY_META,
+  RuralWorkId,
   SETTLEMENT_NAMES,
   SettlementId,
+  WEATHER_META,
   WorldEconomyState,
   formatCargoSummary,
   formatDurationMinutes,
+  getSettlementRoadStatuses,
   getSettlementRouteDanger,
   getSettlementTrades,
 } from './economySimulation';
@@ -110,6 +113,11 @@ export function CityDetailView({
   const dangerousRoutes = useMemo(() => {
     void economyVersion;
     return getSettlementRouteDanger(economyState, city.id as SettlementId);
+  }, [economyState, city.id, economyVersion]);
+
+  const roadStatuses = useMemo(() => {
+    void economyVersion;
+    return getSettlementRoadStatuses(economyState, city.id as SettlementId);
   }, [economyState, city.id, economyVersion]);
 
   // Load crisp daytime & moonlit-night panoramic city images & reset state when city changes
@@ -547,6 +555,8 @@ export function CityDetailView({
         <TimeHud
           calendar={calendar}
           speed={speed}
+          weatherId={economyState.weather}
+          weatherLabel={WEATHER_META[economyState.weather].shortLabel}
           onChangeSpeed={onChangeSpeed}
           className="absolute top-4 right-4 z-10"
         />
@@ -1083,6 +1093,34 @@ export function CityDetailView({
                       {isGoblinLair ? goblinStatus.summary : policyInfo.summary}
                     </p>
                   </div>
+
+                  {(city.id === 'basakbuku' || city.id === 'sogutcay' || city.id === 'camliyuva') &&
+                    (() => {
+                      const rw = economyState.ruralWork[city.id as RuralWorkId];
+                      if (!rw) return null;
+                      const effPct = Math.round(rw.efficiency * 100);
+                      const statusColor =
+                        rw.status === 'sheltered_threat'
+                          ? 'text-rose-300'
+                          : rw.status === 'weather_slowed'
+                            ? 'text-amber-300'
+                            : rw.status === 'sheltered_night'
+                              ? 'text-sky-300'
+                              : 'text-emerald-300';
+                      return (
+                        <div className="pt-2.5 border-t border-white/5 space-y-1 text-xs">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-slate-400">{rw.activityLabel}</span>
+                            <span className={`font-mono tabular-nums text-[11px] font-medium ${statusColor}`}>
+                              %{effPct} verim
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-snug">
+                            {rw.statusLabel}
+                          </p>
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 {/* 2. Warehouse Stocks (Single Food Pile for Goblin İni, 6-Category Warehouses for Settlements) */}
@@ -1356,6 +1394,33 @@ export function CityDetailView({
                           : `${settlementTrades.recent.length} tamamlanan`}
                       </span>
                     </div>
+
+                    {roadStatuses.length > 0 && (
+                      <div className="space-y-1 pb-1">
+                        {roadStatuses.map((rs) => (
+                          <div
+                            key={rs.routeId}
+                            className="flex items-baseline justify-between gap-2 text-[11px] tabular-nums"
+                          >
+                            <span className="text-slate-300 truncate">{rs.label}</span>
+                            <span className="font-mono shrink-0 text-slate-400">
+                              <span
+                                className={
+                                  rs.integrityPct >= 82
+                                    ? 'text-emerald-300'
+                                    : rs.integrityPct >= 66
+                                      ? 'text-amber-300'
+                                      : 'text-rose-300'
+                                }
+                              >
+                                {rs.conditionLabel} (%{rs.integrityPct})
+                              </span>
+                              {rs.isDangerous ? ' · Tehlikeli' : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {dangerousRoutes.length > 0 && (
                       <div className="rounded bg-amber-950/35 border border-amber-400/25 px-2.5 py-1.5 text-[11px] text-amber-200 leading-snug">

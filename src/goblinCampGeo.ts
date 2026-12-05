@@ -545,4 +545,211 @@ export function getForestQuestHexes(): readonly ForestQuestHex[] {
   return results;
 }
 
+export interface PatrolCoverageInfo {
+  patrolPct: number;
+  patrolName: string;
+  hubId: CivilizedHubId | null;
+  distanceKm: number;
+  isMajorPatrolBelt: boolean;
+}
+
+interface PatrolHubSpec {
+  id: CivilizedHubId;
+  patrolName: string;
+  peakPct: number;
+  effectiveRangeKm: number;
+  forestAgility: number;
+  roadAgility: number;
+  isMajor: boolean;
+  hexes: { col: number; row: number }[];
+}
+
+let cachedPatrolSpecs: PatrolHubSpec[] | null = null;
+const patrolCoverageCache = new Map<string, PatrolCoverageInfo>();
+
+function getPatrolHubSpecs(): PatrolHubSpec[] {
+  if (cachedPatrolSpecs) return cachedPatrolSpecs;
+
+  const byId = new Map<string, { col: number; row: number }[]>();
+  for (const city of WALLED_CITIES) {
+    byId.set(city.id, city.hexes);
+  }
+
+  cachedPatrolSpecs = [
+    {
+      id: 'altinova',
+      patrolName: 'Altınova Yol Devriyesi',
+      peakPct: 95,
+      effectiveRangeKm: 19.5,
+      forestAgility: 0.78,
+      roadAgility: 1.24,
+      isMajor: true,
+      hexes: byId.get('altinova') ?? [{ col: 7, row: 24 }],
+    },
+    {
+      id: 'yesilkoru',
+      patrolName: 'Yeşilkoru Elf Korucuları',
+      peakPct: 96,
+      effectiveRangeKm: 21.5,
+      forestAgility: 1.12,
+      roadAgility: 1.16,
+      isMajor: true,
+      hexes: byId.get('yesilkoru') ?? [{ col: 53, row: 24 }],
+    },
+    {
+      id: 'camliyuva',
+      patrolName: 'Çamlıyuva Orman Avcıları',
+      peakPct: 91,
+      effectiveRangeKm: 16.5,
+      forestAgility: 1.06,
+      roadAgility: 1.15,
+      isMajor: true,
+      hexes: byId.get('camliyuva') ?? [{ col: 13, row: 39 }],
+    },
+    {
+      id: 'basakbuku',
+      patrolName: 'Başakbükü Köy Bekçileri',
+      peakPct: 44,
+      effectiveRangeKm: 7.2,
+      forestAgility: 0.72,
+      roadAgility: 1.05,
+      isMajor: false,
+      hexes: byId.get('basakbuku') ?? [{ col: 7, row: 6 }],
+    },
+    {
+      id: 'sogutcay',
+      patrolName: 'Söğütçay Köy Korucuları',
+      peakPct: 42,
+      effectiveRangeKm: 7.2,
+      forestAgility: 0.76,
+      roadAgility: 1.05,
+      isMajor: false,
+      hexes: byId.get('sogutcay') ?? [{ col: 3, row: 13 }],
+    },
+  ];
+  return cachedPatrolSpecs;
+}
+
+const ROAD_HEX_SET: Set<string> = (() => {
+  const s = new Set<string>();
+  for (const region of NAMED_REGIONS) {
+    if (region.kind === 'road' && region.id !== 'ic-gol-sandal-hatti') {
+      for (const h of region.hexes) {
+        s.add(hexKey(h.col, h.row));
+      }
+    }
+  }
+  return s;
+})();
+
+const GOBLIN_LAIR_HEX_SET: Set<string> = (() => {
+  const s = new Set<string>();
+  for (const city of WALLED_CITIES) {
+    if (city.id === 'goblin-ini') {
+      for (const h of city.hexes) s.add(hexKey(h.col, h.row));
+    }
+  }
+  for (const region of NAMED_REGIONS) {
+    if (region.id === 'goblin-vadisi') {
+      for (const h of region.hexes) s.add(hexKey(h.col, h.row));
+    }
+  }
+  return s;
+})();
+
+/**
+ * Computes civilized patrol encounter chance (0..96%) and responsible force at a hex.
+ * Altınova, Yeşilkoru, and Çamlıyuva project strong patrol rings that steadily taper
+ * as distance increases into wild terrain, while village watchmen only guard their core.
+ */
+export function getPatrolCoverageAt(col: number, row: number): PatrolCoverageInfo {
+  const k = hexKey(col, row);
+  const cached = patrolCoverageCache.get(k);
+  if (cached) return cached;
+
+  const atlas = getAtlasHexSample(col, row);
+  if (atlas.baseCode === 'S' || atlas.baseCode === 'L') {
+    const waterRes: PatrolCoverageInfo = {
+      patrolPct: 0,
+      patrolName: 'Açık Su (Devriye Yok)',
+      hubId: null,
+      distanceKm: 99,
+      isMajorPatrolBelt: false,
+    };
+    patrolCoverageCache.set(k, waterRes);
+    return waterRes;
+  }
+
+  if (GOBLIN_LAIR_HEX_SET.has(k)) {
+    const lairRes: PatrolCoverageInfo = {
+      patrolPct: 0,
+      patrolName: 'Goblin Hâkimiyeti (Devriye Yok)',
+      hubId: null,
+      distanceKm: 99,
+      isMajorPatrolBelt: false,
+    };
+    patrolCoverageCache.set(k, lairRes);
+    return lairRes;
+  }
+
+  const here = { col, row };
+  const isRoad = ROAD_HEX_SET.has(k);
+  const specs = getPatrolHubSpecs();
+
+  let bestPct = 0;
+  let bestSpec: PatrolHubSpec | null = null;
+  let bestDistKm = 99;
+
+  for (const spec of specs) {
+    let minEdgeKm = Infinity;
+    for (const h of spec.hexes) {
+      const d = hexDistanceKm(here, h);
+      if (d < minEdgeKm) minEdgeKm = d;
+    }
+
+    const terrainAgility = isRoad
+      ? spec.roadAgility
+      : atlas.baseCode === 'A'
+        ? 0.42
+        : atlas.baseCode === 'M'
+          ? 0.64
+          : atlas.baseCode === 'F'
+            ? spec.forestAgility
+            : 1.0;
+
+    const effectiveRange = spec.effectiveRangeKm * terrainAgility;
+    const ratio = minEdgeKm / Math.max(1, effectiveRange);
+    let pct = 0;
+    if (minEdgeKm === 0) {
+      pct = spec.peakPct;
+    } else if (ratio < 1.35) {
+      // Smooth bell-to-tail decay: very high right outside gates, tapering steadily with distance
+      const raw = spec.peakPct * Math.exp(-Math.pow(ratio * 1.18, 1.55));
+      pct = raw >= 3 ? raw : 0;
+    }
+
+    if (pct > bestPct) {
+      bestPct = pct;
+      bestSpec = spec;
+      bestDistKm = minEdgeKm;
+    }
+  }
+
+  const roundedPct = Math.round(Math.max(0, Math.min(96, bestPct)));
+  const result: PatrolCoverageInfo = {
+    patrolPct: roundedPct,
+    patrolName:
+      bestSpec && roundedPct >= 14
+        ? bestSpec.patrolName
+        : 'Uzak Yaban Alanı (Devriye Seyrek)',
+    hubId: bestSpec && roundedPct >= 10 ? bestSpec.id : null,
+    distanceKm: Number(bestDistKm.toFixed(1)),
+    isMajorPatrolBelt: Boolean(bestSpec?.isMajor && roundedPct >= 32),
+  };
+
+  patrolCoverageCache.set(k, result);
+  return result;
+}
+
+
 

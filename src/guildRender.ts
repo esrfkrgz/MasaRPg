@@ -1,4 +1,5 @@
 import type { AdventurerParty, GuildQuest, GuildRank } from './guildSimulation';
+import { getRemainingWaypoints, samplePolylineAt } from './hexPathfinding';
 
 const RANK_STYLE: Record<
   GuildRank,
@@ -35,10 +36,14 @@ export function getLivePartyPosition(
   ) {
     const dur = Math.max(1, party.phaseEndMinutes - party.phaseStartMinutes);
     const t = Math.max(0, Math.min(1, (gameMinutes - party.phaseStartMinutes) / dur));
-    return {
-      x: party.originX + (party.targetX - party.originX) * t,
-      y: party.originY + (party.targetY - party.originY) * t,
-    };
+    return samplePolylineAt(
+      party.waypoints,
+      party.originX,
+      party.originY,
+      party.targetX,
+      party.targetY,
+      t
+    );
   }
   return { x: party.currentX, y: party.currentY };
 }
@@ -91,24 +96,42 @@ export function drawAdventurerParties(
 
     ctx.save();
 
-    // Show destination / retreat vector softly (brighter on hover)
+    // Show overland A* waypoint path ahead of moving/retreating party
     if (
       isHovered ||
       party.status === 'marching_out' ||
       party.status === 'retreating'
     ) {
-      ctx.strokeStyle = isRetreating
-        ? 'rgba(248, 113, 113, 0.55)'
-        : isHovered
-          ? style.line
-          : style.line.replace(/0\.\d+\)$/, '0.24)');
-      ctx.lineWidth = isHovered ? 1.8 : 1.15;
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.moveTo(pos.x, pos.y);
-      ctx.lineTo(party.targetX, party.targetY);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      const dur = Math.max(1, party.phaseEndMinutes - party.phaseStartMinutes);
+      const t = Math.max(0, Math.min(1, (gameMinutes - party.phaseStartMinutes) / dur));
+      const remaining =
+        party.status === 'engaged' || party.status === 'investigating'
+          ? [pos]
+          : getRemainingWaypoints(
+              party.waypoints,
+              party.originX,
+              party.originY,
+              party.targetX,
+              party.targetY,
+              t
+            );
+      if (remaining.length >= 2) {
+        ctx.strokeStyle = isRetreating
+          ? 'rgba(248, 113, 113, 0.55)'
+          : isHovered
+            ? style.line
+            : style.line.replace(/0\.\d+\)$/, '0.24)');
+        ctx.lineWidth = isHovered ? 1.8 : 1.15;
+        ctx.setLineDash([5, 5]);
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(remaining[0].x, remaining[0].y);
+        for (let i = 1; i < remaining.length; i++) {
+          ctx.lineTo(remaining[i].x, remaining[i].y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
 
     // Subtle ground shadow

@@ -1,8 +1,15 @@
 import { MergedMapZone } from './cityPatch';
-import type { GoblinCampState } from './economySimulation';
+import {
+  GoblinCampState,
+  TradeRouteId,
+  WEATHER_META,
+  WorldEconomyState,
+} from './economySimulation';
+import { getGameCalendar } from './gameTime';
 import {
   GOBLIN_CAMP_SORTIE_RADIUS_KM,
   GOBLIN_CAMP_WALK_RADIUS_KM,
+  getPatrolCoverageAt,
   getWalkMinutesEstimate,
 } from './goblinCampGeo';
 import {
@@ -16,6 +23,7 @@ import {
   HexNeighborLink,
   KM_PER_PX,
   getHexNeighbors,
+  hexDistanceKm,
   hexKey,
   hexToCenter,
   parseHexKey,
@@ -79,6 +87,10 @@ export interface HexCellData {
   danger: number;
   /** Estimated ambush/raid probability 0..100 within walking travel */
   raidChancePct: number;
+  /** Civilized patrol encounter probability 0..96 around Altınova, Yeşilkoru, Çamlıyuva & villages */
+  patrolEncounterPct: number;
+  /** Active patrol force name responsible for this hex */
+  patrolForceName: string;
   /** Civilized patrol & administrative reach 0..100 */
   settlementInfluence: number;
   /** Nearest civilized or lair hub */
@@ -105,6 +117,23 @@ export interface HexCellData {
     raidBoostPct: number;
     isSortie?: boolean;
   } | null;
+  /** Live weather / seasonal condition label */
+  weatherLabel?: string;
+  /** Live physical road condition when inspecting a named road hex */
+  roadConditionLabel?: string;
+  roadIntegrityPct?: number;
+  /** Roaming wildlife groups within ~8.5 km */
+  wildlifeNearby?: {
+    name: string;
+    category: 'herbivore' | 'predator';
+    count: number;
+    distanceKm: number;
+    statusNote: string;
+  }[];
+  /** Rural outdoor worker status when inspecting village or farmland hexes */
+  ruralWorkNote?: string;
+  /** Renewable medicinal herb richness (0..100) for forest hexes */
+  herbRichnessPct?: number;
 }
 
 export interface HexClusterSummary {
@@ -127,12 +156,15 @@ export interface HexClusterSummary {
   avgAccessibility: number;
   avgDanger: number;
   avgRaidChancePct: number;
+  avgPatrolEncounterPct: number;
   avgSettlementInfluence: number;
   nearestHubName: string;
   nearestHubDistKm: number;
   borderingZones: { id: string; name: string }[];
   influenceNotes: string[];
   activeCamps: GoblinCampState[];
+  weatherLabel?: string;
+  wildlifeSightings?: string[];
   summaryText: string;
 }
 
@@ -159,11 +191,11 @@ interface HubAnchor {
 }
 
 const HUB_ANCHORS: HubAnchor[] = [
-  { id: 'altinova', name: 'Altınova', col: 7, row: 24, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 6, dangerStrength: 0 },
-  { id: 'yesilkoru', name: 'Yeşilkoru', col: 51, row: 20, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 6, dangerStrength: 0 },
-  { id: 'camliyuva', name: 'Çamlıyuva', col: 12, row: 40, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 5, dangerStrength: 0 },
-  { id: 'basakbuku', name: 'Başakbükü', col: 7, row: 6, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 4, dangerStrength: 0 },
-  { id: 'sogutcay', name: 'Söğütçay', col: 3, row: 13, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 4, dangerStrength: 0 },
+  { id: 'altinova', name: 'Altınova', col: 7, row: 24, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 7, dangerStrength: 0 },
+  { id: 'yesilkoru', name: 'Yeşilkoru', col: 53, row: 24, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 7, dangerStrength: 0 },
+  { id: 'camliyuva', name: 'Çamlıyuva', col: 13, row: 39, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 6, dangerStrength: 0 },
+  { id: 'basakbuku', name: 'Başakbükü', col: 7, row: 6, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 3, dangerStrength: 0 },
+  { id: 'sogutcay', name: 'Söğütçay', col: 3, row: 13, x: 0, y: 0, isDangerSource: false, patrolRadiusHex: 3, dangerStrength: 0 },
   { id: 'goblin-ini', name: 'Goblin İni', col: 23, row: 12, x: 0, y: 0, isDangerSource: true, patrolRadiusHex: 5, dangerStrength: 98 },
 ].map((h) => {
   const p = hexToCenter(h.col, h.row);
@@ -345,6 +377,8 @@ export function buildWorldHexEnvironment(
         }
       }
 
+      const patrolInfo = getPatrolCoverageAt(col, row);
+
       const cell: HexCellData = {
         col,
         row,
@@ -365,6 +399,8 @@ export function buildWorldHexEnvironment(
         accessibility: 0,
         danger: 0,
         raidChancePct: 0,
+        patrolEncounterPct: patrolInfo.patrolPct,
+        patrolForceName: patrolInfo.patrolName,
         settlementInfluence: 0,
         nearestHubId: bestHub.id,
         nearestHubName: bestHub.name,
@@ -430,14 +466,19 @@ export function buildWorldHexEnvironment(
         c.fertility = c.zoneId === 'goblin-ini' ? 18 : 64;
         c.accessibility = c.zoneId === 'goblin-ini' ? 24 : 92;
         c.danger = c.zoneId === 'goblin-ini' ? 98 : 4;
-        c.settlementInfluence = c.zoneId === 'goblin-ini' ? 0 : 100;
+        c.settlementInfluence =
+          c.zoneId === 'goblin-ini'
+            ? 0
+            : c.zoneId === 'basakbuku' || c.zoneId === 'sogutcay'
+              ? 52
+              : 100;
         break;
       case 'road':
         c.moisture = 42;
         c.fertility = 44;
         c.accessibility = 95;
         c.danger = 10;
-        c.settlementInfluence = 55;
+        c.settlementInfluence = Math.max(42, Math.round(c.patrolEncounterPct * 0.92));
         break;
       case 'forest':
         c.moisture = 58;
@@ -500,39 +541,56 @@ export function buildWorldHexEnvironment(
     }
   }
 
-  // 2) Civilized settlement & road patrol influence (5 passes = ~13 km reach)
-  for (let pass = 0; pass < 5; pass++) {
+  // 2) Civilized settlement & road patrol influence (6 passes = ~16 km reach)
+  for (let pass = 0; pass < 6; pass++) {
     const nextInf = new Map<string, number>();
     for (const c of rawList) {
-      if (c.terrain === 'settlement' && c.zoneId !== 'goblin-ini') {
-        nextInf.set(c.key, 100);
+      if (c.terrain === 'sea' || c.terrain === 'lake' || c.zoneId === 'goblin-ini') {
+        nextInf.set(c.key, 0);
         continue;
       }
-      let best = c.settlementInfluence;
+      if (c.terrain === 'settlement') {
+        const baseInf =
+          c.zoneId === 'basakbuku' || c.zoneId === 'sogutcay' ? 54 : 100;
+        nextInf.set(c.key, baseInf);
+        continue;
+      }
+      let best = Math.max(c.settlementInfluence, c.patrolEncounterPct);
       for (const n of c.neighbors) {
         const nc = cells.get(hexKey(n.col, n.row));
         if (!nc) continue;
         const stepDecay =
           c.terrain === 'road'
-            ? 0.88
+            ? 0.9
             : c.terrain === 'plains' || c.terrain === 'farmland'
-              ? 0.76
+              ? 0.78
               : c.terrain === 'mountain' || c.terrain === 'alpine'
-                ? 0.52
-                : 0.66;
+                ? 0.48
+                : 0.68;
         best = Math.max(best, nc.settlementInfluence * stepDecay);
       }
       nextInf.set(c.key, clamp(best, 0, 100));
     }
     for (const c of rawList) {
       c.settlementInfluence = nextInf.get(c.key) ?? c.settlementInfluence;
+      if (c.terrain === 'road' && c.zoneId !== 'ic-gol-sandal-hatti') {
+        c.patrolEncounterPct = Math.round(
+          clamp(Math.max(c.patrolEncounterPct, c.settlementInfluence * 0.78), 0, 96)
+        );
+      }
     }
   }
 
-  // 3) Goblin & wild danger radiation (4 passes = ~10.5 km reach, buffered by civilized patrols)
+  // 3) Goblin & wild danger radiation (4 passes = ~10.5 km reach), followed by smooth
+  //    proportional patrol suppression near Altınova / Yeşilkoru / Çamlıyuva and
+  //    natural distance-based wilderness danger escalation farther out
   for (let pass = 0; pass < 4; pass++) {
     const nextDanger = new Map<string, number>();
     for (const c of rawList) {
+      if (c.terrain === 'sea' || c.terrain === 'lake') {
+        nextDanger.set(c.key, c.danger);
+        continue;
+      }
       if (c.zoneId === 'goblin-ini') {
         nextDanger.set(c.key, 98);
         continue;
@@ -545,17 +603,53 @@ export function buildWorldHexEnvironment(
           c.terrain === 'mountain' || c.terrain === 'forest' ? 0.78 : 0.66;
         radiated = Math.max(radiated, nc.danger * spreadFactor);
       }
-      // Civilized patrol aura pushes back external danger on roads & settled plains
-      const patrolSuppression = c.settlementInfluence * 0.44;
+      const wallBuffer =
+        c.terrain === 'settlement' && c.zoneId !== 'goblin-ini' ? 0.45 : 1.0;
       const blended =
         c.zoneId === 'goblin-vadisi'
           ? Math.max(76, radiated)
-          : clamp(radiated - patrolSuppression, 2, 95);
+          : clamp(radiated * wallBuffer, 2, 95);
       nextDanger.set(c.key, blended);
     }
     for (const c of rawList) {
       c.danger = nextDanger.get(c.key) ?? c.danger;
     }
+  }
+
+  for (const c of rawList) {
+    if (
+      c.terrain === 'sea' ||
+      c.terrain === 'lake' ||
+      c.zoneId === 'goblin-ini' ||
+      c.zoneId === 'goblin-vadisi'
+    ) {
+      continue;
+    }
+    // Proportional patrol deterrence keeps city surroundings visibly safer while preserving a smooth outward curve
+    const patrolSafetyMult = clamp(
+      1 - (c.patrolEncounterPct / 100) * 0.74 - (c.settlementInfluence / 100) * 0.08,
+      0.2,
+      1.0
+    );
+    const frontierRatio = clamp((32 - c.patrolEncounterPct) / 32, 0, 1);
+    const frontierDangerBonus =
+      c.terrain !== 'settlement' && c.terrain !== 'farmland'
+        ? frontierRatio *
+          (c.terrain === 'mountain'
+            ? 15
+            : c.terrain === 'alpine'
+              ? 16
+              : c.terrain === 'forest'
+                ? 13
+                : c.terrain === 'road'
+                  ? 8
+                  : 10)
+        : 0;
+    c.danger = clamp(
+      c.danger * patrolSafetyMult + frontierDangerBonus,
+      c.terrain === 'settlement' ? 2 : 3,
+      95
+    );
   }
 
   // 4) Final derived fertility, accessibility, elevation smoothing/slope & neighbor-influence notes
@@ -607,6 +701,17 @@ export function buildWorldHexEnvironment(
     c.moisture = Math.round(c.moisture);
     c.danger = Math.round(c.danger);
     c.settlementInfluence = Math.round(c.settlementInfluence);
+    c.patrolEncounterPct = Math.round(c.patrolEncounterPct);
+    if (c.patrolEncounterPct >= 18 && c.patrolForceName.startsWith('Uzak')) {
+      c.patrolForceName =
+        c.nearestHubId === 'altinova'
+          ? 'Altınova Yol Devriyesi'
+          : c.nearestHubId === 'yesilkoru'
+            ? 'Yeşilkoru Elf Korucuları'
+            : c.nearestHubId === 'camliyuva'
+              ? 'Çamlıyuva Orman Avcıları'
+              : `${c.nearestHubName} Devriyesi`;
+    }
     c.forestCover = Math.round(c.forestCover);
 
     if (c.terrain === 'sea' || c.terrain === 'lake') {
@@ -617,7 +722,11 @@ export function buildWorldHexEnvironment(
       c.raidChancePct = Math.round(clamp(54 + (c.danger - 72) * 1.15, 54, 88));
     } else {
       c.raidChancePct = Math.round(
-        clamp(Math.max(1, (c.danger - 6) * 0.44 - c.settlementInfluence * 0.08), 1, 48)
+        clamp(
+          Math.max(1, (c.danger - 6) * 0.44 - c.patrolEncounterPct * 0.12),
+          1,
+          48
+        )
       );
     }
 
@@ -633,12 +742,28 @@ export function buildWorldHexEnvironment(
     ) {
       notes.push(`Goblin Vadisi sınır baskısı (tehlike %${c.danger})`);
     }
+    if (c.patrolEncounterPct >= 50 && c.zoneId !== 'goblin-ini') {
+      notes.push(
+        `${c.patrolForceName} yoğun devriye hattı (karşılaşma %${c.patrolEncounterPct}, tehlike düşük)`
+      );
+    } else if (c.patrolEncounterPct >= 22 && c.zoneId !== 'goblin-ini') {
+      notes.push(
+        `${c.patrolForceName} devriye menzili (karşılaşma %${c.patrolEncounterPct})`
+      );
+    } else if (
+      c.terrain !== 'sea' &&
+      c.terrain !== 'lake' &&
+      c.zoneId !== 'goblin-ini' &&
+      c.zoneId !== 'goblin-vadisi'
+    ) {
+      notes.push(
+        `Şehir devriyelerinden uzak sınır (devriye %${c.patrolEncounterPct} · yaban tehlikesi %${c.danger})`
+      );
+    }
     if (hasWaterNeighbor || (c.terrain !== 'sea' && c.terrain !== 'lake' && c.moisture >= 68)) {
       notes.push(`Tatlı su / kıyı nemi (verimi besliyor, nem %${c.moisture})`);
     }
-    if (c.settlementInfluence >= 45 && c.zoneId !== 'goblin-ini') {
-      notes.push(`${c.nearestHubName} devriye & lojistik etkisi (%${c.settlementInfluence})`);
-    } else if (hasRoadNeighbor && c.terrain !== 'road') {
+    if (hasRoadNeighbor && c.terrain !== 'road') {
       notes.push('Kervan yoluna bitişik kolay erişim');
     }
     if (hasForestNeighbor && c.terrain !== 'forest' && c.terrain !== 'sea' && c.terrain !== 'lake') {
@@ -797,9 +922,16 @@ export function applyGoblinCampsToCell(
     return cell;
   }
 
-  const nextDanger = Math.round(clamp(cell.danger + totalDangerBoost, 2, 96));
+  const patrolMitigation =
+    cell.patrolEncounterPct >= 25
+      ? clamp((cell.patrolEncounterPct - 18) / 145, 0, 0.48)
+      : 0;
+  const effectiveDangerBoost = Math.round(totalDangerBoost * (1 - patrolMitigation));
+  const effectiveRaidBoost = Math.round(totalRaidBoost * (1 - patrolMitigation * 0.75));
+
+  const nextDanger = Math.round(clamp(cell.danger + effectiveDangerBoost, 2, 96));
   const nextRaidChance = Math.round(
-    clamp(cell.raidChancePct + totalRaidBoost, 1, 95)
+    clamp(cell.raidChancePct + effectiveRaidBoost, 1, 95)
   );
 
   const dynamicNote = campHere
@@ -811,7 +943,7 @@ export function applyGoblinCampsToCell(
           )}) — baskın %${nextRaidChance}`
         : `Yakın Goblin Kampı (${bestNearby.campName} · ${bestNearby.distanceKm} km / ~${formatWalkDurationShort(
             bestNearby.walkMinutes
-          )} yürüyüş) — tehlike +${bestNearby.dangerBoost}, baskın %${nextRaidChance}`
+          )} yürüyüş) — tehlike +${Math.round(bestNearby.dangerBoost * (1 - patrolMitigation))}, baskın %${nextRaidChance}`
       : null;
 
   return {
@@ -826,12 +958,159 @@ export function applyGoblinCampsToCell(
   };
 }
 
+const ZONE_TO_ROUTE: Record<string, TradeRouteId> = {
+  'basakbuku-sogutcay-yolu': 'basakbuku-sogutcay',
+  'sogutcay-altinova-yolu': 'sogutcay-altinova',
+  'camliyuva-patikasi': 'altinova-camliyuva',
+  'camliyuva-gol-yolu': 'camliyuva-yesilkoru',
+  'dogu-kervan-yolu': 'dogu-kervan-yolu',
+};
+
+const ZONE_TO_RURAL: Record<string, 'basakbuku' | 'sogutcay' | 'camliyuva'> = {
+  basakbuku: 'basakbuku',
+  'basakbuku-tarlalari': 'basakbuku',
+  sogutcay: 'sogutcay',
+  'irmakbuku-tarlalari': 'sogutcay',
+  camliyuva: 'camliyuva',
+};
+
+/**
+ * Applies full live world ecology (goblin camps, season, weather, road integrity,
+ * roaming wildlife packs, rural field workers, and renewable forest herb state)
+ * on top of static hex metrics without mutating the cached WorldHexEnvironment.
+ */
+export function applyLivingWorldToCell(
+  cell: HexCellData,
+  economy: WorldEconomyState
+): HexCellData {
+  const withCamps = applyGoblinCampsToCell(cell, economy.goblinCamps);
+  const cal = getGameCalendar(economy.lastSimMinutes);
+  const wMeta = WEATHER_META[economy.weather];
+
+  let nextFertility = withCamps.fertility;
+  let nextMoisture = withCamps.moisture;
+  let nextAccessibility = withCamps.accessibility;
+  let nextDanger = withCamps.danger;
+
+  if (withCamps.terrain !== 'sea' && withCamps.terrain !== 'lake') {
+    const seasonFertDelta =
+      cal.season === 'winter'
+        ? withCamps.terrain === 'farmland'
+          ? -24
+          : -14
+        : cal.season === 'autumn'
+          ? -5
+          : cal.season === 'summer'
+            ? 4
+            : 2;
+    const rainFertBoost = economy.weather === 'rain' ? 4 : economy.weather === 'snow' ? -8 : 0;
+    nextFertility = Math.round(clamp(nextFertility + seasonFertDelta + rainFertBoost, 2, 100));
+
+    nextMoisture = Math.round(clamp(nextMoisture + wMeta.moistureDelta, 6, 100));
+
+    const snowHighlandDrag =
+      (economy.weather === 'snow' || cal.season === 'winter') && withCamps.elevationM >= 950
+        ? -12
+        : 0;
+    const pavedResilience = withCamps.terrain === 'settlement' ? 0.35 : 1.0;
+    nextAccessibility = Math.round(
+      clamp(nextAccessibility + (wMeta.accessDelta + snowHighlandDrag) * pavedResilience, 4, 100)
+    );
+  }
+
+  let roadConditionLabel: string | undefined;
+  let roadIntegrityPct: number | undefined;
+  const routeId = withCamps.zoneId ? ZONE_TO_ROUTE[withCamps.zoneId] : undefined;
+  if (routeId && economy.roadCondition[routeId]) {
+    const rc = economy.roadCondition[routeId];
+    roadConditionLabel = rc.label;
+    roadIntegrityPct = Math.round(rc.integrityPct);
+    if (rc.integrityPct < 82) {
+      nextAccessibility = Math.round(
+        clamp(nextAccessibility - (82 - rc.integrityPct) * 0.45, 10, 100)
+      );
+    }
+  }
+
+  const ruralId = withCamps.zoneId ? ZONE_TO_RURAL[withCamps.zoneId] : undefined;
+  const ruralWorkNote = ruralId ? economy.ruralWork[ruralId]?.statusLabel : undefined;
+
+  const wildlifeNearby: NonNullable<HexCellData['wildlifeNearby']> = [];
+  if (withCamps.terrain !== 'sea' && withCamps.terrain !== 'lake') {
+    for (const w of economy.wildlifeGroups) {
+      const dKm = hexDistanceKm({ col: w.col, row: w.row }, { col: withCamps.col, row: withCamps.row });
+      if (dKm <= 8.5) {
+        wildlifeNearby.push({
+          name: w.name,
+          category: w.category,
+          count: w.count,
+          distanceKm: Number(dKm.toFixed(1)),
+          statusNote: w.statusNote,
+        });
+        if (w.category === 'predator' && economy.lastSimMinutes >= w.calmUntilMinutes) {
+          const proximity = 1 - dKm / 9.2;
+          const hungerScale = 0.65 + (w.hunger / 100) * 0.6;
+          const patrolFactor = clamp(1 - withCamps.patrolEncounterPct / 130, 0.35, 1.0);
+          nextDanger = Math.round(
+            clamp(nextDanger + Math.round(13 * proximity * hungerScale * patrolFactor), 2, 98)
+          );
+        }
+      }
+    }
+    wildlifeNearby.sort((a, b) => a.distanceKm - b.distanceKm);
+  }
+
+  const herbRichnessPct =
+    withCamps.terrain === 'forest'
+      ? Math.round((economy.hexHerbRichness[withCamps.key] ?? 1.0) * 100)
+      : undefined;
+
+  const extraNotes: string[] = [];
+  if (roadConditionLabel && roadIntegrityPct !== undefined) {
+    extraNotes.push(`Yol zemini: ${roadConditionLabel} (%${roadIntegrityPct})`);
+  }
+  if (ruralWorkNote) {
+    extraNotes.push(ruralWorkNote);
+  }
+  if (wildlifeNearby.length > 0) {
+    const topW = wildlifeNearby[0];
+    extraNotes.push(
+      `${topW.name} (${topW.distanceKm === 0 ? 'bu mazgalda' : `${topW.distanceKm} km`} · ${topW.statusNote})`
+    );
+  }
+  if (herbRichnessPct !== undefined && herbRichnessPct < 85) {
+    extraNotes.push(`Orman şifa otu dokusu: %${herbRichnessPct} (yenileniyor)`);
+  }
+
+  return {
+    ...withCamps,
+    fertility: nextFertility,
+    moisture: nextMoisture,
+    accessibility: nextAccessibility,
+    danger: nextDanger,
+    weatherLabel: `${cal.seasonLabel} · ${wMeta.label}`,
+    roadConditionLabel,
+    roadIntegrityPct,
+    wildlifeNearby: wildlifeNearby.length > 0 ? wildlifeNearby : undefined,
+    ruralWorkNote,
+    herbRichnessPct,
+    influenceNotes:
+      extraNotes.length > 0
+        ? [...extraNotes, ...withCamps.influenceNotes].slice(0, 4)
+        : withCamps.influenceNotes,
+  };
+}
+
 export function evaluateHexCluster(
   env: WorldHexEnvironment,
   coords: HexCoord[],
   label = 'Seçili Bölge',
-  goblinCamps: readonly GoblinCampState[] = []
+  campsOrEconomy: readonly GoblinCampState[] | WorldEconomyState = []
 ): HexClusterSummary {
+  const isEconomy = !Array.isArray(campsOrEconomy);
+  const economy = isEconomy ? (campsOrEconomy as WorldEconomyState) : null;
+  const goblinCamps = isEconomy ? [] : (campsOrEconomy as readonly GoblinCampState[]);
+
   const uniqueKeys = new Set<string>();
   const clusterCells: HexCellData[] = [];
   for (const c of coords) {
@@ -840,7 +1119,11 @@ export function evaluateHexCluster(
     uniqueKeys.add(k);
     const cell = env.cells.get(k);
     if (cell) {
-      clusterCells.push(applyGoblinCampsToCell(cell, goblinCamps));
+      clusterCells.push(
+        economy
+          ? applyLivingWorldToCell(cell, economy)
+          : applyGoblinCampsToCell(cell, goblinCamps)
+      );
     }
   }
 
@@ -865,6 +1148,7 @@ export function evaluateHexCluster(
       avgAccessibility: 0,
       avgDanger: 0,
       avgRaidChancePct: 0,
+      avgPatrolEncounterPct: 0,
       avgSettlementInfluence: 0,
       nearestHubName: '-',
       nearestHubDistKm: 0,
@@ -885,6 +1169,7 @@ export function evaluateHexCluster(
   let accessSum = 0;
   let dangerSum = 0;
   let raidSum = 0;
+  let patrolSum = 0;
   let infSum = 0;
   let exposedEdges = 0;
   let bestHubName = clusterCells[0].nearestHubName;
@@ -906,6 +1191,7 @@ export function evaluateHexCluster(
     accessSum += cell.accessibility;
     dangerSum += cell.danger;
     raidSum += cell.raidChancePct;
+    patrolSum += cell.patrolEncounterPct;
     infSum += cell.settlementInfluence;
     if (cell.campHere) {
       clusterCampsMap.set(cell.campHere.id, cell.campHere);
@@ -962,6 +1248,7 @@ export function evaluateHexCluster(
   const avgAccessibility = Math.round(accessSum / n);
   const avgDanger = Math.round(dangerSum / n);
   const avgRaidChancePct = Math.round(raidSum / n);
+  const avgPatrolEncounterPct = Math.round(patrolSum / n);
   const avgSettlementInfluence = Math.round(infSum / n);
   const activeCamps = Array.from(clusterCampsMap.values());
 
@@ -981,6 +1268,14 @@ export function evaluateHexCluster(
   if (borderingZones.length > 0) {
     summaryParts.push(`sınır: ${borderingZones.map((b) => b.name).join(', ')}`);
   }
+
+  const wildlifeSightings = Array.from(
+    new Set(
+      clusterCells.flatMap((c) =>
+        (c.wildlifeNearby ?? []).map((w) => `${w.name} (${w.count})`)
+      )
+    )
+  ).slice(0, 3);
 
   return {
     label,
@@ -1002,12 +1297,15 @@ export function evaluateHexCluster(
     avgAccessibility,
     avgDanger,
     avgRaidChancePct,
+    avgPatrolEncounterPct,
     avgSettlementInfluence,
     nearestHubName: bestHubName,
     nearestHubDistKm: Number(bestHubDist.toFixed(1)),
     borderingZones,
-    influenceNotes: Array.from(collectedNotes).slice(0, 3),
+    influenceNotes: Array.from(collectedNotes).slice(0, 4),
     activeCamps,
+    weatherLabel: clusterCells[0]?.weatherLabel,
+    wildlifeSightings: wildlifeSightings.length > 0 ? wildlifeSightings : undefined,
     summaryText: summaryParts.join(' · '),
   };
 }

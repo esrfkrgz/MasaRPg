@@ -1,10 +1,13 @@
 import React from 'react';
 import { Moon, Pause, Play, Sun, Sunrise, Sunset } from 'lucide-react';
+import type { WeatherId } from './economySimulation';
 import { GameCalendarState, GameSpeed } from './gameTime';
 
 interface TimeHudProps {
   calendar: GameCalendarState;
   speed: GameSpeed;
+  weatherId?: WeatherId;
+  weatherLabel?: string;
   onChangeSpeed: (next: GameSpeed) => void;
   className?: string;
 }
@@ -14,6 +17,8 @@ const SPEED_OPTIONS: GameSpeed[] = [1, 2, 10, 500];
 export function TimeHud({
   calendar,
   speed,
+  weatherId = 'clear',
+  weatherLabel,
   onChangeSpeed,
   className = '',
 }: TimeHudProps) {
@@ -34,6 +39,15 @@ export function TimeHud({
         : calendar.phase === 'dusk'
           ? 'text-orange-300'
           : 'text-amber-300';
+
+  const weatherTone =
+    weatherId === 'storm'
+      ? 'text-indigo-300'
+      : weatherId === 'snow'
+        ? 'text-cyan-200'
+        : weatherId === 'rain'
+          ? 'text-sky-300'
+          : 'text-slate-300';
 
   return (
     <div
@@ -61,6 +75,16 @@ export function TimeHud({
         >
           {calendar.seasonLabel}
         </span>
+        {weatherLabel && (
+          <>
+            <span aria-hidden="true" className="text-slate-500 hidden lg:inline">
+              ·
+            </span>
+            <span className={`text-[11px] hidden lg:inline ${weatherTone}`}>
+              {weatherLabel}
+            </span>
+          </>
+        )}
         <span aria-hidden="true" className="text-slate-500">
           ·
         </span>
