@@ -63,6 +63,11 @@ import {
 } from './guildRender';
 import { WorldGuildDrawer } from './GuildPanel';
 import {
+  drawRuralWorkers,
+  drawSeasonalWeatherAndRoads,
+  drawWildlifeHerds,
+} from './livingAtmosphereRender';
+import {
   SettlementId,
   WEATHER_META,
   WorldEconomyState,
@@ -126,6 +131,7 @@ function drawHexPath(
 
 export default function App() {
   const [gridVisible, setGridVisible] = useState(false);
+  const [atmosphereVisible, setAtmosphereVisible] = useState(true);
   const [tool, setTool] = useState<SelectTool>('brush');
   const [selectedHexes, setSelectedHexes] = useState<Set<string>>(() => new Set());
   const [selectedZoneIds, setSelectedZoneIds] = useState<Set<string>>(() => new Set());
@@ -462,6 +468,13 @@ export default function App() {
 
     // 3c. Coastal seabird flock soaring over the eastern sea stack & cliff headland
     drawAnimatedSeabirds(ctx, waterSec);
+
+    // 3c2. Rural workers, roaming wildlife herds & seasonal weather/road effects
+    if (atmosphereVisible) {
+      drawRuralWorkers(ctx, economyRef.current, waterSec);
+      drawWildlifeHerds(ctx, economyRef.current.wildlifeGroups, waterSec);
+      drawSeasonalWeatherAndRoads(ctx, economyRef.current, waterSec, MAP_WIDTH, MAP_HEIGHT);
+    }
 
     // 3d. Soft drifting cloud shadows sweeping organically across terrain, water & settlements
     drawCloudShadows(ctx, cloudFieldRef.current, lighting);
@@ -1186,6 +1199,20 @@ export default function App() {
         >
           <Hexagon className="w-3.5 h-3.5" />
           <span>Izgara {gridVisible ? 'Açık' : 'Kapalı'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setAtmosphereVisible((v) => !v)}
+          title="Kırsal figür, hayvan ve hava efektlerini aç/kapat"
+          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            atmosphereVisible
+              ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
+              : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
+          }`}
+        >
+          <PawPrint className="w-3.5 h-3.5" />
+          <span>Atmosfer {atmosphereVisible ? 'Açık' : 'Kapalı'}</span>
         </button>
 
         {!gridVisible && (
