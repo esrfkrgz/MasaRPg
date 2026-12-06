@@ -15,6 +15,7 @@ import {
   PawPrint,
   Plus,
   RotateCcw,
+  Settings,
   SquareDashedMousePointer,
   Swords,
   Trash2,
@@ -62,11 +63,10 @@ import {
   findHoveredParty,
 } from './guildRender';
 import { WorldGuildDrawer } from './GuildPanel';
-import {
-  drawRuralWorkers,
-  drawSeasonalWeatherAndRoads,
-  drawWildlifeHerds,
-} from './livingAtmosphereRender';
+import { PartyHoverCard } from './PartyMembersView';
+import { drawRuralWorkers } from './livingAtmosphereRender';
+import { drawSettlementSignals, drawTravelers, drawWildfire, drawWildlifeAnimals } from './mapFx';
+import { createFxMemory, drawFog, drawLightning, drawPrecipitation, drawSeasonGrade, updateFxMemory } from './weatherFx';
 import {
   SettlementId,
   WEATHER_META,
@@ -100,6 +100,22 @@ import {
   sortHexKeys,
 } from './mapGrid';
 import { NAMED_REGIONS, WALLED_CITIES } from './worldData';
+import {
+  PlayerKnowledge,
+  applyRegionMap,
+  createPlayerKnowledge,
+  getZoneCenter,
+  isHexKnown,
+  isInSight,
+  isZoneKnown,
+  meetPerson,
+  startTravel,
+  stepPlayerKnowledge,
+  stopTravel,
+  travelMinutesLeft,
+} from './playerKnowledge';
+import { buildFogCanvas, clipToSight, drawFogOfWar, drawPlayerAvatar, drawPlayerRoute, drawSightVignette } from './fogOfWar';
+import { KnowledgeContext, type KnowledgeView, loadGodMode, saveGodMode } from './KnowledgeContext';
 
 const MAP_IMAGE_URL =
   '/assets/aistudio/world_map_north_sea_v3.jpg';
@@ -139,6 +155,7 @@ export default function App() {
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
   const [hoveredCampId, setHoveredCampId] = useState<number | null>(null);
   const [hoveredPartyId, setHoveredPartyId] = useState<string | null>(null);
+  const [partyHoverPos, setPartyHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [guildDrawerOpen, setGuildDrawerOpen] = useState(false);
   const [activeCityId, setActiveCityId] = useState<string | null>(null);
   const [initialLandmarkId, setInitialLandmarkId] = useState<LandmarkId>('overview');
@@ -152,6 +169,8 @@ export default function App() {
   const gameMinutesRef = useRef<number>(INITIAL_GAME_MINUTES);
   const gameSpeedRef = useRef<GameSpeed>(0);
   const economyRef = useRef<WorldEconomyState>(createInitialWorldEconomy());
+  const fxMemRef = useRef(createFxMemory());
+  if (import.meta.env.DEV) Object.assign(window, { __masa: economyRef, __masaTime: gameMinutesRef });
   const waterAnimSecRef = useRef<number>(0);
   const trafficAnimSecRef = useRef<number>(0);
   const flickerSecRef = useRef<number>(0);
@@ -193,6 +212,18 @@ export default function App() {
 
   const [boxPreview, setBoxPreview] = useState<BoxDragState | null>(null);
 
+  // --- Oyuncu bilgisi: varsayılan olarak yalnızca oyuncunun bildikleri görünür ---
+  const [godMode, setGodMode] = useState<boolean>(() => loadGodMode());
+  const godModeRef = useRef(godMode);
+  useEffect(() => {
+    godModeRef.current = godMode;
+    saveGodMode(godMode);
+  }, [godMode]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [knowledgeVersion, setKnowledgeVersion] = useState(0);
+  const knowledgeRef = useRef<PlayerKnowledge | null>(null);
+  const fogRef = useRef<{ canvas: HTMLCanvasElement; terrainVersion: number } | null>(null);
+
   // Unified merged territories: cities + roads/named regions
   const mergedZones = useMemo<MergedMapZone[]>(
     () => [
@@ -215,6 +246,55 @@ export default function App() {
   const activeCity = useMemo(
     () => WALLED_CITIES.find((c) => c.id === activeCityId) ?? null,
     [activeCityId]
+  );
+
+  if (!knowledgeRef.current) {
+    knowledgeRef.current = createPlayerKnowledge(mergedZones, economyRef.current);
+  }
+  const knowledge = knowledgeRef.current;
+  const settlementNames = useMemo(
+    () => Object.fromEntries(WALLED_CITIES.map((c) => [c.id, c.name])) as Record<string, string>,
+    []
+  );
+
+  /** Bir yerleşime git: izleyici modunda ya da oradaysan ekranı açar, değilsen yürür. */
+  const goToCity = useCallback(
+    (cityId: string, landmark: LandmarkId = 'overview') => {
+      const k = knowledgeRef.current!;
+      if (godModeRef.current || k.currentSettlement === cityId) {
+        setInitialLandmarkId(landmark);
+        setActiveCityId(cityId);
+        return;
+      }
+      const zone = mergedZones.find((z) => z.id === cityId);
+      if (!zone) return;
+      const c = getZoneCenter(zone);
+      startTravel(k, c.x, c.y, isZoneKnown(k, zone) ? zone.name : 'Bilinmeyen bir yer', cityId);
+      setKnowledgeVersion((v) => v + 1);
+    },
+    [mergedZones]
+  );
+
+  const showCityButton = (cityId: string) => {
+    if (godMode) return true;
+    if (knowledge.visitedSettlements.has(cityId)) return true;
+    const zone = mergedZones.find((z) => z.id === cityId);
+    return !!zone && isZoneKnown(knowledge, zone);
+  };
+
+  const knowledgeView = useMemo<KnowledgeView>(
+    () => ({
+      godMode,
+      knows: (id: string) => godMode || knowledgeRef.current!.met.has(id),
+      meet: activeCityId
+        ? (id: string) => {
+            meetPerson(knowledgeRef.current!, id);
+            setKnowledgeVersion((v) => v + 1);
+          }
+        : undefined,
+      version: knowledgeVersion,
+    }),
+    [godMode, knowledgeVersion, activeCityId]
   );
 
   const hoveredZone = useMemo(
@@ -450,7 +530,19 @@ export default function App() {
 
     const hourFloat = (gameMinutes % (24 * 60)) / 60;
     const lighting = getDayNightLighting(hourFloat);
-    const goblinCamps = economyRef.current.goblinCamps;
+    const god = godMode;
+    const kn = knowledgeRef.current!;
+    // Oyuncu modunda yalnızca gördüğün ya da duyduğun kamplar haritada
+    const goblinCamps = god
+      ? economyRef.current.goblinCamps
+      : economyRef.current.goblinCamps.filter((c) => kn.knownCamps.has(c.id));
+    const withSight = (fn: () => void) => {
+      if (god) return fn();
+      ctx.save();
+      clipToSight(ctx, kn);
+      fn();
+      ctx.restore();
+    };
 
     // 3a. Live animated coastal crashing surf, lake wavelets & painted sea sparkles
     if (mapImage && mapImage.complete && mapImage.naturalWidth > 0) {
@@ -464,45 +556,75 @@ export default function App() {
     }
 
     // 3b. Live animated merchant caravans, carts, walkers & lake boats
-    drawAnimatedCaravans(ctx, trafficSec, 0);
+    withSight(() => drawAnimatedCaravans(ctx, trafficSec, 0));
 
     // 3c. Coastal seabird flock soaring over the eastern sea stack & cliff headland
     drawAnimatedSeabirds(ctx, waterSec);
 
     // 3c2. Rural workers, roaming wildlife herds & seasonal weather/road effects
+    const fx = fxMemRef.current;
+    updateFxMemory(
+      fx,
+      { weather: economyRef.current.weather, season: economyRef.current.lastSeason, hour: hourFloat },
+      performance.now() / 1000
+    );
     if (atmosphereVisible) {
+      // Mevsim tonu (kışın kar örtüsü, sonbaharda kızıl yapraklar) ve kötü havanın karartması
+      drawSeasonGrade(ctx, fx, MAP_WIDTH, MAP_HEIGHT, lighting, 1);
       drawRuralWorkers(ctx, economyRef.current, waterSec);
-      drawWildlifeHerds(ctx, economyRef.current.wildlifeGroups, waterSec);
-      drawSeasonalWeatherAndRoads(ctx, economyRef.current, waterSec, MAP_WIDTH, MAP_HEIGHT);
+      withSight(() => {
+        drawWildlifeAnimals(ctx, economyRef.current.wildlifeGroups, waterSec, lighting, economyRef.current.nature);
+        drawTravelers(ctx, economyRef.current, waterSec, lighting.lanternIntensity);
+        drawSettlementSignals(ctx, economyRef.current, waterSec, fx.wind, lighting);
+        drawWildfire(ctx, economyRef.current, waterSec, fx.wind);
+      });
     }
 
     // 3d. Soft drifting cloud shadows sweeping organically across terrain, water & settlements
     drawCloudShadows(ctx, cloudFieldRef.current, lighting);
+    if (atmosphereVisible) {
+      drawFog(ctx, fx, MAP_WIDTH, MAP_HEIGHT, waterSec, lighting, { banks: 22, strength: 0.75 });
+    }
 
     // 3e. Smooth dawn / golden sunset / luminous moonlit-night grading & warm settlement lights
     drawWorldDayNightAtmosphere(ctx, MAP_WIDTH, MAP_HEIGHT, lighting, flickerSec);
 
     // 3f. Emit only warm lantern halos on moving caravans, carts & goblin campfires above the night wash
     if (lighting.lanternIntensity > 0.05) {
-      drawAnimatedCaravans(ctx, trafficSec, lighting.lanternIntensity, true);
+      withSight(() => drawAnimatedCaravans(ctx, trafficSec, lighting.lanternIntensity, true));
       if (goblinCamps.length > 0) {
         drawGoblinCampsNightGlow(ctx, goblinCamps, lighting.lanternIntensity, flickerSec);
       }
     }
 
     // 3g. Live Altınova Adventurer Parties marching on quests or retreating across the map
-    drawAdventurerParties(
-      ctx,
-      economyRef.current.guild.parties,
-      economyRef.current.guild.quests,
-      gameMinutes,
-      hoveredPartyId,
-      lighting.lanternIntensity
+    withSight(() =>
+      drawAdventurerParties(
+        ctx,
+        economyRef.current.guild.parties,
+        economyRef.current.guild.quests,
+        gameMinutes,
+        hoveredPartyId,
+        lighting.lanternIntensity,
+        waterSec
+      )
     );
+
+    // 3h. Harita sisi: bilinmeyen arazi bulutla kaplı; görüş dışı bilinen arazi hafifçe kararır
+    drawPlayerRoute(ctx, kn, waterSec);
+    if (!god) {
+      drawSightVignette(ctx, kn);
+      if (!fogRef.current || fogRef.current.terrainVersion !== kn.terrainVersion) {
+        fogRef.current = { canvas: buildFogCanvas(kn), terrainVersion: kn.terrainVersion };
+      }
+      drawFogOfWar(ctx, fogRef.current.canvas, waterSec);
+    }
+    drawPlayerAvatar(ctx, kn, waterSec, lighting.lanternIntensity);
 
     const getLiveZoneSubtitle = (zone: MergedMapZone): string | undefined => {
       const zoneSummary = hexEnvRef.current.zoneSummaries.get(zone.id);
       if (zone.city) {
+        if (!god && !kn.visitedSettlements.has(zone.city.id)) return 'Henüz girmedin';
         const sim = economyRef.current.settlements[zone.city.id as SettlementId];
         if (!sim) return undefined;
         const popLabel = zone.city.populationUnit
@@ -664,6 +786,15 @@ export default function App() {
     }
 
     ctx.restore();
+
+    // 6. Yağmur, kar ve şimşek ekranın önünde (yakınlaştırmadan bağımsız)
+    if (atmosphereVisible) {
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawPrecipitation(ctx, fx, cssW, cssH, waterSec, lighting);
+      drawLightning(ctx, fx, cssW, cssH, waterSec, false);
+      ctx.restore();
+    }
   }, [
     mapImage,
     patchCanvases,
@@ -679,6 +810,7 @@ export default function App() {
     boxPreview,
     computeWorldTransform,
     getBaseGridCanvas,
+    godMode,
   ]);
 
   const drawWorldMapRef = useRef(drawWorldMap);
@@ -722,6 +854,25 @@ export default function App() {
 
         if (stepWorldEconomy(economyRef.current, gameMinutesRef.current)) {
           setEconomyVersion((v) => v + 1);
+        }
+      }
+
+      // Oyuncu bilgisi: yürüyüş, görüş, tanık olunan olaylar, duyulan söylentiler
+      const kn = knowledgeRef.current;
+      if (kn) {
+        const prevSettlement = kn.currentSettlement;
+        if (stepPlayerKnowledge(kn, economyRef.current, gameMinutesRef.current, mergedZones, settlementNames)) {
+          if (kn.currentSettlement !== prevSettlement || kn.arrivedOpenCity || kn.version % 8 === 0 || !kn.travel) {
+            setKnowledgeVersion(kn.version);
+          }
+        }
+        if (kn.arrivedOpenCity) {
+          const cityId = kn.arrivedOpenCity;
+          kn.arrivedOpenCity = null;
+          if (kn.currentSettlement === cityId) {
+            setInitialLandmarkId('overview');
+            setActiveCityId(cityId);
+          }
         }
       }
 
@@ -918,21 +1069,27 @@ export default function App() {
     if (!pt) return;
 
     if (!gridVisible) {
-      const hitParty = findHoveredParty(
+      const kn = knowledgeRef.current!;
+      const hitPartyRaw = findHoveredParty(
         economyRef.current.guild.parties,
         gameMinutesRef.current,
         pt.x,
         pt.y
       );
+      const hitParty = hitPartyRaw && (godMode || isInSight(kn, pt.x, pt.y)) ? hitPartyRaw : null;
       setHoveredPartyId(hitParty ? hitParty.id : null);
+      setPartyHoverPos(hitParty ? { x: e.clientX, y: e.clientY } : null);
 
-      const hitZone = findZoneAtPoint(pt.x, pt.y);
+      const hitZoneRaw = findZoneAtPoint(pt.x, pt.y);
+      const hitZone = hitZoneRaw && (godMode || isZoneKnown(kn, hitZoneRaw)) ? hitZoneRaw : null;
       setHoveredZoneId(hitZone ? hitZone.id : null);
       if (hitZone || hitParty) {
         setHoveredCampId(null);
       } else {
         const hitCamp = findHoveredGoblinCamp(
-          economyRef.current.goblinCamps,
+          godMode
+            ? economyRef.current.goblinCamps
+            : economyRef.current.goblinCamps.filter((c) => kn.knownCamps.has(c.id)),
           pt.x,
           pt.y
         );
@@ -988,9 +1145,19 @@ export default function App() {
         const pt = clientToMapPoint(e.clientX, e.clientY);
         if (pt) {
           const hitZone = findZoneAtPoint(pt.x, pt.y);
-          if (hitZone?.city) {
-            setInitialLandmarkId('overview');
-            setActiveCityId(hitZone.city.id);
+          if (godMode) {
+            if (hitZone?.city) {
+              setInitialLandmarkId('overview');
+              setActiveCityId(hitZone.city.id);
+            }
+          } else if (hitZone?.city) {
+            goToCity(hitZone.city.id);
+          } else {
+            // Haritada bir noktaya yürü; sis yürüdükçe açılır
+            const kn = knowledgeRef.current!;
+            const label = hitZone && isZoneKnown(kn, hitZone) ? hitZone.name : 'Seçtiğin yer';
+            startTravel(kn, pt.x, pt.y, label);
+            setKnowledgeVersion((v) => v + 1);
           }
         }
       }
@@ -1095,6 +1262,7 @@ export default function App() {
     void economyVersion;
     const economy = economyRef.current;
     if (hoveredKey) {
+      if (!godMode && !isHexKnown(knowledgeRef.current!, hoveredKey)) return null;
       const base = hexEnv.cells.get(hoveredKey) ?? null;
       return base ? applyLivingWorldToCell(base, economy) : null;
     }
@@ -1106,7 +1274,7 @@ export default function App() {
       }
     }
     return null;
-  }, [hoveredKey, gridVisible, hoveredCampId, hexEnv, economyVersion]);
+  }, [hoveredKey, gridVisible, hoveredCampId, hexEnv, economyVersion, godMode]);
 
   const activeCluster = useMemo<HexClusterSummary | null>(() => {
     void economyVersion;
@@ -1184,9 +1352,10 @@ export default function App() {
         : 'cursor-default';
 
   return (
+    <KnowledgeContext.Provider value={knowledgeView}>
     <main className="relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none">
       {/* Compact floating map toolbar */}
-      <div className="fixed top-3 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#12161b]/85 backdrop-blur-md border border-white/15 px-2 py-1.5 text-xs text-slate-100 shadow-lg">
+      <div className="fixed top-3 left-3 z-20 max-w-[calc(100vw-40rem)] flex flex-wrap items-center gap-1.5 rounded-lg bg-[#12161b]/85 backdrop-blur-md border border-white/15 px-2 py-1.5 text-xs text-slate-100 shadow-lg">
         <button
           type="button"
           onClick={() => setGridVisible((v) => !v)}
@@ -1218,78 +1387,89 @@ export default function App() {
         {!gridVisible && (
           <>
             <div className="h-4 w-px bg-white/15 mx-0.5" />
+            {showCityButton('altinova') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('altinova');
+                goToCity('altinova');
               }}
               className="flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Castle className="w-3.5 h-3.5" />
               <span>Altınova</span>
             </button>
+            )}
+            {showCityButton('yesilkoru') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('yesilkoru');
+                goToCity('yesilkoru');
               }}
               className="flex items-center gap-1.5 rounded-md bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/35 text-emerald-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Trees className="w-3.5 h-3.5" />
               <span>Yeşilkoru</span>
             </button>
+            )}
+            {showCityButton('camliyuva') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('camliyuva');
+                goToCity('camliyuva');
               }}
               className="flex items-center gap-1.5 rounded-md bg-orange-400/15 hover:bg-orange-400/25 border border-orange-400/35 text-orange-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <PawPrint className="w-3.5 h-3.5" />
               <span>Çamlıyuva</span>
             </button>
+            )}
+            {showCityButton('basakbuku') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('basakbuku');
+                goToCity('basakbuku');
               }}
               className="flex items-center gap-1.5 rounded-md bg-yellow-300/15 hover:bg-yellow-300/25 border border-yellow-300/35 text-yellow-100 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Wheat className="w-3.5 h-3.5" />
               <span>Başakbükü</span>
             </button>
+            )}
+            {showCityButton('sogutcay') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('sogutcay');
+                goToCity('sogutcay');
               }}
               className="flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Waves className="w-3.5 h-3.5" />
               <span>Söğütçay</span>
             </button>
+            )}
+            {showCityButton('goblin-ini') && (
             <button
               type="button"
               onClick={() => {
-                setInitialLandmarkId('overview');
-                setActiveCityId('goblin-ini');
+                goToCity('goblin-ini');
               }}
               className="flex items-center gap-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/35 text-red-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Flame className="w-3.5 h-3.5" />
               <span>Goblin İni</span>
             </button>
+            )}
             <div className="h-4 w-px bg-white/15 mx-0.5" />
             <button
               type="button"
               onClick={() => setGuildDrawerOpen((v) => !v)}
-              title="Altınova Lonca Panosu ve 4 Maceracı Partisi"
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              disabled={!godMode && knowledge.currentSettlement !== 'altinova'}
+              title={
+                !godMode && knowledge.currentSettlement !== 'altinova'
+                  ? 'Lonca panosunu okumak için Altınova\'da olmalısın'
+                  : `Altınova Lonca Panosu ve ${economyRef.current.guild.parties.length} Maceracı Partisi`
+              }
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
                 guildDrawerOpen
                   ? 'bg-amber-400/25 text-amber-100 border border-amber-400/50'
                   : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/35'
@@ -1337,6 +1517,19 @@ export default function App() {
             </button>
           )}
         </div>
+
+        <div className="h-4 w-px bg-white/15 mx-0.5" />
+        <button
+          type="button"
+          onClick={() => setSettingsOpen((v) => !v)}
+          title="Ayarlar"
+          className={`flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            settingsOpen ? 'bg-white/20 text-white' : 'text-slate-300 hover:bg-white/10'
+          }`}
+        >
+          <Settings className="w-3.5 h-3.5" />
+          {godMode && <span className="text-[10px] text-fuchsia-300">· İzleyici</span>}
+        </button>
 
         {gridVisible && (
           <>
@@ -1438,18 +1631,24 @@ export default function App() {
       {/* Bottom-left Collapsible World Events Chronicle */}
       {!activeCity && (
         <WorldEventsPanel
-          events={economyRef.current.events}
-          economyVersion={economyVersion}
-          onSelectSettlement={(id) => {
-            setInitialLandmarkId('overview');
-            setActiveCityId(id);
-          }}
+          key={godMode ? 'izleyici' : 'oyuncu'}
+          events={godMode ? economyRef.current.events : knowledge.journal}
+          economyVersion={economyVersion + knowledgeVersion * 100000}
+          onSelectSettlement={(id) => goToCity(id)}
           className="fixed bottom-3 left-3 z-20"
         />
       )}
 
+      {/* Haritada parti üstüne gelince üyeler */}
+      {!activeCity && hoveredPartyId && partyHoverPos && (() => {
+        const hp = economyRef.current.guild.parties.find((p) => p.id === hoveredPartyId);
+        return hp?.members?.length ? (
+          <PartyHoverCard party={hp} now={economyRef.current.lastSimMinutes} x={partyHoverPos.x} y={partyHoverPos.y} />
+        ) : null;
+      })()}
+
       {/* Floating Guild Quest Board & Adventurer Parties Drawer */}
-      {!activeCity && guildDrawerOpen && (
+      {!activeCity && guildDrawerOpen && (godMode || knowledge.currentSettlement === 'altinova') && (
         <WorldGuildDrawer
           guild={economyRef.current.guild}
           currentMinutes={economyRef.current.lastSimMinutes}
@@ -1471,6 +1670,88 @@ export default function App() {
           activeCluster={activeCluster}
           className="fixed bottom-3 right-3 z-20"
         />
+      )}
+
+      {/* Ayarlar: her şeyi göster (izleyici modu) */}
+      {settingsOpen && (
+        <div className="fixed top-[5.5rem] left-3 z-40 w-[320px] rounded-lg border border-white/15 bg-[#12161b]/95 backdrop-blur-md p-3 text-xs text-slate-200 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-100">Ayarlar</span>
+            <button type="button" onClick={() => setSettingsOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+              Kapat
+            </button>
+          </div>
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={godMode}
+              onChange={(e) => setGodMode(e.target.checked)}
+              className="mt-0.5 accent-fuchsia-400"
+            />
+            <span>
+              <span className="font-medium text-slate-100">Her şeyi göster (izleyici modu)</span>
+              <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
+                Kapalıyken yalnızca karakterinin bildikleri görünür: haritada sis, girmediğin şehirler kapalı,
+                tanışmadığın kişilerin portresi gizli, yalnızca tanık olduğun olaylar ve duyduğun söylentiler.
+              </span>
+            </span>
+          </label>
+          {!godMode && (
+            <div className="pt-2 border-t border-white/10 space-y-1.5">
+              <div className="text-[11px] text-slate-400">Deneme</div>
+              <button
+                type="button"
+                onClick={() => {
+                  applyRegionMap(knowledge, mergedZones, economyRef.current);
+                  setKnowledgeVersion((v) => v + 1);
+                }}
+                disabled={knowledge.charted.size > 0}
+                className="w-full rounded-md border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-left text-amber-100 hover:bg-amber-400/20 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                {knowledge.charted.size > 0 ? 'Bölge haritası sende' : 'Bölge haritası edin'}
+                <span className="block text-[10px] text-amber-200/60">
+                  Arazinin sisi kalkar; kamplar ve canlılar yine gizli kalır.
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Oyuncunun konumu ve yürüyüşü */}
+      {!activeCity && !gridVisible && (
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[min(92vw,520px)] rounded-lg border border-white/15 bg-[#12161b]/85 backdrop-blur-md px-3 py-1.5 text-[11px] text-slate-200 shadow-lg flex items-center gap-2.5">
+          <span className="font-semibold text-amber-200">Sen</span>
+          <span className="text-slate-300 truncate">
+            {(() => {
+              const z = mergedZones.find((zz) => zz.id === knowledge.currentZoneId);
+              const here = z ? z.name : 'Açık arazi';
+              if (!knowledge.travel) return `${here} · beklemede`;
+              const mins = travelMinutesLeft(knowledge.travel);
+              const h = Math.floor(mins / 60);
+              const m = Math.round(mins % 60);
+              return `${here} → ${knowledge.travel.destLabel} · ${h > 0 ? `${h} sa ` : ''}${m} dk yol`;
+            })()}
+          </span>
+          {knowledge.travel && (
+            <button
+              type="button"
+              onClick={() => {
+                stopTravel(knowledge);
+                setKnowledgeVersion((v) => v + 1);
+              }}
+              className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
+            >
+              Dur
+            </button>
+          )}
+          {knowledge.travel && gameSpeed === 0 && (
+            <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
+          )}
+          {!knowledge.travel && !godMode && (
+            <span className="text-slate-500 hidden sm:inline">Haritada bir yere tıkla, oraya yürürsün</span>
+          )}
+        </div>
       )}
 
       {/* Full-viewport World Map Canvas */}
@@ -1514,5 +1795,6 @@ export default function App() {
         />
       )}
     </main>
+    </KnowledgeContext.Provider>
   );
 }

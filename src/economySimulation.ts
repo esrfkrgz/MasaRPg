@@ -1,4 +1,22 @@
 import { formatMoneyCompact } from './currency';
+import { collectWildlifeReports, getHuntingYieldMultiplier, stepEcology, tallyWildlifeLoss } from './ecologySim';
+import {
+  DEFAULT_CAMP_AGGRESSION,
+  isCampInRaidStage,
+  onCampRaidSucceeded,
+  planGoblinFission,
+  stepGoblinEcology,
+} from './goblinEcology';
+import {
+  ActiveCrisis,
+  ActiveFestival,
+  HarvestYear,
+  RefugeeGroup,
+  createInitialPriceIndex,
+  getHarvestMultiplier,
+  stepCityLife,
+} from './cityLife';
+import { Rumor, addRumor, spreadRumorsByCaravan, stepRumorNetwork } from './rumorNetwork';
 import {
   INITIAL_GAME_MINUTES,
   MINUTES_PER_DAY,
@@ -21,6 +39,7 @@ import {
   GuildSystemState,
   createInitialGuildState,
   openCampRumorQuestFromRaid,
+  openMajorDefenseQuest,
   openCaravanEscortQuest,
   stepGuildSystem,
 } from './guildSimulation';
@@ -33,7 +52,14 @@ import {
   hexToCenter,
 } from './mapGrid';
 import { NAMED_REGIONS, WALLED_CITIES } from './worldData';
+import { stepNpcLife, type NpcQuest, type NpcState } from './npcLife';
+import { ensureGuildRoster } from './guildMembers';
+import { recordNotableFate, takeNotableRecruit, type NotableState } from './notables';
+import type { SocialState } from './npcSocial';
+import { stepStoryChains, type StoryChainState } from './storyChains';
+import { stepSettlementPolitics, type NpcTrip, type RulerRecord } from './settlementPolitics';
 import { getAtlasHexSample } from './worldTerrainAtlas';
+import { activeHome, getFishYield, isDormant, legendOf, onPredatorSlain, stepNatureLife, type NatureState } from './natureLife';
 
 export type GoodId = 'tahil' | 'et' | 'tuz' | 'odun' | 'demir' | 'ozel';
 
@@ -188,6 +214,18 @@ export interface SettlementSimState {
   reserveFloor: StockRecord;
   /** Daily net change estimate per commodity (production - consumption) */
   dailyNet: StockRecord;
+  /** Mal başına fiyat endeksi (1.0 = olağan). `cityLife.ts` günlük günceller. */
+  priceIndex?: StockRecord;
+  /** Ekmek fiyatı bandı (0 olağan, 1 pahalı, 2 çok pahalı); olay tekrarını önler. */
+  priceBand?: number;
+  /** Halkın huzursuzluğu 0..100 (pahalılık, mutsuzluk, salgın, mülteci). */
+  unrest?: number;
+  /** Süren krizler (salgın, yangın, hırsızlık dalgası, karaborsa, isyan). */
+  crises?: ActiveCrisis[];
+  /** Süren şenlik. */
+  festival?: ActiveFestival;
+  /** Köy çevresinde goblin tehdidinin üst üste sürdüğü gün sayısı (mülteci tetiği). */
+  threatDays?: number;
 }
 
 export type WorldEventKind =
@@ -198,7 +236,17 @@ export type WorldEventKind =
   | 'stock_alert'
   | 'civic'
   | 'raid'
-  | 'quest';
+  | 'quest'
+  | 'goblin_fission'
+  | 'predator_descent'
+  | 'wildlife_boom'
+  | 'wildlife_famine'
+  | 'goblin_leader'
+  | 'goblin_activity'
+  | 'market'
+  | 'crisis'
+  | 'festival'
+  | 'npc';
 
 export interface WorldEvent {
   id: number;
@@ -243,6 +291,22 @@ export interface GoblinCampState {
   nearestCityId: CivilizedHubId;
   nearestCityDistKm: number;
   statusNote: string;
+  /** Davranış aşaması: hayvan çalma → köye sızma → açık baskın (geri dönüşlü). */
+  stage?: 'steal' | 'infiltrate' | 'raid';
+  /** Kamp saldırganlığı 0..100 (Goblin İni'nin saldırganlığından ayrı). */
+  aggression?: number;
+  /** Hobgoblin lider var mı (bir kez çıkınca sürü erimedikçe kalır). */
+  hasHobgoblin?: boolean;
+  /** Hobgoblin liderin adı */
+  hobgoblinName?: string;
+  /** Çalınan toplam erzak. */
+  stolenFood?: number;
+  /** Yaban sürüsünden hayvan kaçırma birikimi. */
+  stealAcc?: number;
+  /** Esirlerin Goblin İni'ne götürülme birikimi. */
+  captiveTransferAcc?: number;
+  /** Bu zamana kadar kamp yeniden bölünemez. */
+  splitCooldownUntil?: number;
 }
 
 export type WeatherId = 'clear' | 'rain' | 'storm' | 'snow';
@@ -316,6 +380,27 @@ export interface WildlifeGroupState {
   calmUntilMinutes: number;
   lastMovedAt: number;
   statusNote: string;
+  /** Doğum birikimi (kesirli); `stepEcology` yazar. */
+  reproductionAcc?: number;
+  /** Ölüm/av kaybı birikimi (kesirli). */
+  mortalityAcc?: number;
+  /** Kurtlar için son günlerin tokluk ortalaması 0..1. */
+  fedRatio?: number;
+  /** Kurt: son batının yılı ve büyüklüğü; kurt başına düşen av (ecologySim) */
+  litterYear?: number;
+  lastLitter?: number;
+  preyPerWolf?: number;
+  /** Son doğa raporundaki sayı (olay üretmek için). */
+  lastReportedCount?: number;
+  /** Son rapordan bu yana kayıplar, nedenine göre. */
+  lossTally?: Partial<Record<'hunters' | 'wolves' | 'winter' | 'goblins', number>>;
+  /** Yaz otlağı (mevsimlik göç); yoksa ev kullanılır */
+  summerCol?: number;
+  summerRow?: number;
+  /** Ayı kış uykusunda */
+  hibernating?: boolean;
+  /** Köylere kaç kez dadandı (ayı) */
+  raids?: number;
 }
 
 export type RuralWorkId = 'basakbuku' | 'sogutcay' | 'camliyuva';
@@ -368,6 +453,42 @@ export interface WorldEconomyState {
   events: WorldEvent[];
   /** Next scheduled dispatch time (in game minutes) per route */
   nextDispatchAt: Record<TradeRouteId, number>;
+  /** Köy avcılarının av baskısı 0..100 */
+  hunterPressure?: number;
+  /** Otçul bolluğu (1.0 = başlangıç düzeyi); avcı verimini etkiler */
+  gameAbundance?: number;
+  /** Söylenti ağı */
+  rumors?: Rumor[];
+  nextRumorId?: number;
+  /** Goblin tehdidinden şehre sığınan köylüler */
+  refugees?: RefugeeGroup[];
+  /** Bu yılın hasat durumu (bereketli, olağan, zayıf, kuraklık) */
+  harvest?: HarvestYear;
+  /** Ana kişilerin (lider aile, kartlı sakin) simülasyonda doğan çocukları (notables.ts) */
+  notables?: NotableState;
+  /** Adı olan kişilerin iç durumu (npcLife.ts) */
+  npcs?: Record<string, NpcState>;
+  /** Kişilerin verdiği iş teklifleri */
+  npcQuests?: NpcQuest[];
+  nextNpcQuestId?: number;
+  /** Kişiler arası ilişkiler, flörtler (npcSocial.ts) */
+  npcSocial?: SocialState;
+  /** Kişilerin kalıcı durumu: "görevden alındı", "kayıp" ... */
+  npcFlags?: Record<string, { text: string; inactive?: boolean; at: number }>;
+  /** Sırlardan doğan hikâye zincirleri (storyChains.ts) */
+  storyChains?: Record<string, StoryChainState>;
+  /** Veraset sonrası yerleşimi kimin yönettiği (yoksa lider ailenin yöneticisi) */
+  rulers?: Partial<Record<SettlementId, RulerRecord>>;
+  /** Yerleşim büyüyünce gelen yeni sakinler (id → geliş anı) */
+  arrivedNewcomers?: Record<string, number>;
+  /** Başka bir yerleşimde bulunan gezgin kişiler */
+  npcTravel?: Record<string, NpcTrip>;
+  /** Oyuncunun her yerleşimdeki ünü (-100..100) */
+  reputation?: Partial<Record<SettlementId, number>>;
+  /** Yerleşimin büyüme/gerileme eğilimi: art arda iyi ve kötü gün sayıları */
+  /** Yaşayan doğa: küçük av, balık, efsane hayvanlar, orman yangını (bkz. natureLife.ts) */
+  nature?: NatureState;
+  settlementTrend?: Partial<Record<SettlementId, { good: number; bad: number }>>;
 }
 
 interface SettlementEconomyConfig {
@@ -547,8 +668,9 @@ const INITIAL_HEALTH_HERBS: Record<
   { illness: number; stock: number; cap: number; warmForage: number; winterForage: number }
 > = {
   altinova: { illness: 0.32, stock: 48, cap: 80, warmForage: 0.5, winterForage: 0.18 },
-  yesilkoru: { illness: 0.24, stock: 64, cap: 90, warmForage: 2.2, winterForage: 1.4 },
-  camliyuva: { illness: 0.28, stock: 36, cap: 55, warmForage: 1.6, winterForage: 0.9 },
+  // Elfler otun ustasıdır: korunun ay yosunu tarhları ve şifahane bahçeleri büyük bir şehri de besler
+  yesilkoru: { illness: 0.24, stock: 90, cap: 140, warmForage: 5.6, winterForage: 3.4 },
+  camliyuva: { illness: 0.28, stock: 36, cap: 55, warmForage: 2.1, winterForage: 1.3 },
   basakbuku: { illness: 0.30, stock: 22, cap: 36, warmForage: 0.65, winterForage: 0.28 },
   sogutcay: { illness: 0.31, stock: 20, cap: 36, warmForage: 0.7, winterForage: 0.3 },
   'goblin-ini': { illness: 0, stock: 0, cap: 1, warmForage: 0, winterForage: 0 },
@@ -587,6 +709,11 @@ function createInitialSettlement(id: SettlementId): SettlementSimState {
     capacity: { ...cfg.capacity },
     reserveFloor: { ...cfg.reserveFloor },
     dailyNet: zeroStocks(),
+    priceIndex: createInitialPriceIndex(),
+    priceBand: 0,
+    unrest: 0,
+    crises: [],
+    threatDays: 0,
   };
   s.foodDaysCover = computeFoodDaysCover(s, 'spring');
   for (const g of GOOD_LIST) {
@@ -862,7 +989,16 @@ export function createInitialWorldEconomy(): WorldEconomyState {
     hexHerbRichness: {},
     settlements,
     goblinCamps: [],
-    guild: createInitialGuildState(INITIAL_GAME_MINUTES),
+    guild: (() => {
+      // Parti kadroları oyun başında hazır olsun (panelde ilk saatten görünsün); sabit tohumlu
+      const g = createInitialGuildState(INITIAL_GAME_MINUTES);
+      let seed = 0x5eed1;
+      ensureGuildRoster(g, INITIAL_GAME_MINUTES, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      });
+      return g;
+    })(),
     activeShipments: seededShipments,
     recentTrades: [],
     events: initialEvents,
@@ -873,6 +1009,11 @@ export function createInitialWorldEconomy(): WorldEconomyState {
       'camliyuva-yesilkoru': INITIAL_GAME_MINUTES + 36 * 60,
       'dogu-kervan-yolu': INITIAL_GAME_MINUTES + 52 * 60,
     },
+    hunterPressure: 32,
+    gameAbundance: 1,
+    rumors: [],
+    nextRumorId: 1,
+    refugees: [],
   };
 }
 
@@ -1420,6 +1561,17 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
   if (stepEndMinutes >= state.nextNatureStepAt) {
     stepWildlifeGroups(state, stepEndMinutes, season, cal.hour);
     stepForestHerbRegrowth(state, season);
+    // Besin zinciri: otçul doğumları, kurt avı, avcı baskısı (bkz. ecologySim.ts)
+    stepEcology(state, stepEndMinutes, season);
+    // Yaşayan doğa: sürü bölünmesi, göç, ayı/vaşak, efsane hayvanlar, balık, orman yangını (bkz. natureLife.ts)
+    stepNatureLife(state, stepEndMinutes, cal, season, {
+      rand: () => nextRand(state),
+      push: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+      cityHexes: WALLED_CITY_HEX_SET,
+    });
+    for (const ev of collectWildlifeReports(state, stepEndMinutes)) {
+      pushWorldEvent(state, ev.kind, stepEndMinutes, ev.title, ev.detail);
+    }
     state.nextNatureStepAt = stepEndMinutes + 4 * 60;
   }
   updateRuralWorkState(state, stepEndMinutes, cal.hour);
@@ -1475,6 +1627,8 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       const receiver =
         sh.to === 'dis-kita' ? null : state.settlements[sh.to];
       deliverCargo(receiver, sh.cargo);
+      // Kervan, yola çıktığı yerde konuşulan haberleri de getirir
+      spreadRumorsByCaravan(state, sh.from, sh.to, sh.departMinutes, stepEndMinutes);
       if (
         receiver &&
         sh.to === 'altinova' &&
@@ -1548,13 +1702,25 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       if (id === 'goblin-ini' && gid === 'et') {
         dailyProd *= 0.72 + 0.28 * Math.min(1.5, popRatio);
       }
+      // Yılın hasadı (yağış, kuraklık) tahıl üretimini belirler
+      if (gid === 'tahil' && id !== 'goblin-ini') {
+        dailyProd *= getHarvestMultiplier(state, cal.day, id);
+      }
       // Rural outdoor workers retreat indoors on nearby goblin/predator threats or heavy storms
       if (id === 'basakbuku' && gid === 'tahil') {
         dailyProd *= state.ruralWork.basakbuku.efficiency;
       } else if (id === 'sogutcay' && (gid === 'odun' || gid === 'et')) {
         dailyProd *= state.ruralWork.sogutcay.efficiency;
+        // Söğütçay'ın etinin çoğu ırmak balığıdır
+        if (gid === 'et') dailyProd *= getFishYield(state, 'irmak');
+      } else if (id === 'yesilkoru' && gid === 'et') {
+        // Elflerin eti çoğunlukla göl balığıdır
+        dailyProd *= 0.5 + 0.5 * getFishYield(state, 'gol');
       } else if (id === 'camliyuva' && (gid === 'et' || gid === 'ozel')) {
         dailyProd *= state.ruralWork.camliyuva.efficiency;
+        // Ormandaki av azaldıkça avcıların eti ve kürkü de azalır (kürk zanaat mallarının bir kısmı)
+        const huntYield = getHuntingYieldMultiplier(state);
+        dailyProd *= gid === 'et' ? huntYield : 0.5 + 0.5 * huntYield;
       }
       // Elevated winter wolves & bears slightly slow Söğütçay & Çamlıyuva logging and trapping
       if (
@@ -1828,8 +1994,10 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       ) {
         const spawned = trySpawnGoblinCamp(state, s, stepEndMinutes);
         if (spawned) {
+          // Öfkeli (saldırgan) Goblin İni yeni grupları daha sık dışarı salar
+          const lairPressure = s.aggression >= 70 ? 0.6 : 1;
           state.nextCampSpawnCheckAt =
-            stepEndMinutes + (28 + nextRand(state) * 32) * 60;
+            stepEndMinutes + (28 + nextRand(state) * 32) * 60 * lairPressure;
         } else {
           state.nextCampSpawnCheckAt = stepEndMinutes + 12 * 60;
         }
@@ -1951,8 +2119,27 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
     }
   }
 
+  // 2a. Şehir hayatı (fiyat, huzursuzluk, kriz, mülteci, şenlik) ve söylentilerin yayılması
+  stepCityLife(state, stepEndMinutes, cal, {
+    rand: () => nextRand(state),
+    push: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+  });
+  if (cal.hour === 0) stepRumorNetwork(state, stepEndMinutes);
+  stepNpcLife(state, stepEndMinutes, cal, {
+    rand: () => nextRand(state),
+    push: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+  });
+  stepStoryChains(state, stepEndMinutes, cal, {
+    rand: () => nextRand(state),
+    push: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+  });
+  stepSettlementPolitics(state, stepEndMinutes, cal, {
+    rand: () => nextRand(state),
+    push: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+  });
+
   // 2b. Simulate temporary satellite Goblin Camps (foraging, growth/collapse, raids & destruction)
-  stepGoblinCamps(state, stepEndMinutes, season);
+  stepGoblinCamps(state, stepEndMinutes, season, cal.hour);
 
   // 2c. Yeşilkoru Elf Korucuları & Çamlıyuva Orman Avcıları regional border defense
   if (stepEndMinutes >= state.nextRegionalDefenseCheckAt) {
@@ -1988,6 +2175,14 @@ const CAMP_BAND_NAMES = [
   'Çatalkaya Sürüsü',
   'Gölge Çalı Kampı',
   'Boz Kaya Çetesi',
+  'Çürük Pençe Takımı',
+  'Yarık Kulak Sürüsü',
+  'Kemik Tepe Yağmacıları',
+  'Sisli Bataklık Çetesi',
+  'Kırık Kalkan Bölüğü',
+  'Is Kokulu Mağara Kampı',
+  'Taş Dişli Avcılar',
+  'Kara Çamur Otağı',
 ];
 
 function trySpawnGoblinCamp(
@@ -2056,15 +2251,27 @@ function trySpawnGoblinCamp(
     nearestCityId: pick.nearestCityId,
     nearestCityDistKm: pick.nearestCityDistKm,
     statusNote: 'Yeni kuruldu; yürüme mesafesindeki izleri kolluyor',
+    // Öfkeli bir vadiden çıkan grup doğrudan köylere sızmaya başlar; sakin dönemde önce hayvan çalar
+    stage: lair.aggression >= 70 ? 'infiltrate' : 'steal',
+    aggression: Math.round(DEFAULT_CAMP_AGGRESSION + Math.max(0, lair.aggression - 30) * 0.4),
+    hasHobgoblin: false,
   };
 
   state.goblinCamps.push(camp);
+  addRumor(state, {
+    topic: 'camp_sighted',
+    origin: pick.nearestCityId,
+    at: stepEndMinutes,
+    truthCount: bandSize,
+    subjectId: `sighted:${camp.id}`,
+    place: camp.regionLabel,
+  });
   pushWorldEvent(
     state,
     'raid',
     stepEndMinutes,
     `${camp.name} kuruldu (${camp.regionLabel})`,
-    `Goblin İni sürüsü 550 eşiğini aşınca ${bandSize} goblinlik grup vadi dışına çıkıp (${camp.col}, ${camp.row}) mazgalında geçici kamp kurdu. Çevredeki yürüme mesafesi tehlikesi arttı.`,
+    `Goblin İni sürüsü 550 eşiğini aşınca ${bandSize} goblinlik grup vadi dışına çıkıp ${camp.regionLabel} tarafında geçici kamp kurdu. Çevredeki yollarda yürümek artık tehlikeli.`,
     'goblin-ini'
   );
   return true;
@@ -2158,6 +2365,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
       const idx = state.goblinCamps.findIndex((c) => c.id === nearAltinova.id);
       if (idx !== -1) {
         const [removed] = state.goblinCamps.splice(idx, 1);
+        onCampDestroyed(state, removed, stepEndMinutes);
         const rescueNote = returnRescuedCaptives(
           state,
           removed,
@@ -2212,6 +2420,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
       const idx = state.goblinCamps.findIndex((c) => c.id === nearYesilkoru.id);
       if (idx !== -1) {
         const [removed] = state.goblinCamps.splice(idx, 1);
+        onCampDestroyed(state, removed, stepEndMinutes);
         const rescueNote = returnRescuedCaptives(
           state,
           removed,
@@ -2260,6 +2469,7 @@ function stepRegionalDefense(state: WorldEconomyState, stepEndMinutes: number) {
       const idx = state.goblinCamps.findIndex((c) => c.id === nearCamliyuva.id);
       if (idx !== -1) {
         const [removed] = state.goblinCamps.splice(idx, 1);
+        onCampDestroyed(state, removed, stepEndMinutes);
         const rescueNote = returnRescuedCaptives(
           state,
           removed,
@@ -2322,6 +2532,7 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
       const idx = state.goblinCamps.findIndex((c) => c.id === campId);
       if (idx === -1) return null;
       const [removed] = state.goblinCamps.splice(idx, 1);
+      onCampDestroyed(state, removed, state.lastSimMinutes);
       const rescuedNote = returnRescuedCaptives(
         state,
         removed,
@@ -2353,8 +2564,10 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
                 hexDistanceKm(b, { col: topPred.col, row: topPred.row })
             )[0];
           if (nearHex) {
-            const creatureHint =
-              topPred.kind === 'wolf_pack'
+            const legend = legendOf(state, topPred.id);
+            const creatureHint = legend
+              ? legend.name
+              : topPred.kind === 'wolf_pack'
                 ? 'Kurt'
                 : topPred.kind === 'bear'
                   ? 'Ayı'
@@ -2362,7 +2575,7 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
             return {
               ...nearHex,
               creatureHint,
-              rankHint: topPred.kind === 'wolf_pack' ? 'C' : 'B',
+              rankHint: legend ? 'B' : topPred.kind === 'wolf_pack' ? 'C' : 'B',
             };
           }
         }
@@ -2409,7 +2622,7 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
       );
       return `Altınova şifahanesine ${bundles} demet şifa otu teslim edildi (stok ${Math.round(alt.medicinalHerbStock)}/${alt.medicinalHerbCapacity}).`;
     },
-    calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number) => {
+    calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number, slain?: boolean) => {
       state.predatorActivity = Math.max(20, state.predatorActivity - 22);
       state.predatorCalmedUntilMinutes = stepEndMinutes + 2.8 * MINUTES_PER_DAY;
       const preds = state.wildlifeGroups.filter((w) => w.category === 'predator');
@@ -2423,6 +2636,30 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
               )[0]
             : [...preds].sort((a, b) => b.hunger - a.hunger)[0];
         if (target) {
+          // Yırtıcı gerçekten öldürüldüyse sürü seyrelir (kurt sürüsü 3'ün, ayı/vaşak 1'in altına inmez).
+          // Yalnızca görev yerinin yakınındaki (≤16 km) sürü etkilenir; uzaktaki sürü yalnızca ürker.
+          const near =
+            targetCol === undefined ||
+            targetRow === undefined ||
+            hexDistanceKm({ col: target.col, row: target.row }, { col: targetCol, row: targetRow }) <= 16;
+          const floor = target.kind === 'wolf_pack' ? 3 : 1;
+          const culled = slain && near && target.count > floor ? 1 : 0;
+          if (culled > 0) {
+            target.count -= culled;
+            tallyWildlifeLoss(target, 'hunters', culled);
+          }
+          // Sürünün başında bir efsane varsa o da düşebilir
+          const fallen = slain ? onPredatorSlain(state, target.id, stepEndMinutes, () => nextRand(state)) : undefined;
+          if (fallen) {
+            pushWorldEvent(
+              state,
+              'civic',
+              stepEndMinutes,
+              `${fallen.name} öldürüldü`,
+              `Lonca avcıları yıllardır anlatılan ${fallen.name}'i sonunda devirdi. Postu Altınova lonca salonunun duvarına asıldı; köylerde kutlama yapılıyor.`,
+              'altinova'
+            );
+          }
           target.calmUntilMinutes = stepEndMinutes + 4.5 * MINUTES_PER_DAY;
           target.hunger = Math.max(15, target.hunger - 36);
           target.aggression = Math.max(18, target.aggression - 28);
@@ -2475,6 +2712,10 @@ function createGuildBridge(state: WorldEconomyState): GuildEconomyBridge {
     pushEvent: (kind, atMinutes, title, detail, settlementId) => {
       pushWorldEvent(state, kind, atMinutes, title, detail, settlementId);
     },
+    addGuildRumor: (topic, place, subjectId, origin) =>
+      addRumor(state, { topic, origin, at: state.lastSimMinutes, subjectId, place, lifeDays: 30 }),
+    takeNotableRecruit: () => takeNotableRecruit(state, state.lastSimMinutes),
+    notableFate: (notableId, fate, note) => recordNotableFate(state, notableId, fate, note, state.lastSimMinutes),
   };
 }
 
@@ -2492,17 +2733,77 @@ function chooseRegionalRuralPatrol(
   return 'Gezgin Ödül Avcıları';
 }
 
+/**
+ * Bir kamp yok edildiğinde: Goblin İni intikam hırsıyla kabarır ve haber köylere yayılır.
+ */
+function onCampDestroyed(state: WorldEconomyState, camp: GoblinCampState, at: number) {
+  const lair = state.settlements['goblin-ini'];
+  lair.aggression = clamp(lair.aggression + 5, 0, 100);
+  addRumor(state, {
+    topic: 'camp_cleared',
+    origin: camp.nearestCityId,
+    at,
+    truthCount: camp.population,
+    subjectId: `cleared:${camp.id}`,
+    place: camp.regionLabel,
+  });
+}
+
+function pickFreeCampName(state: WorldEconomyState, extraTaken: readonly GoblinCampState[], seed: number): string {
+  const taken = new Set([...state.goblinCamps, ...extraTaken].map((c) => c.name));
+  for (let offset = 0; offset < CAMP_BAND_NAMES.length; offset++) {
+    const candidate = CAMP_BAND_NAMES[(seed + offset) % CAMP_BAND_NAMES.length];
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `Goblin Kampı #${seed}`;
+}
+
 function stepGoblinCamps(
   state: WorldEconomyState,
   stepEndMinutes: number,
-  season: SeasonId
+  season: SeasonId,
+  hour: number
 ) {
   if (state.goblinCamps.length === 0) return;
 
   const dtDays = 1 / 24;
   const surviving: GoblinCampState[] = [];
+  const pendingFission: GoblinCampState[] = [];
 
   for (const camp of state.goblinCamps) {
+    // 0. Goblin davranış ekolojisi: aşamalar, saldırganlık, gece hırsızlığı, hobgoblin, esirler
+    stepGoblinEcology(camp, state, stepEndMinutes, season, hour, {
+      pushEvent: (kind, title, detail, sid) => pushWorldEvent(state, kind, stepEndMinutes, title, detail, sid),
+    });
+    // 0b. Bölünme: yalnızca boş kamp yuvası varsa (en fazla 4 kamp)
+    const freeSlots = 4 - state.goblinCamps.length - pendingFission.length;
+    const child = planGoblinFission(
+      camp,
+      state,
+      stepEndMinutes,
+      freeSlots,
+      [...state.goblinCamps, ...pendingFission],
+      pickFreeCampName(state, pendingFission, state.nextCampId)
+    );
+    if (child) {
+      pendingFission.push(child);
+      pushWorldEvent(
+        state,
+        'goblin_fission',
+        stepEndMinutes,
+        `${camp.name} bölündü: ${child.name} ortaya çıktı`,
+        `Kalabalıklaşan kampta erzak kavgası çıktı; ${child.population} goblinlik bir grup ayrılıp ${child.regionLabel} tarafında yeni bir mevzi kurdu. Bölgede goblin izleri çoğalıyor.`,
+        camp.nearestCityId
+      );
+      addRumor(state, {
+        topic: 'camp_split',
+        origin: camp.nearestCityId,
+        at: stepEndMinutes,
+        truthCount: child.population,
+        subjectId: `split:${child.id}`,
+        place: camp.regionLabel,
+      });
+    }
     // 1. Small food stock balance (foraging vs warband consumption) & organic growth / winter collapse
     const nearbyWildPrey = state.wildlifeGroups.some(
       (w) =>
@@ -2515,7 +2816,8 @@ function stepGoblinCamps(
       (camp.terrain === 'forest' ? 0.78 : camp.terrain === 'plains' ? 0.58 : 0.39) *
       (season === 'winter' ? 0.48 : 1.0) *
       weatherForageMult *
-      (nearbyWildPrey ? 1.14 : 1.0);
+      (nearbyWildPrey ? 1.14 : 1.0) *
+      (camp.hasHobgoblin ? 1.15 : 1.0); // lider av gruplarını düzenler
     camp.foodStock = clamp(
       camp.foodStock + (dailyForage - dailyNeed) * dtDays,
       0,
@@ -2570,15 +2872,21 @@ function stepGoblinCamps(
     }
 
     // 3. Periodic walking-distance & night-sortie raids (roads, convoys, farmlands, unwalled villages & local woods)
-    if (stepEndMinutes >= camp.nextRaidCheckAt && camp.population > 0) {
+    // Açık baskın yalnızca 'raid' aşamasında; önceki aşamalarda kamp geceleri sessizce çalar
+    if (stepEndMinutes >= camp.nextRaidCheckAt && camp.population > 0 && !isCampInRaidStage(camp)) {
+      camp.nextRaidCheckAt = stepEndMinutes + 24 * 60;
+    } else if (stepEndMinutes >= camp.nextRaidCheckAt && camp.population > 0) {
       const hungerDrive = camp.foodStock < 9 ? 0.24 : 0;
-      const raidChance = clamp(
+      let raidChance = clamp(
         0.3 + hungerDrive + (camp.population - 20) * 0.008,
         0.26,
         0.78
       );
+      // Hobgoblin liderli sürü daha planlı: baskın olasılığı artar
+      if (camp.hasHobgoblin) raidChance = clamp(raidChance * 1.18, 0.26, 0.82);
       if (nextRand(state) < raidChance) {
         camp.raidCount += 1;
+        onCampRaidSucceeded(camp);
         const targets = getCampRaidTargets(camp.col, camp.row);
 
         // Check if any live trade shipment is currently moving along a reachable road target
@@ -2611,7 +2919,7 @@ function stepGoblinCamps(
         let raidTargetCol = camp.col;
         let raidTargetRow = camp.row;
         let eventTitle = `${camp.name} yakın çevrede baskın düzenledi`;
-        let eventLead = `${camp.regionLabel} (${camp.col}, ${camp.row}) yürüme mesafesindeki yolcu ve avcılara pusu kuruldu`;
+        let eventLead = `${camp.regionLabel} çevresinde yürüme mesafesindeki yolcu ve avcılara pusu kuruldu`;
         let eventHub: SettlementId = camp.nearestCityId;
         let statusNote = `Son baskında +${foodLoot} erzak ve ${formatMoneyCompact(copperLoot)} yağmaladı`;
 
@@ -2828,8 +3136,20 @@ function stepGoblinCamps(
           eventLead,
           stepEndMinutes
         );
+        // Hobgoblin liderli kampın baskını loncada "Büyük Savunma" ilanı açar
+        if (camp.hasHobgoblin) openMajorDefenseQuest(state.guild, camp, stepEndMinutes);
+        addRumor(state, {
+          topic: 'goblin_raid',
+          origin: eventHub,
+          at: stepEndMinutes,
+          truthCount: camp.population,
+          subjectId: `raid:${camp.id}`,
+          place: camp.regionLabel,
+        });
       }
-      camp.nextRaidCheckAt = stepEndMinutes + (26 + nextRand(state) * 32) * 60;
+      // Liderli ya da kışın aç kamplar daha sık baskın dener
+      const nextRaidBase = camp.hasHobgoblin || season === 'winter' ? 18 : 26;
+      camp.nextRaidCheckAt = stepEndMinutes + (nextRaidBase + nextRand(state) * 32) * 60;
     }
 
     // 4. Secondary rural attrition only if a camp lingers unchallenged for > 6.5 days
@@ -2848,7 +3168,7 @@ function stepGoblinCamps(
         'civic',
         stepEndMinutes,
         `${camp.name} dağılarak yok oldu`,
-        `${camp.regionLabel} (${camp.col}, ${camp.row}) mevkiindeki zayıflayan kamp ${season === 'winter' ? 'kış kıtlığı' : 'açlık'} ve kayıplar nedeniyle dağıldı.${escapeNote ? ` ${escapeNote}` : ''}`,
+        `${camp.regionLabel} mevkiindeki zayıflayan kamp ${season === 'winter' ? 'kış kıtlığı' : 'açlık'} ve kayıplar nedeniyle dağıldı.${escapeNote ? ` ${escapeNote}` : ''}`,
         camp.nearestCityId
       );
     } else if (stepEndMinutes >= camp.nextPatrolCheckAt) {
@@ -2894,7 +3214,7 @@ function stepGoblinCamps(
             'civic',
             stepEndMinutes,
             `${destroyer} ${camp.name} yerleşkesini yok etti`,
-            `${camp.regionLabel} (${camp.col}, ${camp.row}) mazgalındaki ${camp.population} goblinlik geçici kamp yerel kolcularca dağıtıldı.${recoveryNote}`,
+            `${camp.regionLabel} tarafındaki ${camp.population} goblinlik geçici kamp yerel kolcularca dağıtıldı.${recoveryNote}`,
             camp.nearestCityId
           );
         }
@@ -2908,7 +3228,8 @@ function stepGoblinCamps(
     }
   }
 
-  state.goblinCamps = surviving;
+  // Bölünen kamplar yalnızca boş yuva varken üretildiği için toplam 4'ü aşmaz
+  state.goblinCamps = [...surviving, ...pendingFission];
 }
 
 /**
@@ -3041,14 +3362,19 @@ function stepWeatherAndRoads(
 }
 
 function stepForestHerbRegrowth(state: WorldEconomyState, season: SeasonId) {
-  const regrowPer4h =
+  let regrowPer4h =
     season === 'spring' || state.weather === 'rain'
       ? 0.045
       : season === 'winter'
         ? 0.012
         : 0.028;
+  // Kurak yazda otlak yavaş toparlanır
+  if (state.harvest?.quality === 'kuraklik' && (season === 'summer' || season === 'autumn')) regrowPer4h *= 0.45;
+  const burned = state.nature?.burned ?? {};
   for (const key of Object.keys(state.hexHerbRichness)) {
-    const next = state.hexHerbRichness[key] + regrowPer4h;
+    // Yanmış orman aylarca küllü kalır
+    const isBurned = (burned[key] ?? 0) > state.lastSimMinutes;
+    const next = state.hexHerbRichness[key] + (isBurned ? 0.0015 : regrowPer4h);
     if (next >= 0.99) {
       delete state.hexHerbRichness[key];
     } else {
@@ -3068,6 +3394,8 @@ function stepWildlifeGroups(
   const herbivores = state.wildlifeGroups.filter((w) => w.category === 'herbivore');
 
   for (const w of state.wildlifeGroups) {
+    if (isDormant(w)) continue;
+    const home = activeHome(state, w, season);
     // Update seasonal hunger
     const targetHunger =
       w.category === 'predator'
@@ -3098,7 +3426,7 @@ function stepWildlifeGroups(
       }
 
       let score = 0.6;
-      const homeDistKm = hexDistanceKm({ col: nb.col, row: nb.row }, { col: w.homeCol, row: w.homeRow });
+      const homeDistKm = hexDistanceKm({ col: nb.col, row: nb.row }, home);
       if (homeDistKm > 18) score -= (homeDistKm - 18) * 0.12;
       else if (homeDistKm < 12) score += 0.35;
 
@@ -3225,6 +3553,34 @@ function updateRuralWorkState(
       rw.efficiency = 0.72;
       rw.threatSource = nearCamp.name;
     } else if (nearPredator) {
+      // Yırtıcı köyün kıyısına ilk indiğinde olay + söylenti (köy başına 5 günde bir)
+      if (rw.threatSource !== nearPredator.name) {
+        const key = `predator:${hub.id}`;
+        const lastAt = state.lastAlertAt[key] ?? -Infinity;
+        if (stepEndMinutes - lastAt >= 5 * MINUTES_PER_DAY) {
+          state.lastAlertAt[key] = stepEndMinutes;
+          const scarce = (state.gameAbundance ?? 1) < 0.75;
+          const villageName = SETTLEMENT_NAMES[hub.id];
+          const beast =
+            nearPredator.kind === 'wolf_pack' ? 'kurt sürüsü' : nearPredator.kind === 'bear' ? 'ayı' : 'vaşaklar';
+          pushWorldEvent(
+            state,
+            'predator_descent',
+            stepEndMinutes,
+            `${nearPredator.name} ${villageName} kıyısına indi`,
+            `${scarce ? 'Ormanda av azaldığı için aç kalan ' : 'Açlıkla cesaretlenen '}${beast} tarlaların ve ağılların kenarında görüldü. Köylüler işi erken bırakıp içeri çekildi; çocuklar dışarı salınmıyor.`,
+            hub.id
+          );
+          addRumor(state, {
+            topic: 'predator',
+            origin: hub.id,
+            at: stepEndMinutes,
+            truthCount: nearPredator.count,
+            subjectId: `pred:${nearPredator.id}`,
+            place: villageName,
+          });
+        }
+      }
       rw.status = 'sheltered_threat';
       rw.statusLabel = `${nearPredator.name} yüzünden dış çalışma temkinli kısıtlandı`;
       rw.efficiency = 0.78;

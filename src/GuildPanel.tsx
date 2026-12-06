@@ -25,6 +25,7 @@ import {
   GuildSystemState,
   PartyStatus,
 } from './guildSimulation';
+import { GuildMemorial, PartyFinanceLine, PartyMembersList, partyRankSummary } from './PartyMembersView';
 
 type GuildViewTab = 'quests' | 'parties' | 'logs' | 'tariff';
 type QuestFilter = 'open_active' | 'all' | 'goblin' | 'forest';
@@ -210,7 +211,7 @@ export function GuildBoardContent({
           }`}
         >
           <Users className="w-3.5 h-3.5 shrink-0" />
-          <span>Partiler (4)</span>
+          <span>Partiler ({guild.parties.length})</span>
         </button>
 
         <button
@@ -487,6 +488,9 @@ export function GuildBoardContent({
                   {p.lastOutcomeNote}
                 </p>
 
+                <PartyMembersList party={p} now={currentMinutes} dense={compact} />
+                <PartyFinanceLine party={p} />
+
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] font-mono tabular-nums text-slate-400 pt-1 border-t border-white/5">
                   <span>
                     Görev: <strong className="text-slate-200">{p.completedQuests}</strong> · Çekilme:{' '}
@@ -509,6 +513,7 @@ export function GuildBoardContent({
               </div>
             );
           })}
+          <GuildMemorial guild={guild} />
         </div>
       )}
 
@@ -613,7 +618,7 @@ export function WorldGuildDrawer({
               Altın Başak Hanı · Lonca Panosu
             </h2>
             <p className="text-[10px] text-slate-400 truncate">
-              2 C · 1 B · 1 A Sınıfı Parti · 1 Altın = 10 Gümüş = 100 Bakır
+              {partyRankSummary(guild)} Sınıfı Parti · 1 Altın = 10 Gümüş = 100 Bakır
             </p>
           </div>
         </div>

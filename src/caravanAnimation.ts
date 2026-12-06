@@ -524,14 +524,14 @@ function sampleRoadAtDistance(
  * - Local +Y points sideways across the road
  * - Local +Z rises straight UP vertically (-Y in screen space)
  */
-interface ObliqueBasis {
+export interface ObliqueBasis {
   ox: number;
   oy: number;
   cosH: number;
   sinH: number;
 }
 
-function proj(b: ObliqueBasis, lx: number, ly: number, lz: number): [number, number] {
+export function proj(b: ObliqueBasis, lx: number, ly: number, lz: number): [number, number] {
   const gx = lx * b.cosH - ly * b.sinH;
   const gy = lx * b.sinH + ly * b.cosH;
   return [b.ox + gx, b.oy + gy * 0.72 - lz];
@@ -559,7 +559,7 @@ function fillQuad(
   }
 }
 
-function drawGroundShadow(
+export function drawGroundShadow(
   ctx: CanvasRenderingContext2D,
   b: ObliqueBasis,
   halfL: number,
@@ -905,7 +905,7 @@ function drawCargoCart3D(
   drawWheel(ctx, b, -0.3 * s, frontSideY * 1.06, 1.25 * s, spin);
 }
 
-function drawQuadruped3D(
+export function drawQuadruped3D(
   ctx: CanvasRenderingContext2D,
   b: ObliqueBasis,
   bodyColor: string,
@@ -1057,7 +1057,7 @@ function drawQuadruped3D(
   }
 }
 
-function drawPedestrian3D(
+export function drawPedestrian3D(
   ctx: CanvasRenderingContext2D,
   b: ObliqueBasis,
   cloakTint: string,

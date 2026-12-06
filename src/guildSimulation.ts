@@ -12,6 +12,27 @@ import {
   samplePolylineAt,
 } from './hexPathfinding';
 import { hexDistanceKm, hexToCenter } from './mapGrid';
+import {
+  type FormerMember,
+  type HarmSeverity,
+  type MemberBridge,
+  type PartyMember,
+  type RecruitSeed,
+  type DepartureKind,
+  afterMission,
+  applyMissionHarm,
+  bestHealerSkill,
+  chargeUpkeep,
+  ensureGuildRoster,
+  fitMembers,
+  harmScale,
+  partyPower,
+  settleAccounts,
+  reserveCopper,
+  stepGuildRosterDaily,
+  stepMembersHourly,
+  traitShare,
+} from './guildMembers';
 
 export type GuildRank = 'C' | 'B' | 'A';
 
@@ -116,6 +137,21 @@ export interface AdventurerParty {
   completedQuests: number;
   retreats: number;
   lastOutcomeNote: string;
+  /** Adı olan üyeler (guildMembers.ts); eski kayıtlarda yoksa `ensureGuildRoster` doldurur */
+  members?: PartyMember[];
+  /** Teçhizatın durumu 0..100 (zırh, ok, iksir) */
+  gear?: number;
+  /** Bu rütbeye geçtiği an ve o andaki görev/çekilme sayıları (terfi için) */
+  rankSince?: number;
+  questsAtRank?: number;
+  retreatsAtRank?: number;
+  /** Ödenemeyen han/bakım borcu (Bakır) */
+  debtCopper?: number;
+  /** Üyelere dağıtılan toplam pay */
+  sharesPaidCopper?: number;
+  lastShareAt?: number;
+  lastShareEachCopper?: number;
+  formedAt?: number;
   pendingOutcome?: {
     kind: MissionOutcomeKind;
     note: string;
@@ -158,6 +194,17 @@ export interface GuildSystemState {
   parties: AdventurerParty[];
   quests: GuildQuest[];
   logs: GuildLogEntry[];
+  /** Ölen, emekli olan, ayrılan maceracılar (en yenisi önce) */
+  memorial?: FormerMember[];
+  /** Partisi dağılmış ya da partisinden ayrılmış, yeni parti bekleyen maceracılar */
+  freeAgents?: PartyMember[];
+  usedPoolIds?: string[];
+  nextMemberSeq?: number;
+  nextPartySeq?: number;
+  nextRosterCheckAt?: number;
+  disbandedNames?: string[];
+  /** Son adımın anı (üye olaylarının zaman damgası için) */
+  lastStepMinutes?: number;
 }
 
 export interface GuildCampView {
@@ -178,6 +225,9 @@ export interface GuildCampView {
   nearestCityId: CivilizedHubId;
   nearestCityDistKm: number;
   statusNote: string;
+  /** Kampın başında hobgoblin lider var mı (savaşı zorlaştırır) */
+  hasHobgoblin?: boolean;
+  hobgoblinName?: string;
 }
 
 export interface GuildEconomyBridge {
@@ -212,14 +262,21 @@ export interface GuildEconomyBridge {
   /** Marks harvested forest hex herbs as temporarily thinned */
   consumeForestHerbs?: (col: number, row: number) => void;
   deliverMedicinalHerbs: (bundles: number, partyName: string, stepEndMinutes: number) => string;
-  calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number) => void;
+  /** `slain`: yırtıcı gerçekten öldürüldüyse sürü sayısı düşer; yoksa sadece püskürtülür. */
+  calmPredators: (stepEndMinutes: number, targetCol?: number, targetRow?: number, slain?: boolean) => void;
   markRouteEscorted: (
     routeId: 'basakbuku-sogutcay' | 'sogutcay-altinova' | 'altinova-camliyuva' | 'camliyuva-yesilkoru' | 'dogu-kervan-yolu',
     stepEndMinutes: number
   ) => void;
   getCampBountyMultiplier: (campId: number) => number;
+  /** Söylenti ağına maceracı haberi (ölüm, terfi, dağılma) */
+  addGuildRumor?: (topic: 'adventurer_death' | 'party_feat' | 'party_split', place: string, subjectId: string, origin: 'altinova' | 'yesilkoru' | 'camliyuva' | 'basakbuku' | 'sogutcay') => void;
+  /** Büyüyüp maceracı olmak isteyen kartlı bir genç varsa onu loncaya verir */
+  takeNotableRecruit?: () => RecruitSeed | null;
+  /** Loncaya katılmış kartlı gencin akıbeti (ölüm, emeklilik, ayrılma) */
+  notableFate?: (notableId: string, fate: DepartureKind, note: string) => void;
   pushEvent: (
-    kind: 'civic' | 'raid' | 'quest',
+    kind: 'civic' | 'raid' | 'quest' | 'npc',
     atMinutes: number,
     title: string,
     detail: string,
@@ -543,6 +600,54 @@ export function openCampRumorQuestFromRaid(
 }
 
 /**
+ * Hobgoblin liderli kampın baskını loncada "Büyük Savunma" (major_defense) ilanı açar.
+ * `major_defense` yalnızca `GuildQuestKind`; `WorldEventKind`'a EKLENMEZ; daha önce üretilmiyordu.
+ */
+export function openMajorDefenseQuest(
+  guild: GuildSystemState,
+  camp: GuildCampView,
+  stepEndMinutes: number
+): boolean {
+  const alreadyTracked = guild.quests.some(
+    (q) => q.kind === 'major_defense' && q.actualCampId === camp.id && (q.status === 'open' || q.status === 'active')
+  );
+  if (alreadyTracked) return false;
+
+  const landmark = describeLandmarkLocation(camp.col, camp.row, camp.terrain);
+  const pos = hexToCenter(camp.col, camp.row);
+  const rewardCopper = clamp(roundToHalfGold(7000 + camp.population * 60 + camp.notoriety * 18), 7000, 11000);
+  const quest: GuildQuest = {
+    id: guild.nextQuestId++,
+    kind: 'major_defense',
+    title: `Büyük Savunma — ${camp.regionLabel}`,
+    description: `${camp.name} başına ${camp.hobgoblinName ?? 'bir hobgoblin'} geçti; ${landmark} civarındaki sürü artık nöbet tutuyor ve planlı baskınlar yapıyor. Köyler bir sonraki saldırıyı beklemeden kamp dağıtılmalı. En az B sınıfı birlik gerekir.`,
+    locationLabel: landmark,
+    targetCol: camp.col,
+    targetRow: camp.row,
+    targetX: pos.x,
+    targetY: pos.y,
+    actualCampId: camp.id,
+    requiredRank: 'B',
+    rewardCopper,
+    bonusCopperEarned: 0,
+    threatLabel: 'Hobgoblin Liderli Organize Kamp (B Sınıfı)',
+    status: 'open',
+    createdAtMinutes: stepEndMinutes,
+  };
+  guild.quests.unshift(quest);
+  trimQuestHistory(guild);
+  pushGuildLog(
+    guild,
+    'quest_open',
+    stepEndMinutes,
+    `Büyük Savunma ilanı: ${landmark}`,
+    `Panoya kırmızı mühürlü bir ilan asıldı: ${camp.name} hobgoblin liderliğinde örgütlendi. Ödül ${formatMoneyCompact(rewardCopper)}.`,
+    'B'
+  );
+  return true;
+}
+
+/**
  * Opens a C-rank caravan escort contract when consecutive goblin raids turn a trade road dangerous.
  */
 export function openCaravanEscortQuest(
@@ -796,9 +901,23 @@ function maybeSpawnForestQuest(
           t.name.toLowerCase().includes(spatialPick.creatureHint!.toLowerCase())
         )
       : [];
-    const tpl =
+    const baseTpl =
       matchedTemplates[0] ??
       BEAST_TEMPLATES[Math.floor(bridge.nextRand() * BEAST_TEMPLATES.length)];
+    // İsimli efsane hayvan (Tek Göz, Kara Pençe): özel, daha zor ve daha iyi ödüllü bir av
+    const legendName =
+      spatialPick?.creatureHint && !['Kurt', 'Ayı', 'Vaşak'].includes(spatialPick.creatureHint)
+        ? spatialPick.creatureHint
+        : undefined;
+    const tpl = legendName
+      ? {
+          ...baseTpl,
+          name: `Efsane Av: ${legendName}`,
+          detail: `Köylerin yıllardır anlattığı ${legendName} yeniden görüldü. Tuzaklardan kaçan, sürüsünü akıllıca yöneten bir yırtıcı; köyler başına ödül koydu.`,
+          rank: 'B' as GuildRank,
+          baseCopper: Math.max(baseTpl.baseCopper, 4200),
+        }
+      : baseTpl;
     // Strict 25–45 Altın band
     const predScale = 1 + bridge.predatorUrgency * 0.14;
     const rewardCopper = clamp(
@@ -879,13 +998,27 @@ function selectQuestForParty(
   party: AdventurerParty,
   openQuests: GuildQuest[]
 ): GuildQuest | null {
-  const partyPower = RANK_POWER[party.rank];
+  const rankPower = RANK_POWER[party.rank];
+  // Üyelerin mizacı ilan seçimini değiştirir
+  const greed = traitShare(party, 'açgözlü');
+  const caution = traitShare(party, 'temkinli');
+  const bravery = traitShare(party, 'cesur');
+  const fitCount = fitMembers(party).length;
+  const shortHanded = party.members ? fitCount < Math.max(2, party.members.length * 0.6) : false;
+  // Kasası incelen üst sınıf parti, gururunu bir kenara bırakıp küçük işlere de bakar
+  const lean = party.purseCopper < reserveCopper(party) * 0.5 || (party.debtCopper ?? 0) > 0;
+  const isRisky = (q: GuildQuest) =>
+    q.kind === 'camp_rumor' || q.kind === 'camp_confirmed' || q.kind === 'major_defense' || q.kind === 'forest_beast';
   const eligible = openQuests.filter((q) => {
     if (q.status !== 'open' || q.kind === 'standing_ears') return false;
     const reqPower = RANK_POWER[q.requiredRank];
-    if (partyPower < reqPower) return false;
+    if (rankPower < reqPower) return false;
+    // Yarı kadroyla tehlikeli işe çıkılmaz
+    if (shortHanded && isRisky(q)) return false;
+    // Temkinli çoğunluk, yaralıyken bilinmeyen kampa gitmez
+    if (caution > 0.5 && party.healthPct < 90 && q.kind === 'camp_rumor') return false;
     // A-rank skips routine low-pay herb errands (< 24 Altın) unless B-grade or urgent camp hunt
-    if (party.rank === 'A' && q.requiredRank === 'C' && q.rewardCopper < 2800) {
+    if (party.rank === 'A' && q.requiredRank === 'C' && q.rewardCopper < 2800 && !lean) {
       return false;
     }
     return true;
@@ -895,12 +1028,19 @@ function selectQuestForParty(
   eligible.sort((a, b) => {
     const scoreQuest = (q: GuildQuest) => {
       let s = q.rewardCopper / 100;
-      if (q.kind === 'camp_confirmed') s += 160;
+      if (q.kind === 'major_defense') s += 190;
+      else if (q.kind === 'camp_confirmed') s += 160;
       else if (q.kind === 'camp_rumor') s += 85;
       else if (q.kind === 'forest_beast') s += 30;
       if (party.rank === 'B' && q.requiredRank === 'B') s += 70;
       if (party.rank === 'A' && q.requiredRank === 'A') s += 95;
       if (party.rank === 'C' && q.kind === 'camp_rumor') s += 35;
+      // Üst sınıf, sıradan C işini (ot toplama, eskort) gençlere bırakmayı tercih eder
+      if (party.rank !== 'C' && q.requiredRank === 'C' && (q.kind === 'forest_herb' || q.kind === 'caravan_escort')) s -= lean ? 15 : 60;
+      // Açgözlüler ücrete bakar, temkinliler riskten kaçar, cesurlar riske koşar
+      s += (q.rewardCopper / 100) * greed * 0.8;
+      if (isRisky(q)) s += bravery * 45 - caution * 55;
+      if (q.requiredRank === party.rank && party.rank !== 'C') s -= caution * 25;
       return s;
     };
     return scoreQuest(b) - scoreQuest(a);
@@ -917,6 +1057,12 @@ function resolveArrivalAtTarget(
   stepEndMinutes: number,
   season: SeasonId
 ) {
+    // Üyelerin ustalığı, teçhizatı ve mizacı: güç zafer şansını, hasar çarpanı alınan yarayı belirler
+    const pw = partyPower(party);
+    const hs = harmScale(party);
+    const caution = traitShare(party, 'temkinli');
+    const bravery = traitShare(party, 'cesur');
+    const hasScout = fitMembers(party).some((m) => m.roleKind === 'izci');
     if (quest.kind === 'caravan_escort') {
       const patrolHours = 6 + Math.floor(bridge.nextRand() * 4);
       const nearRaiders = bridge.goblinCamps.find(
@@ -929,7 +1075,7 @@ function resolveArrivalAtTarget(
       const skirmish = nearRaiders && bridge.nextRand() < 0.62;
       const ears = skirmish ? 4 + Math.floor(bridge.nextRand() * 4) : 0;
       const dmg = skirmish
-        ? Math.round((party.rank === 'C' ? 12 : 6) + bridge.nextRand() * 10)
+        ? Math.round(((party.rank === 'C' ? 12 : 6) + bridge.nextRand() * 10) * hs)
         : Math.round(bridge.nextRand() * 3);
       party.healthPct = clamp(party.healthPct - dmg, 30, 100);
       party.woundedCount = party.healthPct < 65 ? 1 : 0;
@@ -955,7 +1101,7 @@ function resolveArrivalAtTarget(
       return;
     }
 
-    if (quest.kind === 'camp_rumor' || quest.kind === 'camp_confirmed') {
+    if (quest.kind === 'camp_rumor' || quest.kind === 'camp_confirmed' || quest.kind === 'major_defense') {
     let camp =
       quest.actualCampId !== undefined
         ? bridge.goblinCamps.find((c) => c.id === quest.actualCampId)
@@ -1004,10 +1150,17 @@ function resolveArrivalAtTarget(
     party.targetRow = camp.row;
 
     const goblins = camp.population;
+    // Hobgoblin lider sürüyü düzenler: savaşta ~8 goblin fazlası gibi zorlar
+    const threat = goblins + (camp.hasHobgoblin ? 8 : 0);
 
     // C-Rank can only defeat small camps (16–20 goblins). Larger camps (> 20) trigger a fighting retreat!
-    if (party.rank === 'C' && goblins > 20) {
-      const escapeChance = clamp(0.91 - (goblins - 21) * 0.018, 0.62, 0.91);
+    if (party.rank === 'C' && threat > 20) {
+      // İzci ve temkinli üyeler pusuyu önceden sezer; güçlü parti çatışarak çekilebilir
+      const escapeChance = clamp(
+        0.93 - (threat - 21) * 0.012 + (pw - 1) * 0.25 + caution * 0.08 + (hasScout ? 0.04 : 0) - bravery * 0.05,
+        0.72,
+        0.97
+      );
       const escapedAlive = bridge.nextRand() < escapeChance;
       assignPartyOverlandRoute(
         party,
@@ -1023,13 +1176,13 @@ function resolveArrivalAtTarget(
       party.retreats += 1;
 
       if (escapedAlive) {
-        const dmg = 20 + Math.round(bridge.nextRand() * 26);
+        const dmg = Math.round((20 + bridge.nextRand() * 26) * hs);
         party.healthPct = clamp(party.healthPct - dmg, 24, 100);
         party.woundedCount = Math.min(party.memberCount - 1, party.healthPct < 58 ? 2 : 1);
         const rearguardEars = 1 + Math.floor(bridge.nextRand() * 3);
         party.earsCarried += rearguardEars;
 
-        const targetRank: GuildRank = goblins >= 29 ? 'A' : 'B';
+        const targetRank: GuildRank = threat >= 29 ? 'A' : 'B';
         // Confirmed large goblin camp (> 20 goblins): 90–150 Altın (9000–15000 Bakır)
         const escalatedRewardCopper = clamp(
           roundToHalfGold(9000 + (goblins - 21) * 320 + camp.raidCount * 260 + camp.captives * 450),
@@ -1056,7 +1209,7 @@ function resolveArrivalAtTarget(
           'retreat',
           stepEndMinutes,
           `${party.name} büyük sürü karşısında çekiliyor!`,
-          `${camp.name} (${camp.col}, ${camp.row}) mazgalında ${goblins} goblin saptandı (>20). Birlik Altınova'ya dönüp tehlikeyi bildirmeye çalışıyor.`,
+          `${camp.name} kampında ${goblins} goblin saptandı${camp.hasHobgoblin ? ', başlarında bir hobgoblin var' : ''}. Birlik Altınova'ya dönüp tehlikeyi bildirmeye çalışıyor.`,
           'C'
         );
       } else {
@@ -1092,8 +1245,10 @@ function resolveArrivalAtTarget(
       return;
     }
 
-    if (party.rank === 'B' && goblins >= 32 && party.healthPct < 70) {
-      const dmg = 18 + Math.round(bridge.nextRand() * 18);
+    // Temkinli parti daha erken, cesur parti daha geç geri çekilir; zayıf kadro büyük kampta tutunamaz
+    const retreatBelow = 70 + caution * 15 - bravery * 15;
+    if (party.rank === 'B' && threat >= 32 && (party.healthPct < retreatBelow || pw < 0.72)) {
+      const dmg = Math.round((18 + bridge.nextRand() * 18) * hs);
       party.healthPct = clamp(party.healthPct - dmg, 28, 100);
       party.woundedCount = Math.min(party.memberCount - 1, 2);
       const rearguardEars = 3 + Math.floor(bridge.nextRand() * 4);
@@ -1136,11 +1291,11 @@ function resolveArrivalAtTarget(
     const combatHours = goblins <= 20 ? 3 + Math.floor(bridge.nextRand() * 3) : 4 + Math.floor(bridge.nextRand() * 4);
     const difficultyRatio =
       party.rank === 'C'
-        ? goblins / 20
+        ? threat / 20
         : party.rank === 'B'
-          ? goblins / 32
-          : goblins / 45;
-    const dmg = Math.round((8 + bridge.nextRand() * 16) * difficultyRatio);
+          ? threat / 32
+          : threat / 45;
+    const dmg = Math.round(((8 + bridge.nextRand() * 16) * difficultyRatio * hs) / Math.max(0.6, pw));
     party.healthPct = clamp(party.healthPct - dmg, 25, 100);
     party.woundedCount =
       party.healthPct < 55 ? 2 : party.healthPct < 80 ? 1 : 0;
@@ -1167,7 +1322,10 @@ function resolveArrivalAtTarget(
     const lootShareCopper = roundToSilver(camp.lootCopper * 0.7 + camp.valuables * 120);
     const totalQuestPayCopper = effectiveContractCopper + lootShareCopper;
 
-    const note = `${party.name}, ${camp.name} (${goblins} goblin) kampını bastı ve dağıttı! ${earsFromCamp} kulak ve ${formatMoneyCompact(lootShareCopper)} ganimet toplandı.`;
+    const leaderNote = camp.hasHobgoblin
+      ? ` Kampın hobgoblin lideri ${camp.hobgoblinName ?? ''} de kılıçtan geçirildi.`.replace('  ', ' ')
+      : '';
+    const note = `${party.name}, ${camp.name} (${goblins} goblin) kampını bastı ve dağıttı!${leaderNote} ${earsFromCamp} kulak ve ${formatMoneyCompact(lootShareCopper)} ganimet toplandı.`;
 
     party.status = 'engaged';
     party.phaseStartMinutes = stepEndMinutes;
@@ -1215,7 +1373,7 @@ function resolveArrivalAtTarget(
     // 4-8 goblin scouts (~5 goblins -> 1 Altın ear bounty covering 1 night's party expenses!)
     const scoutCount = 4 + Math.floor(bridge.nextRand() * 5);
     const dmg = Math.round(
-      (party.rank === 'C' ? 14 : party.rank === 'B' ? 8 : 4) + bridge.nextRand() * 12
+      ((party.rank === 'C' ? 14 : party.rank === 'B' ? 8 : 4) + bridge.nextRand() * 12) * hs
     );
     party.healthPct = clamp(party.healthPct - dmg, 24, 100);
     party.woundedCount = party.healthPct < 60 ? 2 : party.healthPct < 84 ? 1 : 0;
@@ -1238,12 +1396,15 @@ function resolveArrivalAtTarget(
   } else if (roll < goblinProb + predatorProb) {
     const predators = ['Ulu Kaya Ayısı', 'Alfa Kurt Sürüsü', 'Kızıl Sırt Vaşakları'];
     const beast = predators[Math.floor(bridge.nextRand() * predators.length)];
+    // C sınıfı için zafer şansı güce ve cesarete bağlı; üst sınıflar ancak çok zayıf kadroyla kaybeder
     const canOvercome =
-      party.rank !== 'C' || (party.healthPct >= 72 && bridge.nextRand() < 0.58);
+      party.rank !== 'C'
+        ? bridge.nextRand() < clamp(0.75 + pw * 0.25, 0.6, 0.99)
+        : party.healthPct >= 72 && bridge.nextRand() < clamp(0.58 * pw + bravery * 0.12, 0.2, 0.9);
 
     if (canOvercome) {
       const dmg = Math.round(
-        (party.rank === 'C' ? 22 : party.rank === 'B' ? 13 : 6) + bridge.nextRand() * 14
+        ((party.rank === 'C' ? 22 : party.rank === 'B' ? 13 : 6) + bridge.nextRand() * 14) * hs
       );
       party.healthPct = clamp(party.healthPct - dmg, 26, 100);
       party.woundedCount = party.healthPct < 58 ? 2 : party.healthPct < 82 ? 1 : 0;
@@ -1258,11 +1419,11 @@ function resolveArrivalAtTarget(
       };
       party.lastOutcomeNote = `Ormanda ${beast} ile boğuşuyor!`;
     } else {
-      const dmg = 24 + Math.round(bridge.nextRand() * 18);
+      const dmg = Math.round((24 + bridge.nextRand() * 18) * hs);
       party.healthPct = clamp(party.healthPct - dmg, 20, 100);
       party.woundedCount = 2;
       party.retreats += 1;
-      const note = `Güçlü ${beast} saldırısı yüzünden C-sınıfı birlik yaralı çekildi; görev tehlikesi yükseldi!`;
+      const note = `Güçlü ${beast} saldırısı yüzünden ${party.rank}-sınıfı birlik yaralı çekildi; görev tehlikesi yükseldi!`;
       party.pendingOutcome = {
         kind: 'forest_predator_retreat',
         note,
@@ -1386,7 +1547,7 @@ function finalizeReturnToAltinova(
         bridge.consumeForestHerbs?.(quest.targetCol, quest.targetRow);
         extraNote = ` ${bridge.deliverMedicinalHerbs(bundles, party.name, stepEndMinutes)}`;
       }
-      bridge.calmPredators(stepEndMinutes, quest.targetCol, quest.targetRow);
+      bridge.calmPredators(stepEndMinutes, quest.targetCol, quest.targetRow, true);
       quest.outcomeNote = `${outcome.note}${extraNote}`;
       party.completedQuests += 1;
     } else if (outcome.kind === 'forest_predator_retreat' && quest) {
@@ -1533,15 +1694,77 @@ function finalizeReturnToAltinova(
   party.targetRow = ALTINOVA_HUB.row;
   party.waypoints = undefined;
 
+  // Üyeler: tecrübe, dostluk; sonra hesaplar (borç, teçhizat, pay)
+  if (outcome) {
+    const k = outcome.kind;
+    const result: 'zafer' | 'çekilme' | 'bozgun' =
+      k === 'retreat_ambushed' ? 'bozgun' : k === 'scout_retreat_escalated' || k === 'forest_predator_retreat' ? 'çekilme' : 'zafer';
+    afterMission(party, result, k === 'camp_cleared' || k === 'forest_predator_slain', bridge.nextRand);
+  }
+  settleAccounts(guild, party, stepEndMinutes, memberBridge(guild, bridge));
+
   if (party.healthPct < 75 || party.woundedCount > 0) {
+    // İyi bir şifacı yatak başında beklemeyi kısaltır
+    const healerF = 1 + bestHealerSkill(party) / 150;
     const recoveryHours =
-      party.healthPct < 30 ? 96 : party.healthPct < 55 ? 54 : 26;
+      (party.healthPct < 30 ? 96 : party.healthPct < 55 ? 54 : 26) / healerF;
     party.status = 'recovering';
     party.recoveryUntilMinutes = stepEndMinutes + recoveryHours * 60;
     party.nextReadyAtMinutes = party.recoveryUntilMinutes;
   } else {
     party.status = 'idle';
     party.nextReadyAtMinutes = stepEndMinutes + (5 + Math.floor(bridge.nextRand() * 6)) * 60;
+  }
+}
+
+/** Üye modülünün lonca kaydına, olay akışına ve söylentilere yazması için köprü. */
+function memberBridge(guild: GuildSystemState, bridge: GuildEconomyBridge): MemberBridge {
+  return {
+    rand: bridge.nextRand,
+    log: (kind, title, detail, rank) => pushGuildLog(guild, kind, guild.lastStepMinutes ?? 0, title, detail, rank),
+    event: (title, detail, settlementId) =>
+      bridge.pushEvent('npc', guild.lastStepMinutes ?? 0, title, detail, settlementId === 'goblin-ini' ? 'altinova' : settlementId ?? 'altinova'),
+    rumor: (topic, place, subjectId, origin) =>
+      bridge.addGuildRumor?.(topic, place, subjectId, origin === 'goblin-ini' ? 'altinova' : origin),
+    takeNotableRecruit: bridge.takeNotableRecruit,
+    notableFate: bridge.notableFate,
+  };
+}
+
+/** Varışta alınan hasar üyelere tek tek dağılır; ölenler ve yaralılar sonuç notuna yazılır. */
+function applyArrivalHarm(
+  guild: GuildSystemState,
+  party: AdventurerParty,
+  quest: GuildQuest,
+  dmg: number,
+  now: number,
+  mb: MemberBridge
+) {
+  const o = party.pendingOutcome;
+  if (!party.members || !o || dmg < 4) return;
+  const severity: HarmSeverity =
+    o.kind === 'retreat_ambushed'
+      ? 'bozgun'
+      : o.kind === 'scout_retreat_escalated' || o.kind === 'forest_predator_retreat'
+        ? dmg >= 34
+          ? 'ağır'
+          : 'orta'
+        : o.kind === 'camp_cleared'
+          ? dmg >= 20
+            ? 'ağır'
+            : 'orta'
+          : o.kind === 'forest_predator_slain'
+            ? 'orta'
+            : dmg >= 15
+              ? 'orta'
+              : 'hafif';
+  const res = applyMissionHarm(guild, party, dmg, severity, now, mb, quest.title);
+  const parts: string[] = [];
+  if (res.killed.length > 0) parts.push(`${res.killed.join(', ')} hayatını kaybetti`);
+  if (res.wounded.length > 0) parts.push(`${res.wounded.join(', ')} yaralandı`);
+  if (parts.length > 0) {
+    o.note = `${o.note} ${parts.join('; ')}.`;
+    party.lastOutcomeNote = `${party.lastOutcomeNote} ${parts.join('; ')}.`;
   }
 }
 
@@ -1556,21 +1779,31 @@ export function stepGuildSystem(
   season: SeasonId
 ) {
   const dtDays = 1 / 24;
+  guild.lastStepMinutes = stepEndMinutes;
+  ensureGuildRoster(guild, stepEndMinutes, bridge.nextRand);
+  const mb = memberBridge(guild, bridge);
+
+  // 0. Günde bir (09:00): parti içi hayat, ayrılanlar, yeni üyeler, terfi, dağılma, yeni parti
+  if (Math.floor(stepEndMinutes / 60) % 24 === 9) {
+    stepGuildRosterDaily(guild, stepEndMinutes, mb);
+  }
 
   // 1. Deduct daily inn, hot meal & gear upkeep; heal recovering parties; update marching positions
   for (const party of guild.parties) {
-    // Realistic inn/ration/maintenance spend (~1.5-2.0 Altın/gün = 150-200 Bakır/gün)
+    // Kişi başı han, yemek, bakım (C ~0.3, B ~0.38, A ~0.48 Altın/gün; yaralılar şifahane parası da öder)
     const lodgingDiscount = party.status === 'idle' || party.status === 'recovering' ? 1.0 : 0.72;
     party.upkeepAccCopper += party.dailyUpkeepCopper * lodgingDiscount * dtDays;
     if (party.upkeepAccCopper >= 5) {
       const paid = Math.floor(party.upkeepAccCopper);
       party.upkeepAccCopper -= paid;
       party.totalExpensesCopper += paid;
-      party.purseCopper = Math.max(0, party.purseCopper - paid);
+      chargeUpkeep(party, paid);
     }
+    stepMembersHourly(party, stepEndMinutes, bridge.herbRecoveryMultiplier);
 
     if (party.status === 'recovering') {
-      party.healthPct = Math.min(100, party.healthPct + 1.8 * bridge.herbRecoveryMultiplier);
+      const healerF = 1 + bestHealerSkill(party) / 150;
+      party.healthPct = Math.min(100, party.healthPct + 1.8 * bridge.herbRecoveryMultiplier * healerF);
       if (stepEndMinutes >= party.recoveryUntilMinutes && party.healthPct >= 86) {
         party.healthPct = 100;
         party.woundedCount = 0;
@@ -1613,7 +1846,9 @@ export function stepGuildSystem(
               bridge.weather
             );
           } else {
+            const before = party.healthPct;
             resolveArrivalAtTarget(guild, bridge, party, quest, stepEndMinutes, season);
+            applyArrivalHarm(guild, party, quest, before - party.healthPct, stepEndMinutes, mb);
           }
         } else {
           finalizeReturnToAltinova(guild, bridge, party, stepEndMinutes);
@@ -1670,10 +1905,11 @@ export function stepGuildSystem(
   // 2. Periodically open Forest Herb & Beast Quests (faster when medicinal herbs are low or winter predators surge)
   if (stepEndMinutes >= guild.nextForestQuestAt) {
     maybeSpawnForestQuest(guild, bridge, stepEndMinutes, season);
+    // Orman ilanları birkaç günde bir asılır (acil ihtiyaçta daha sık); her gün yeni iş yoktur
     const cadenceHours =
       bridge.herbUrgency >= 0.45 || bridge.predatorUrgency >= 0.45
-        ? 14 + bridge.nextRand() * 12
-        : 22 + bridge.nextRand() * 22;
+        ? 72 + bridge.nextRand() * 48
+        : 120 + bridge.nextRand() * 96;
     guild.nextForestQuestAt = stepEndMinutes + cadenceHours * 60;
   }
 
@@ -1699,10 +1935,15 @@ export function stepGuildSystem(
   // 4. Assign idle parties at Altın Başak Hanı to open guild quests
   if (stepEndMinutes >= guild.nextAssignmentCheckAt) {
     const openQuests = guild.quests.filter((q) => q.status === 'open');
-    for (const party of guild.parties) {
+    // Önce alt sınıflar seçer (C işleri C partilerine kalsın), aynı sınıfta en uzun süredir boşta olan önce
+    const order = [...guild.parties].sort(
+      (a, b) => RANK_POWER[a.rank] - RANK_POWER[b.rank] || a.nextReadyAtMinutes - b.nextReadyAtMinutes
+    );
+    for (const party of order) {
       if (party.status !== 'idle' || stepEndMinutes < party.nextReadyAtMinutes) {
         continue;
       }
+      if (party.members && fitMembers(party).length < 2) continue;
       const picked = selectQuestForParty(party, openQuests);
       if (!picked) continue;
 
@@ -1772,7 +2013,7 @@ export function stepGuildSystem(
           'garrison',
           stepEndMinutes,
           `Acil Garnizon Çıkışı: ${removed.name} dağıtıldı`,
-          `Çoklu büyük sürü tehdidi nedeniyle Lord Demirhan şehir askerlerinden seçkin bir müfrezeyi geçici olarak dışarı çıkardı.${rescuedNote}`
+          `Çoklu büyük sürü tehdidi nedeniyle Lord Aldric şehir askerlerinden seçkin bir müfrezeyi geçici olarak dışarı çıkardı.${rescuedNote}`
         );
         bridge.pushEvent(
           'civic',

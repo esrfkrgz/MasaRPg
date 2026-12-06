@@ -15,6 +15,8 @@ import {
   getDayNightLighting,
 } from './gameTime';
 import { drawCityDetailTwilightOverlay } from './nightLighting';
+import { createFxMemory, drawFog, drawLightning, drawPrecipitation, drawSeasonGrade, updateFxMemory } from './weatherFx';
+import { drawCityLife } from './cityFx';
 import { HexClusterSummary } from './hexEnvironment';
 import { TimeHud } from './TimeHud';
 import {
@@ -33,6 +35,28 @@ import {
 } from './economySimulation';
 import { formatMoneyCompact } from './currency';
 import { GuildBoardContent } from './GuildPanel';
+import { getFoodPriceIndex } from './cityLife';
+import { getSettlementRumors } from './rumorNetwork';
+import { getLeaderFamily } from './leaderFamilies';
+import { getResidentsAt } from './residents';
+import { QUEST_KIND_LABEL, getNpcProfiles, getOpenQuests, moodLabel } from './npcLife';
+import { getRel, isSecretRel } from './npcSocial';
+import { hasArrived } from './npcPresence';
+import { PortraitThumb, type PortraitPerson } from './PortraitView';
+import { UNKNOWN_PERSON, useKnowledge } from './KnowledgeContext';
+import { getNpcProfile } from './npcLife';
+import { getNotablesAt, notableAge } from './notables';
+import { PartyMemberRow, partyRankSummary } from './PartyMembersView';
+import { getGameCalendar } from './gameTime';
+import {
+  effectiveTrust,
+  getPublicTensions,
+  getReputation,
+  getSettlementName,
+  getTrip,
+  getVisitors,
+  reputationLabel,
+} from './settlementPolitics';
 
 const NIGHT_OPACITY_CLASSES = [
   'opacity-0',
@@ -84,6 +108,25 @@ export function CityDetailView({
   const [nightDetailImage, setNightDetailImage] =
     useState<HTMLImageElement | null>(null);
   const [imgError, setImgError] = useState(false);
+
+  /** Portre kartı için yalnızca halka açık bilgiler (sır ve eğilim yok). */
+  // Oyuncu bilgisi: tanışılmamış kişinin adı ve özeli gösterilmez.
+  const kn = useKnowledge();
+  const nm = (id: string, name: string) => (kn.knows(id) ? name : UNKNOWN_PERSON);
+  const portraitPerson = (id: string, name: string, subtitle?: string, info?: string): PortraitPerson => {
+    const flag = economyState.npcFlags?.[id];
+    const trip = getTrip(economyState, id);
+    return {
+      id,
+      name,
+      subtitle,
+      info,
+      race: getNpcProfile(id)?.race,
+      inactive: !!flag?.inactive,
+      statusText: flag?.text,
+      travelingTo: trip ? getSettlementName(trip.to) : undefined,
+    };
+  };
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +236,10 @@ export function CityDetailView({
     [city.detailView.height, city.detailView.width]
   );
 
+  const economyStateRef = useRef(economyState);
+  economyStateRef.current = economyState;
+  const fxMemRef = useRef(createFxMemory());
+
   useEffect(() => {
     let rafId = 0;
     const startTime = performance.now();
@@ -267,6 +314,29 @@ export function CityDetailView({
       }
 
       drawCityDetailTwilightOverlay(ctx, imgW, imgH, lighting);
+
+      // 1b. Mevsim tonu, canlı şehir katmanı (duman, halk, yangın, isyan, şenlik) ve yerde süzülen sis
+      const econ = economyStateRef.current;
+      const hour = (currentMinutes % (24 * 60)) / 60;
+      const fx = fxMemRef.current;
+      updateFxMemory(
+        fx,
+        { weather: econ.weather, season: econ.lastSeason, hour, extraFog: city.id === 'yesilkoru' ? 0.12 : city.id === 'camliyuva' ? 0.06 : 0 },
+        now / 1000
+      );
+      drawSeasonGrade(ctx, fx, imgW, imgH, lighting, 1.4);
+      drawCityLife(ctx, { city, state: econ, lighting, hour, timeSec, wind: fx.wind, imgW, imgH });
+      drawFog(ctx, fx, imgW, imgH, timeSec, lighting, { banks: 12, band: [0.45, 1], strength: 1 });
+      ctx.restore();
+
+      // 1c. Yağmur, kar ve şimşek ekranın önünde (yalnızca panoramanın üstünde)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(offsetX, offsetY, imgW * scale, imgH * scale);
+      ctx.clip();
+      ctx.translate(offsetX, offsetY);
+      drawPrecipitation(ctx, fx, imgW * scale, imgH * scale, timeSec, lighting);
+      drawLightning(ctx, fx, imgW * scale, imgH * scale, timeSec, true);
       ctx.restore();
 
       // 2. Draw crisp screen-space interactive landmark markers & hover-only labels cleanly ABOVE each location
@@ -1123,6 +1193,187 @@ export function CityDetailView({
                     })()}
                 </div>
 
+                {/* 1b. Pazar, halkın nabzı, krizler ve handa konuşulan söylentiler */}
+                {!isGoblinLair &&
+                  (() => {
+                    const food = getFoodPriceIndex(sim);
+                    const unrest = Math.round(sim.unrest ?? 0);
+                    const priceLabel =
+                      food >= 2.1
+                        ? 'Çok pahalı'
+                        : food >= 1.45
+                          ? 'Pahalı'
+                          : food >= 1.15
+                            ? 'Biraz pahalı'
+                            : food <= 0.8
+                              ? 'Ucuz'
+                              : 'Olağan';
+                    const priceColor =
+                      food >= 1.45 ? 'text-rose-300' : food >= 1.15 ? 'text-amber-300' : 'text-emerald-300';
+                    const moodLabel =
+                      unrest >= 70
+                        ? 'Ayaklanma eşiğinde'
+                        : unrest >= 40
+                          ? 'Öfkeli'
+                          : unrest >= 20
+                            ? 'Huzursuz'
+                            : 'Sakin';
+                    const moodColor =
+                      unrest >= 40 ? 'text-rose-300' : unrest >= 20 ? 'text-amber-300' : 'text-emerald-300';
+                    const crisisLabels: Record<string, string> = {
+                      plague: 'Salgın',
+                      fire: 'Yangın sonrası',
+                      crime_wave: 'Hırsızlık dalgası',
+                      riot: 'İsyan',
+                      black_market: 'Karaborsa',
+                    };
+                    const crises = (sim.crises ?? []).map((c) => crisisLabels[c.kind] ?? c.kind);
+                    const now = gameMinutesRef.current ?? 0;
+                    const rumors = getSettlementRumors(economyState, city.id as SettlementId, now, 4);
+                    return (
+                      <div className="pt-4 border-t border-white/10 space-y-3">
+                        <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                          Pazar ve Halkın Nabzı
+                        </h2>
+                        <div className="grid grid-cols-2 gap-3 text-xs">
+                          <div>
+                            <div className="text-[11px] text-slate-400">Ekmek fiyatı</div>
+                            <div className={`mt-0.5 font-semibold ${priceColor}`}>
+                              {priceLabel}{' '}
+                              <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                                ×{food.toFixed(2).replace('.', ',')}
+                              </span>
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">Halkın havası</div>
+                            <div className={`mt-0.5 font-semibold ${moodColor}`}>
+                              {moodLabel}{' '}
+                              <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                                %{unrest}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        {(crises.length > 0 || sim.festival) && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {sim.festival && (
+                              <span className="rounded-full bg-fuchsia-500/15 border border-fuchsia-400/30 px-2 py-0.5 text-[11px] text-fuchsia-200">
+                                {sim.festival.name}
+                              </span>
+                            )}
+                            {crises.map((c) => (
+                              <span
+                                key={c}
+                                className="rounded-full bg-rose-500/15 border border-rose-400/30 px-2 py-0.5 text-[11px] text-rose-200"
+                              >
+                                {c}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-slate-400">Handa konuşulanlar</div>
+                          {rumors.length === 0 ? (
+                            <p className="text-[11px] text-slate-500 italic">Bugünlerde kayda değer bir dedikodu yok.</p>
+                          ) : (
+                            <ul className="space-y-1.5">
+                              {rumors.map((r) => (
+                                <li key={r.id} className="text-xs leading-snug text-slate-200">
+                                  “{r.text}”
+                                  <span className="ml-1.5 text-[10px] text-slate-500">
+                                    {r.reliability}
+                                    {r.ageDays >= 1 ? ` · ${Math.floor(r.ageDays)} gün önce` : ' · bugün'}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                {/* 1c. Yerleşimi yöneten aile (sırlar ve gizli eğilimler gösterilmez) */}
+                {!isGoblinLair &&
+                  (() => {
+                    const family = getLeaderFamily(city.id as SettlementId);
+                    if (!family) return null;
+                    return (
+                      <div className="pt-4 border-t border-white/10 space-y-3">
+                        <div>
+                          <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                            Yönetici Aile · {family.name}
+                          </h2>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            {family.rule} · {family.seat}
+                          </p>
+                          <p className="mt-1 text-[11px] italic text-amber-200/80">“{family.motto}”</p>
+                          {(() => {
+                            const rec = economyState.rulers?.[city.id as SettlementId];
+                            const rep = getReputation(economyState, city.id as SettlementId);
+                            const rl = reputationLabel(rep);
+                            return (
+                              <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[11px]">
+                                {rec && (
+                                  <span className="text-slate-300">
+                                    <span className="text-slate-500">Şu an yöneten: </span>
+                                    {rec.address}
+                                    {rec.how !== 'başlangıç' && (
+                                      <span className="text-slate-500">
+                                        {' '}
+                                        ({rec.how}, {Math.floor((economyState.lastSimMinutes - rec.since) / (24 * 60))} gündür)
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                <span>
+                                  <span className="text-slate-500">Buradaki ünün: </span>
+                                  <span className={rl.color}>{rl.label}</span>
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                        <details className="group">
+                          <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
+                            Ailenin geçmişi
+                          </summary>
+                          <p className="mt-1.5 text-xs leading-snug text-slate-300">{family.history}</p>
+                        </details>
+                        <ul className="space-y-2">
+                          {family.members.map((m) => (
+                            <li key={m.id} className="flex gap-2.5 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-2">
+                              <PortraitThumb person={portraitPerson(m.id, `${m.title} ${m.name}`, m.title, m.publicImage)} />
+                              <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-100">
+                                  {m.title} {m.name}
+                                </span>
+                                <span className="shrink-0 font-mono tabular-nums text-[10px] text-slate-500">
+                                  {m.age} yaş
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500">{m.kin}</div>
+                              <p className="mt-1 text-[11px] leading-snug text-slate-300">{m.publicImage}</p>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {m.traits.map((t) => (
+                                  <span
+                                    key={t}
+                                    className="rounded-full border border-sky-400/25 bg-sky-500/10 px-1.5 py-px text-[10px] text-sky-200"
+                                  >
+                                    {t}
+                                  </span>
+                                ))}
+                              </div>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+
                 {/* 2. Warehouse Stocks (Single Food Pile for Goblin İni, 6-Category Warehouses for Settlements) */}
                 {isGoblinLair ? (
                   (() => {
@@ -1742,7 +1993,7 @@ export function CityDetailView({
                   Canlı Lonca İlanları ve Maceracı Partileri
                 </h2>
                 <span className="font-mono tabular-nums text-[10px] text-slate-400">
-                  2 C · 1 B · 1 A Sınıfı
+                  {partyRankSummary(economyState.guild)} Sınıfı
                 </span>
               </div>
               <GuildBoardContent
@@ -1766,6 +2017,343 @@ export function CityDetailView({
               ))}
             </ul>
           </div>
+
+          {/* Halkın bildiği gerilimler (sırlar gösterilmez) */}
+          {selectedId === 'overview' &&
+            city.id !== 'goblin-ini' &&
+            (() => {
+              const tensions = getPublicTensions(economyState, city.id as SettlementId);
+              if (tensions.length === 0) return null;
+              const tone: Record<string, string> = {
+                yönetim: 'border-amber-400/25 bg-amber-500/[0.05] text-amber-100',
+                husumet: 'border-rose-500/25 bg-rose-950/20 text-rose-100',
+                olay: 'border-white/10 bg-white/[0.03] text-slate-200',
+                göç: 'border-sky-400/25 bg-sky-500/[0.05] text-sky-100',
+              };
+              return (
+                <div className="pt-4 border-t border-white/10 space-y-2">
+                  <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                    Gerilimler <span className="font-normal text-[10px] text-slate-500">· herkesin konuştukları</span>
+                  </h2>
+                  <ul className="space-y-1.5">
+                    {tensions.map((t, i) => (
+                      <li key={i} className={`rounded-md border px-2.5 py-1.5 text-[11px] leading-snug ${tone[t.kind]}`}>
+                        {t.text}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
+
+          {/* Kişilerin dertlerinden doğan iş teklifleri */}
+          {(() => {
+            const sid = city.id as SettlementId;
+            const isOverview = selectedId === 'overview';
+            const quests = getOpenQuests(economyState, sid, isOverview ? undefined : selectedId);
+            if (quests.length === 0) return null;
+            const nowMin = economyState.lastSimMinutes;
+            return (
+              <div className="pt-4 border-t border-white/10 space-y-2.5">
+                <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                  İş Teklifleri <span className="font-mono text-[10px] text-slate-500">{quests.length}</span>
+                </h2>
+                <ul className="space-y-2">
+                  {quests.map((q) => {
+                    const locked = effectiveTrust(economyState, q.giverId, sid) < q.minTrust;
+                    const daysLeft = Math.max(0, Math.ceil((q.expiresAt - nowMin) / (24 * 60)));
+                    const place = city.landmarks.find((l) => l.id === q.landmarkId)?.shortLabel ?? '';
+                    return (
+                      <li
+                        key={q.id}
+                        className={`rounded-md border px-2.5 py-2 ${
+                          q.dark ? 'border-rose-500/25 bg-rose-950/20' : 'border-amber-400/20 bg-amber-500/[0.04]'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-100">
+                            {locked ? 'Söylenmemiş bir iş' : q.title}
+                          </span>
+                          <span className="shrink-0 font-mono tabular-nums text-[10px] text-slate-400">
+                            {daysLeft} gün
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="text-slate-400">{q.giverName}</span>
+                          {isOverview && place && <span className="text-slate-500">· {place}</span>}
+                          <span
+                            className={`rounded-full px-1.5 py-px ${
+                              q.dark ? 'bg-rose-500/15 text-rose-200' : 'bg-white/5 text-slate-300'
+                            }`}
+                          >
+                            {QUEST_KIND_LABEL[q.kind]}
+                          </span>
+                          <span className="rounded-full bg-white/5 px-1.5 py-px text-slate-400">
+                            {q.where === 'pano' ? 'Lonca panosu' : 'Yüz yüze'}
+                          </span>
+                        </div>
+                        {!isOverview && (
+                          <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                            {locked
+                              ? `${q.giverName} bir şey söylemek istiyor gibi ama sana henüz yeterince güvenmiyor.`
+                              : q.text}
+                          </p>
+                        )}
+                        {!locked && (
+                          <div className="mt-1 text-[10px] text-amber-200">
+                            Ödül: {q.rewardGold > 0 ? `${q.rewardGold} altın` : 'para yok'}
+                            {q.rewardNote ? ` · ${q.rewardNote}` : ''}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })()}
+
+          {/* Altın Başak Hanı: şu an handa olan maceracılar */}
+          {city.id === 'altinova' && selectedId === 'tavern' && (() => {
+            const now = economyState.lastSimMinutes;
+            const home = economyState.guild.parties.filter(
+              (p) => (p.status === 'idle' || p.status === 'recovering') && (p.members?.length ?? 0) > 0
+            );
+            const free = economyState.guild.freeAgents ?? [];
+            if (home.length === 0 && free.length === 0) return null;
+            return (
+              <div className="pt-4 border-t border-white/10 space-y-2.5">
+                <h2 className="text-xs font-semibold text-slate-200 tracking-wide">Handaki Maceracılar</h2>
+                {home.map((p) => (
+                  <div key={p.id} className="rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-2 space-y-2">
+                    <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-amber-200">{p.name}</span>
+                      <span className="text-[10px] text-slate-400">
+                        {p.rank} Sınıfı · {p.status === 'recovering' ? 'yaralarını sarıyor' : 'masada ilan bekliyor'}
+                      </span>
+                    </div>
+                    {p.members!.map((m) => (
+                      <PartyMemberRow key={m.id} party={p} m={m} now={now} dense />
+                    ))}
+                  </div>
+                ))}
+                {free.length > 0 && (
+                  <p className="text-[11px] leading-snug text-slate-400">
+                    <span className="text-slate-300">Partisiz, iş arayan: </span>
+                    {free.map((m) => `${m.name} (${m.role})`).join(', ')}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Ana kişilerin çocukları ve büyüyüp yetişkin olan yeni kuşak */}
+          {(() => {
+            const sid = city.id as SettlementId;
+            const isOverview = selectedId === 'overview';
+            const now = economyState.lastSimMinutes;
+            const kids = getNotablesAt(economyState, sid, isOverview ? undefined : selectedId);
+            if (kids.length === 0) return null;
+            return (
+              <div className="pt-4 border-t border-white/10 space-y-2.5">
+                <h2 className="text-xs font-semibold text-slate-200 tracking-wide">Yeni Kuşak</h2>
+                <ul className="space-y-2">
+                  {kids.map((n) => {
+                    const cal = getGameCalendar(n.bornAt);
+                    const parents = n.parents.map((p) => `${p.rel === 'annesi' ? 'Annesi' : 'Babası'} ${p.name}`).join(', ');
+                    const dead = !!economyState.npcFlags?.[n.id]?.inactive;
+                    const pp = portraitPerson(
+                      n.id,
+                      n.name,
+                      n.stage === 'çocuk' ? 'Çocuk' : n.occupation,
+                      [n.publicImage, parents].filter(Boolean).join(' · ')
+                    );
+                    return (
+                      <li key={n.id} className="flex gap-2.5 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-2">
+                        <PortraitThumb person={{ ...pp, race: n.race, inactive: pp.inactive || dead }} />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className={`text-xs font-semibold ${kn.knows(n.id) ? 'text-slate-100' : 'italic text-slate-400'}`}>{nm(n.id, n.name)}</span>
+                            <span className="shrink-0 text-[10px] text-slate-500">
+                              {notableAge(n, now)} yaş · {n.stage}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-amber-200/70">
+                            {n.stage === 'çocuk' ? 'Çocuk' : n.occupation}
+                            {n.fate ? ` · ${n.fate}` : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400">{parents}</div>
+                          <div className="text-[10px] text-slate-500">
+                            Doğum: {cal.year}. Yıl {cal.day}. Gün · {n.traits.join(', ')}
+                          </div>
+                          {n.goal && kn.knows(n.id) && <div className="text-[10px] text-slate-400">Hedefi: {n.goal}</div>}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })()}
+
+          {/* Bu mekânda karşılaşılabilecek kişiler (sırlar gösterilmez) */}
+          {(() => {
+            const sid = city.id as SettlementId;
+            const isOverview = selectedId === 'overview';
+            const people = getResidentsAt(sid, isOverview ? undefined : selectedId).filter((r) =>
+              hasArrived(economyState, r.id)
+            );
+            const family = getLeaderFamily(sid);
+            const familyHere = !isOverview && family && family.seat === activeLandmark.name;
+            const visitors = isOverview ? getVisitors(economyState, sid) : [];
+            if (people.length === 0 && !familyHere && visitors.length === 0) return null;
+            const placeLabel = (id: string) => city.landmarks.find((l) => l.id === id)?.shortLabel ?? '';
+            return (
+              <div className="pt-4 border-t border-white/10 space-y-2.5">
+                <h2 className="text-xs font-semibold text-slate-200 tracking-wide">
+                  {isOverview ? 'Tanınan Yüzler' : 'Burada Karşılaşabileceklerin'}
+                </h2>
+                {familyHere && family && (
+                  <p className="text-[11px] leading-snug text-slate-400">
+                    {family.name}:{' '}
+                    {family.members
+                      .filter((m) => m.role !== 'rakip')
+                      .map((m) => {
+                        const flag = economyState.npcFlags?.[m.id];
+                        return `${m.title} ${m.name.split(' ')[0]}${flag ? ` (${flag.text.toLocaleLowerCase('tr-TR')})` : ''}`;
+                      })
+                      .join(', ')}
+                  </p>
+                )}
+                {visitors.length > 0 && (
+                  <div className="rounded-md border border-sky-400/20 bg-sky-500/[0.05] px-2.5 py-2 text-[11px] leading-snug text-sky-100">
+                    <span className="text-slate-400">Şehirde misafir: </span>
+                    {visitors
+                      .map(
+                        (v) =>
+                          `${kn.knows(v.profile.id) ? v.profile.short : 'bir yabancı'} (${getSettlementName(v.profile.settlementId)}, ${v.daysLeft} gün daha)`
+                      )
+                      .join(', ')}
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      {visitors.map((v) => (
+                        <PortraitThumb
+                          key={v.profile.id}
+                          person={portraitPerson(v.profile.id, v.profile.name, getSettlementName(v.profile.settlementId))}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <ul className="space-y-2">
+                  {people.map((r) => (
+                    <li key={r.id} className="flex gap-2.5 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-2">
+                      <PortraitThumb person={portraitPerson(r.id, r.name, r.occupation, r.publicImage)} />
+                      <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className={`text-xs font-semibold ${kn.knows(r.id) ? 'text-slate-100' : 'italic text-slate-400'}`}>{nm(r.id, r.name)}</span>
+                        <span className="shrink-0 text-[10px] text-slate-500">
+                          {isOverview ? placeLabel(r.landmarkId) : `${r.age} yaş`}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[10px] text-amber-200/70">{r.occupation}</span>
+                        {(() => {
+                          const ns = economyState.npcs?.[r.id];
+                          if (!ns) return null;
+                          const flag = economyState.npcFlags?.[r.id];
+                          if (flag) return <span className="shrink-0 text-[10px] text-rose-300">{flag.text}</span>;
+                          const trip = getTrip(economyState, r.id);
+                          if (trip)
+                            return (
+                              <span className="shrink-0 text-[10px] text-sky-300">
+                                Yolda · {getSettlementName(trip.to)}
+                              </span>
+                            );
+                          const m = moodLabel(ns.mood);
+                          return <span className={`shrink-0 text-[10px] ${m.color}`}>{m.label}</span>;
+                        })()}
+                      </div>
+                      {!isOverview && !kn.knows(r.id) && (
+                        <p className="mt-1 text-[11px] leading-snug text-slate-500 italic">
+                          Henüz tanışmadınız. Kim olduğunu, yakınlarını ve derdini ancak tanışınca öğrenebilirsin.
+                        </p>
+                      )}
+                      {!isOverview && kn.knows(r.id) && (
+                        <>
+                          <div className="mt-0.5 text-[10px] text-slate-500">{r.kin}</div>
+                          <p className="mt-1 text-[11px] leading-snug text-slate-300">{r.publicImage}</p>
+                          {(() => {
+                            const ns = economyState.npcs?.[r.id];
+                            if (!ns) return null;
+                            const kin = ns.kin.filter((k) => k.rel !== 'çırağı' || k.alive);
+                            const life = ns.memory.filter((m) => m.public && (m.importance ?? 1) >= 2).slice(0, 3);
+                            const nowMin = economyState.lastSimMinutes;
+                            const others = getNpcProfiles().filter(
+                              (o) => o.settlementId === r.settlementId && o.id !== r.id && !isSecretRel(economyState, r.id, o.id)
+                            );
+                            const friends = others.filter((o) => getRel(economyState, r.id, o.id) >= 45).map((o) => o.short);
+                            const foes = others.filter((o) => getRel(economyState, r.id, o.id) <= -30).map((o) => o.short);
+                            return (
+                              <div className="mt-1.5 space-y-1 text-[10px] leading-snug">
+                                {kin.length > 0 && (
+                                  <div className="text-slate-400">
+                                    <span className="text-slate-500">Yakınları: </span>
+                                    {kin.map((k, i) => (
+                                      <span key={k.rel + k.name} className={k.alive ? '' : 'text-slate-600 line-through'}>
+                                        {i > 0 ? ', ' : ''}
+                                        {k.rel} {k.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {friends.length > 0 && (
+                                  <div className="text-emerald-300/80">
+                                    <span className="text-slate-500">Yakın dostları: </span>
+                                    {friends.join(', ')}
+                                  </div>
+                                )}
+                                {foes.length > 0 && (
+                                  <div className="text-rose-300/80">
+                                    <span className="text-slate-500">Arası bozuk: </span>
+                                    {foes.join(', ')}
+                                  </div>
+                                )}
+                                {life.length > 0 && (
+                                  <ul className="text-slate-400">
+                                    {life.map((m, i) => (
+                                      <li key={i}>
+                                        <span className="text-slate-600">
+                                          {Math.max(0, Math.floor((nowMin - m.at) / (24 * 60)))} gün önce ·{' '}
+                                        </span>
+                                        {m.text}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            );
+                          })()}
+                          {r.offers && r.offers.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {r.offers.map((o) => (
+                                <span
+                                  key={o}
+                                  className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-200"
+                                >
+                                  {o}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
         </div>
       </aside>
     </div>

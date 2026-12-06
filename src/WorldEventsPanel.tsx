@@ -6,7 +6,7 @@ import {
   WorldEventKind,
 } from './economySimulation';
 
-type EventFilter = 'all' | 'quests' | 'trade' | 'governance' | 'alerts';
+type EventFilter = 'all' | 'quests' | 'trade' | 'governance' | 'life' | 'nature' | 'alerts';
 
 interface WorldEventsPanelProps {
   events: WorldEvent[];
@@ -27,6 +27,16 @@ const KIND_META: Record<
   civic: { label: 'Şehir', colorClass: 'text-teal-300' },
   raid: { label: 'Baskın', colorClass: 'text-red-400' },
   quest: { label: 'Lonca', colorClass: 'text-amber-200' },
+  goblin_fission: { label: 'Goblin', colorClass: 'text-red-300' },
+  goblin_leader: { label: 'Goblin', colorClass: 'text-red-300' },
+  goblin_activity: { label: 'Goblin', colorClass: 'text-orange-300' },
+  predator_descent: { label: 'Yırtıcı', colorClass: 'text-red-400' },
+  wildlife_boom: { label: 'Doğa', colorClass: 'text-emerald-300' },
+  wildlife_famine: { label: 'Doğa', colorClass: 'text-lime-300' },
+  market: { label: 'Pazar', colorClass: 'text-yellow-300' },
+  crisis: { label: 'Kriz', colorClass: 'text-rose-400' },
+  festival: { label: 'Şenlik', colorClass: 'text-fuchsia-300' },
+  npc: { label: 'Halk', colorClass: 'text-cyan-300' },
 };
 
 const FILTER_OPTIONS: { id: EventFilter; label: string }[] = [
@@ -34,7 +44,9 @@ const FILTER_OPTIONS: { id: EventFilter; label: string }[] = [
   { id: 'quests', label: 'Lonca' },
   { id: 'trade', label: 'Ticaret' },
   { id: 'governance', label: 'Yönetim' },
-  { id: 'alerts', label: 'Uyarı' },
+  { id: 'life', label: 'Yaşam' },
+  { id: 'nature', label: 'Doğa' },
+  { id: 'alerts', label: 'Tehlike' },
 ];
 
 export function WorldEventsPanel({
@@ -87,8 +99,28 @@ export function WorldEventsPanel({
           ev.kind === 'civic'
       );
     }
+    if (filter === 'life') {
+      return events.filter(
+        (ev) => ev.kind === 'market' || ev.kind === 'crisis' || ev.kind === 'festival' || ev.kind === 'npc'
+      );
+    }
+    if (filter === 'nature') {
+      return events.filter(
+        (ev) =>
+          ev.kind === 'wildlife_boom' ||
+          ev.kind === 'wildlife_famine' ||
+          ev.kind === 'predator_descent'
+      );
+    }
     return events.filter(
-      (ev) => ev.kind === 'stock_alert' || ev.kind === 'raid'
+      (ev) =>
+        ev.kind === 'stock_alert' ||
+        ev.kind === 'raid' ||
+        ev.kind === 'crisis' ||
+        ev.kind === 'predator_descent' ||
+        ev.kind === 'goblin_activity' ||
+        ev.kind === 'goblin_leader' ||
+        ev.kind === 'goblin_fission'
     );
   }, [events, filter, economyVersion]);
 
@@ -154,7 +186,7 @@ export function WorldEventsPanel({
       </div>
 
       {/* Category Filter Tabs */}
-      <div className="flex items-center gap-1 px-3 py-1.5 border-b border-white/10 bg-[#0d1116]/60 shrink-0">
+      <div className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-white/10 bg-[#0d1116]/60 shrink-0">
         {FILTER_OPTIONS.map((opt) => {
           const active = filter === opt.id;
           return (

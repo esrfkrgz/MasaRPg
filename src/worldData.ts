@@ -6,7 +6,15 @@ export type LandmarkId =
   | 'market'
   | 'tavern'
   | 'streets'
-  | 'walls';
+  | 'walls'
+  | 'saltmine'
+  | 'caravanyard'
+  | 'infirmary'
+  | 'archive'
+  | 'harbor'
+  | 'tannery'
+  | 'hunters'
+  | 'grove';
 
 export interface CityLandmark {
   id: LandmarkId;
@@ -332,7 +340,7 @@ export const WALLED_CITIES: WalledCity[] = [
         highlights: [
           { label: 'Asıl Kaynak', value: 'Dağ Kaya Tuzu Madeni' },
           { label: 'Hizmetler', value: 'Büyük Han/Lonca · Demirci' },
-          { label: 'Yönetim', value: 'Lord Demirhan' },
+          { label: 'Yönetim', value: 'Lord Aldric' },
           { label: 'Kış Düzeni', value: 'Dolu Ambar · İhtiyatlı Tüketim' },
         ],
         details: [
@@ -347,13 +355,13 @@ export const WALLED_CITIES: WalledCity[] = [
         shortLabel: 'Konak',
         subtitle: 'İç Kale · Yönetim ve Divan Merkezi',
         description:
-          'Şehrin kuzeybatı tepesinde yüksek taş burçlar ve iç surla korunan Lordun Konağı, büyük divan salonu, kışla ve hazine odalarını barındırır. Lord Demirhan şehrin yönetimini, yargısını ve garnizonunu buradan yürütür.',
+          'Şehrin kuzeybatı tepesinde yüksek taş burçlar ve iç surla korunan Lordun Konağı, büyük divan salonu, kışla ve hazine odalarını barındırır. Lord Aldric şehrin yönetimini, yargısını ve garnizonunu buradan yürütür.',
         imageUrl: CITY_DETAIL_2K_IMG,
         detailU: 0.31,
         detailV: 0.17,
         detailRadius: 96,
         highlights: [
-          { label: 'Lord', value: 'Lord Demirhan' },
+          { label: 'Lord', value: 'Lord Aldric' },
           { label: 'Muhafız', value: '240 İç Kale Eri' },
           { label: 'Birimler', value: 'Divan · Hazine · Kışla' },
           { label: 'Konum', value: 'Kuzeybatı İç Kale' },
@@ -399,7 +407,7 @@ export const WALLED_CITIES: WalledCity[] = [
         detailV: 0.62,
         detailRadius: 82,
         highlights: [
-          { label: 'Hancı', value: 'Usta Boran' },
+          { label: 'Hancı', value: 'Usta Haldor' },
           { label: 'Kapasite', value: '24 Oda · 40 Atlık Ahır' },
           { label: 'Lonca Rolü', value: 'Görev Panosu ve Sözleşmeler' },
           { label: 'Konum', value: 'Ana Kapı Caddesi' },
@@ -454,6 +462,75 @@ export const WALLED_CITIES: WalledCity[] = [
           'Çift kuleli ana kapı Doğu Kervan Yolu’nu ve ova ticaret girişini doğrudan kontrol eder.',
           'Demir parmaklıklı kapı geceleri kapatılır ve kulelerde nöbet ateşleri yanar.',
           'Her burçta okçu mazgalları ve gözetleme platformları bulunur.',
+        ],
+      },
+      {
+        id: 'infirmary',
+        name: 'Şifahane ve Aşevi',
+        shortLabel: 'Şifahane',
+        subtitle: 'Doğu Mahallesi · Leydi Elise\'nin Hamiliğinde',
+        description:
+          'Doğu surlarına yakın, avlulu iki katlı taş bina. Üst katta hastalar yatar, alt kattaki uzun mutfakta her sabah yoksullara çorba ve ekmek dağıtılır. Masraflarını konak karşılar; Yeşilkoru\'dan gelen şifa özleri burada saklanır.',
+        imageUrl: CITY_DETAIL_2K_IMG,
+        detailU: 0.665,
+        detailV: 0.36,
+        detailRadius: 70,
+        highlights: [
+          { label: 'Hami', value: 'Leydi Elise' },
+          { label: 'Yatak', value: '30 Hasta Yatağı' },
+          { label: 'Aşevi', value: 'Günde ~300 Kase Çorba' },
+          { label: 'Konum', value: 'Doğu Mahallesi' },
+        ],
+        details: [
+          'Salgın zamanlarında kapıya kırmızı bez asılır ve avlu karantina alanına dönüşür.',
+          'Kıtlık yıllarında aşevinin önündeki kuyruk pazara kadar uzar.',
+          'Şifa özleri ve kurutulmuş otlar mahzende kilitli dolaplarda saklanır; anahtar yalnızca baş şifacıdadır.',
+        ],
+      },
+      {
+        id: 'saltmine',
+        name: 'Tuz Galerileri',
+        shortLabel: 'Tuz Madeni',
+        subtitle: 'Batı Yamaçları · Şehrin Asıl Zenginliği',
+        description:
+          'Şehrin batısındaki sarp dağın içine oyulmuş, kuşaklardır genişleyen kaya tuzu galerileri. Madenciler sabah karanlığında sur kapısından çıkıp yamaç patikasından galerilere tırmanır. Dağın içi kışın da donmadığı için kazı bütün yıl sürer.',
+        imageUrl: CITY_DETAIL_2K_IMG,
+        detailU: 0.13,
+        detailV: 0.5,
+        detailRadius: 80,
+        highlights: [
+          { label: 'Ustabaşı', value: 'Ustabaşı Dorran' },
+          { label: 'Madenci', value: '~1.200 İşçi' },
+          { label: 'Ürün', value: 'Kaya Tuzu Blokları' },
+          { label: 'Direkler', value: 'Söğütçay Çamından' },
+        ],
+        details: [
+          'Galeri direkleri Söğütçay\'dan gelen kalın kış çamlarından yapılır; direk sevkiyatı aksarsa kazı yavaşlar.',
+          'Eski ve terk edilmiş alt galeriler madencilerin bile pek girmediği karanlık tünellere açılır.',
+          'Kışın Başakbükü\'nden gelen mevsimlik işçiler galerilerde çalışarak ailelerine ek gelir getirir.',
+        ],
+      },
+      {
+        id: 'caravanyard',
+        name: 'Kervan Meydanı',
+        shortLabel: 'Kervan Meydanı',
+        subtitle: 'Sur Dışı · Doğu Kervan Yolu\'nun Son Durağı',
+        description:
+          'Ana kapının önündeki geniş toprak düzlük. Doğu Kervan Yolu\'ndan gelen arabalar burada sıraya girer, yükler tartılır ve kapı vergisi ödenir. Gün batımında meydan kervancı çadırları, at kokusu ve yabancı dillerle dolar.',
+        imageUrl: CITY_DETAIL_2K_IMG,
+        detailU: 0.22,
+        detailV: 0.84,
+        detailRadius: 85,
+        highlights: [
+          { label: 'Denetim', value: 'Kapı Gümrüğü' },
+          { label: 'Kervanlar', value: 'Doğu Kıtası Tüccarları' },
+          { label: 'Ana Yük', value: 'Tahıl Gelir · Tuz Gider' },
+          { label: 'Konum', value: 'Ana Kapı Önü' },
+        ],
+        details: [
+          'Doğu kervanbaşları Lordun Konağı\'yla yapılan anlaşmaları burada, kendi çadırlarında görüşmeyi tercih eder.',
+          'Kapılar gece kapandığından geç kalan kervanlar meydanda kamp kurar; geceleri buradaki çadırlarda kumar ve kaçak alışveriş eksik olmaz.',
+          'Kervan muhafızlığı arayan maceracılar sabah erkenden burada iş sorar.',
         ],
       },
     ],
@@ -683,6 +760,75 @@ export const WALLED_CITIES: WalledCity[] = [
           'Kuzey kapısı falez üstündeki doğal yeşil koridordan kuzey orman yoluna açılır.',
           'Güney kapısı güneydeki sık çam ve meşe korularının arasından geçen yola bağlanır.',
           'Kıvrımlı yeşil çatılı yüksek taş kemerler hem karşılama hem de gözetleme görevi görür.',
+        ],
+      },
+      {
+        id: 'infirmary',
+        name: 'Ay Avlulu Şifahane',
+        shortLabel: 'Şifahane',
+        subtitle: 'Batı Terasları · Maelis Aelindor\'un Şifa Evi',
+        description:
+          'Yarım ay biçimli avlusuyla batı teraslarına yaslanan şifahane. Avludaki ot tarhlarında ay yosunu, gümüş yaprak ve kar zambağı yetiştirilir; şifa özleri mahzende damıtılır. Doğunun en iyi ilaçları buradan çıkar ve Çamlıyuva üzerinden insan köylerine kadar ulaşır.',
+        imageUrl: YESILKORU_DETAIL_IMG,
+        detailU: 0.36,
+        detailV: 0.73,
+        detailRadius: 80,
+        highlights: [
+          { label: 'Usta', value: 'Maelis Aelindor' },
+          { label: 'Ürün', value: 'Şifa Özleri ve Merhemler' },
+          { label: 'Bahçe', value: 'Ay Yosunu Tarhları' },
+          { label: 'Konum', value: 'Batı Terasları' },
+        ],
+        details: [
+          'Salgın yıllarında şifahanenin özleri Konsey kararıyla insan şehirlerine de gönderilir; ama her şişe sayılır.',
+          'Avlunun ortasındaki ay havuzu, gece özlerin damıtılmasında kullanılır.',
+          'Çıraklar burada en az elli yıl çalışmadan usta sayılmaz.',
+        ],
+      },
+      {
+        id: 'archive',
+        name: 'Yıldız Kulesi Arşivi',
+        shortLabel: 'Arşiv',
+        subtitle: 'Kuzeybatı Sırtı · Yedi Dalın Kayıtları',
+        description:
+          'Kuzeybatı sırtındaki ince kuleler, Yeşilkoru\'nun kuruluşundan beri tutulan bütün kayıtları saklar. Konsey kararları, soy kütükleri ve Büyük Yangın\'ın tutanakları buradadır. Üst kat yıldız gözlemine ayrılmıştır.',
+        imageUrl: YESILKORU_DETAIL_IMG,
+        detailU: 0.29,
+        detailV: 0.12,
+        detailRadius: 70,
+        highlights: [
+          { label: 'Bekçi', value: 'Liraen Vaelith' },
+          { label: 'Kayıt', value: 'Dokuz Yüz Yıllık Tutanak' },
+          { label: 'Kat', value: 'Üç Mühürlü Bölme' },
+          { label: 'Konum', value: 'Kuzeybatı Sırtı' },
+        ],
+        details: [
+          'Mühürlü bölmeye yalnızca Konsey Başı\'nın izniyle girilir.',
+          'Büyük Yangın yılına ait raflar yangında kısmen yandı; ya da öyle söylenir.',
+          'Genç elfler soylarını öğrenmek için burada yıllarca kopya çıkarır.',
+        ],
+      },
+      {
+        id: 'harbor',
+        name: 'Falez Limanı',
+        shortLabel: 'Liman',
+        subtitle: 'Doğu Falezleri Dibi · Kıyı Tekneleri ve Martı Rıhtımı',
+        description:
+          'Falezlerin dibindeki küçük koyda, ince gövdeli elf teknelerinin bağlandığı liman. Basamaklı bir yol yukarıdaki meclis salonuna çıkar. Balık, deniz tuzu ve kıyı boyunca güneye uzanan eski deniz yolunun ticareti buradan yürür.',
+        imageUrl: YESILKORU_DETAIL_IMG,
+        detailU: 0.94,
+        detailV: 0.56,
+        detailRadius: 75,
+        highlights: [
+          { label: 'Liman Ustası', value: 'Nerys Saltwind' },
+          { label: 'Tekne', value: '~20 Kıyı Teknesi' },
+          { label: 'Ticaret', value: 'Balık, Deniz Tuzu, Kehribar' },
+          { label: 'Konum', value: 'Doğu Falezleri' },
+        ],
+        details: [
+          'Sonbahar fırtınalarında tekneler falez altındaki mağaralara çekilir.',
+          'Güneye giden eski deniz yolu yüz yıldır kullanılmıyor; haritaları arşivdedir.',
+          'Rıhtımdaki martılar elf balıkçılarını tek tek tanır, öyle derler.',
         ],
       },
     ],
@@ -921,6 +1067,75 @@ export const WALLED_CITIES: WalledCity[] = [
           'Güneybatıdan gelen doğal orman patikası doğrudan bu ahşap kapı kemerinden içeri girer.',
           'Kapı yanındaki iki küçük kulede gece gündüz nöbetçi klan muhafızları bekler.',
           'Yük arabaları ve yaya yolcular kapıdan geçerek doğrudan Ocak Meydanı’na ulaşır.',
+        ],
+      },
+      {
+        id: 'infirmary',
+        name: 'Morwen Ana\'nın Ot Evi',
+        shortLabel: 'Ot Evi',
+        subtitle: 'Doğu Çiti Dibi · Klan Şifacısının Kulübesi',
+        description:
+          'Yosun çatılı, içi kurutulmuş ot demetleriyle dolu eski bir kulübe. Morwen Ana burada hasta bakar, rüya yorumlar, kara kışlarda klanlara merhem dağıtır. Kapının üstünde her klanın bir tüyü ya da kemiği asılıdır.',
+        imageUrl: CAMLIYUVA_DETAIL_IMG,
+        detailU: 0.83,
+        detailV: 0.41,
+        detailRadius: 70,
+        highlights: [
+          { label: 'Şifacı', value: 'Morwen Ana' },
+          { label: 'Ürün', value: 'Dağ Otu Merhemleri' },
+          { label: 'Hizmet', value: 'Şifa, Rüya Yorumu' },
+          { label: 'Konum', value: 'Doğu Çiti Dibi' },
+        ],
+        details: [
+          'Yeşilkoru özleri pahalı olduğu için kasabanın çoğu Morwen Ana\'nın merhemine güvenir.',
+          'Klanlar arası kan davaları çoğu zaman bu kulübenin ocağı başında çözülür.',
+          'Kapının üstündeki tüyler arasında bir vaşak püskülü de var; kimin olduğunu kimse sormaz.',
+        ],
+      },
+      {
+        id: 'tannery',
+        name: 'Tabakhane ve Kürk Ambarı',
+        shortLabel: 'Tabakhane',
+        subtitle: 'Güneydoğu Çiti · Post, Deri ve Kürk Atölyesi',
+        description:
+          'Çitin güneydoğusundaki uzun, yosun çatılı ambar. Avcıların getirdiği postlar burada tabaklanır, kürkler sayılıp mühürlenir ve Yeşilkoru ile Altınova\'ya giden balyalar hazırlanır. Kokusu rüzgâra göre bütün kasabaya yayılır.',
+        imageUrl: CAMLIYUVA_DETAIL_IMG,
+        detailU: 0.73,
+        detailV: 0.66,
+        detailRadius: 75,
+        highlights: [
+          { label: 'Usta', value: 'Ilka Geyikgöz' },
+          { label: 'Ürün', value: 'Deri, Kürk, Post' },
+          { label: 'Mühür', value: 'Klan Av Mühürleri' },
+          { label: 'Konum', value: 'Güneydoğu Çiti' },
+        ],
+        details: [
+          'Yasal her kürkte avlayan klanın mührü bulunur; mühürsüz kürk kaçak sayılır.',
+          'Kış başında kürk fiyatı ikiye katlanır.',
+          'Ambarın arka kapısı dereye açılır; geceleri oradan balya taşındığı fısıldanır.',
+        ],
+      },
+      {
+        id: 'hunters',
+        name: 'Avcılar Locası',
+        shortLabel: 'Loca',
+        subtitle: 'Güney Çiti · Av Yasaları ve Av Payları',
+        description:
+          'Güney çitine yaslanan yosun çatılı kütük salon. Av mevsimleri, yasak vadiler ve her klanın av payı burada konuşulur. Duvarlarda Kara Kış\'ta avlanan geyiklerin boynuzları asılıdır.',
+        imageUrl: CAMLIYUVA_DETAIL_IMG,
+        detailU: 0.46,
+        detailV: 0.76,
+        detailRadius: 70,
+        highlights: [
+          { label: 'Loca Başı', value: 'Haskel Kurtpençe' },
+          { label: 'Kural', value: 'Av Yasaları' },
+          { label: 'Pay', value: 'Dört Klanın Av Payları' },
+          { label: 'Konum', value: 'Güney Çiti' },
+        ],
+        details: [
+          'Yasak vadilerin haritası locanın duvarında asılıdır; her yıl yeniden çizilir.',
+          'Genç avcılar ilk avlarını burada anlatır ve bir boynuz çentiği kazanır.',
+          'Vaşakkulak avcıları son yıllarda locaya pek uğramıyor.',
         ],
       },
     ],
@@ -1344,6 +1559,29 @@ export const WALLED_CITIES: WalledCity[] = [
           'Hasat sonunda düzenlenen sade şenlikte değirmenin ilk yeni unu köyce paylaşılır.',
         ],
       },
+      {
+        id: 'grove',
+        name: 'Meşe Korusu ve Arılıklar',
+        shortLabel: 'Koru',
+        subtitle: 'Doğu Kenarı · Arı Kovanları ve Odunluk',
+        description:
+          'Köyün doğusundaki meşe korusunun kenarı. Ağaç diplerine dizilmiş kovanlarda köyün balı yapılır, kışlık odun buradan kesilir. Koru ormana karıştığı yerde goblin izlerine en sık burada rastlanır.',
+        imageUrl: BASAKBUKU_DETAIL_IMG,
+        detailU: 0.79,
+        detailV: 0.63,
+        detailRadius: 75,
+        highlights: [
+          { label: 'Arıcı', value: 'Nell Bramble' },
+          { label: 'Ürün', value: 'Bal, Balmumu, Meşe Odunu' },
+          { label: 'Kovan', value: '~40 Kovan' },
+          { label: 'Konum', value: 'Doğu Kenarı' },
+        ],
+        details: [
+          'Başakbükü balı Altınova pazarında köyün tahılından sonra en çok aranan maldır.',
+          'Korunun derinlerine çocukların girmesi yasaktır.',
+          'Sonbaharda meşe palamudu toplamak için bütün köy buraya iner.',
+        ],
+      },
     ],
   },
   {
@@ -1583,6 +1821,29 @@ export const WALLED_CITIES: WalledCity[] = [
           'Köyün hemen doğusundaki sık çam ormanı Goblin İni vadisine uzandığından ormancılar aynı zamanda erken uyarı gözcüsüdür.',
           'Kışın soğuk ve nemli vadi havasında Altınova’dan alınan kalın yün giysiler ve yağlı çizmeler büyük önem taşır.',
           'Küçük çitli bahçeler yazın ev sofrasını destekler, temel ekmeklik tahıl ise kuzeydeki Başakbükü’nden gelir.',
+        ],
+      },
+      {
+        id: 'grove',
+        name: 'Doğu Çamlığı ve Yaşlı Çamlar',
+        shortLabel: 'Çamlık',
+        subtitle: 'Doğu Orman Hattı · Elf Sınırına Uzanan Koru',
+        description:
+          'Köyün doğusunda başlayan sık çamlık, birkaç saat ötede elflerin koru sınırına kadar uzanır. Tomrukların çoğu buradan kesilir. Derinlerdeki yaşlı çamlara dokunulmaz; ihtiyarlar onların elflerin sayılmasından çekinir.',
+        imageUrl: SOGUTCAY_DETAIL_IMG,
+        detailU: 0.86,
+        detailV: 0.33,
+        detailRadius: 80,
+        highlights: [
+          { label: 'Gözcü', value: 'Lark Thistle' },
+          { label: 'Ürün', value: 'Çam Tomruğu, Reçine' },
+          { label: 'Sınır', value: 'Elf Korusu (~3 saat)' },
+          { label: 'Konum', value: 'Doğu Orman Hattı' },
+        ],
+        details: [
+          'Orman gözcüleri her sabah çamlığın kenarındaki izleri okur.',
+          'Yaşlı çamların gövdesinde elf işaretleri olduğu söylenir.',
+          'Sonbahar gecelerinde çamlığın derinlerinden ateş ışığı görüldüğü olur.',
         ],
       },
     ],

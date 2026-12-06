@@ -1,5 +1,103 @@
 import type { AdventurerParty, GuildQuest, GuildRank } from './guildSimulation';
 import { getRemainingWaypoints, samplePolylineAt } from './hexPathfinding';
+import { drawPedestrian3D, type ObliqueBasis } from './caravanAnimation';
+
+/**
+ * Partinin üyelerini küçük figürler olarak çizer:
+ * yürürken iki sıra halinde ilerler, araştırırken etrafa dağılır,
+ * çatışmada bir halka kurup kılıç sallar; gece mola verdiğinde kamp ateşi yakar.
+ */
+function drawPartyMembers(
+  ctx: CanvasRenderingContext2D,
+  party: AdventurerParty,
+  pos: { x: number; y: number },
+  heading: number,
+  animSec: number,
+  cloak: string,
+  nightIntensity: number
+) {
+  const n = Math.min(6, Math.max(3, party.memberCount));
+  const moving = party.status === 'marching_out' || party.status === 'returning' || party.status === 'retreating';
+  const engaged = party.status === 'engaged';
+  const searching = party.status === 'investigating';
+  const ch = Math.cos(heading);
+  const sh = Math.sin(heading);
+  const figs: { x: number; y: number; h: number; walk: boolean; i: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    let x: number;
+    let y: number;
+    let h = heading;
+    let walk = moving;
+    if (moving) {
+      const row = Math.floor(i / 2);
+      const col = (i % 2) - 0.5;
+      const back = row * 4.2 + (party.status === 'retreating' ? Math.sin(animSec * 3 + i) * 0.8 : 0);
+      x = pos.x - ch * back - sh * col * 3.2;
+      y = pos.y - sh * back * 0.72 + ch * col * 3.2 * 0.72;
+    } else if (engaged) {
+      const a = (i / n) * Math.PI * 2 + Math.sin(animSec * 0.6) * 0.3;
+      x = pos.x + Math.cos(a) * 7;
+      y = pos.y + Math.sin(a) * 4.2;
+      h = a + Math.PI; // merkeze dönük
+      walk = Math.sin(animSec * 2.5 + i * 1.3) > 0.2;
+    } else {
+      const w = 0.25 + (i % 3) * 0.07;
+      const a = animSec * w * (searching ? 1 : 0.3) + i * 1.9;
+      const rr = searching ? 10 + (i % 2) * 5 : 5;
+      x = pos.x + Math.cos(a) * rr;
+      y = pos.y + Math.sin(a) * rr * 0.55;
+      h = a + Math.PI / 2;
+      walk = searching;
+    }
+    figs.push({ x, y, h, walk, i });
+  }
+  // Gece mola: kamp ateşi
+  if (!moving && !engaged && nightIntensity > 0.25) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const fl = 0.85 + Math.sin(animSec * 9) * 0.1 + Math.sin(animSec * 13.7) * 0.05;
+    const g = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, 22 * fl);
+    g.addColorStop(0, `rgba(255, 170, 70, ${(0.6 * nightIntensity).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 120, 40, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, 22 * fl, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 230, 150, 0.95)';
+    ctx.beginPath();
+    ctx.ellipse(pos.x, pos.y - 1, 1.3 * fl, 2.2 * fl, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  figs.sort((a, b) => a.y - b.y);
+  for (const f of figs) {
+    const basis: ObliqueBasis = { ox: f.x, oy: f.y, cosH: Math.cos(f.h), sinH: Math.sin(f.h) };
+    drawPedestrian3D(ctx, basis, f.i === 0 ? cloak : f.i % 2 ? '#5b4a3a' : '#3f4a52', {
+      scale: 1.35,
+      timeSec: f.walk ? animSec * (party.status === 'retreating' ? 1.6 : 1) : 0,
+      seed: f.i * 3 + party.id.length,
+      hatTint: f.i % 3 === 0 ? '#9ca3af' : undefined,
+      hasStaff: f.i === n - 1,
+      hasPack: f.i % 2 === 1,
+    });
+    // çatışmada kılıç parıltısı
+    if (engaged && Math.sin(animSec * 7 + f.i * 2.2) > 0.75) {
+      const sx = f.x + Math.cos(f.h) * 2.5;
+      const sy = f.y - 4.5;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = 'rgba(235, 240, 255, 0.9)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(sx - 1.6, sy - 1.6);
+      ctx.lineTo(sx + 1.6, sy + 1.6);
+      ctx.moveTo(sx + 1.6, sy - 1.6);
+      ctx.lineTo(sx - 1.6, sy + 1.6);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
 
 const RANK_STYLE: Record<
   GuildRank,
@@ -85,7 +183,8 @@ export function drawAdventurerParties(
   quests: readonly GuildQuest[],
   gameMinutes: number,
   hoveredPartyId: string | null,
-  nightIntensity: number
+  nightIntensity: number,
+  animSec = gameMinutes / 30
 ) {
   for (const party of parties) {
     if (!isPartyFieldActive(party)) continue;
@@ -134,11 +233,24 @@ export function drawAdventurerParties(
       }
     }
 
-    // Subtle ground shadow
-    ctx.fillStyle = 'rgba(10, 14, 18, 0.55)';
-    ctx.beginPath();
-    ctx.ellipse(pos.x - 1.5, pos.y + 7.5, 8.5, 4.2, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // Üyeler: yürüyen, arayan ya da çatışan figürler
+    const ahead = getLivePartyPosition(party, gameMinutes + 20);
+    const heading =
+      Math.hypot(ahead.x - pos.x, ahead.y - pos.y) > 0.01
+        ? Math.atan2(ahead.y - pos.y, ahead.x - pos.x)
+        : 0;
+    drawPartyMembers(ctx, party, pos, heading, animSec, isRetreating ? '#7f1d1d' : style.fill, nightIntensity);
+
+    // Sancak direği ve kalkan yalnızca fareyle üstüne gelince görünür
+    const bannerY = pos.y - 15;
+    if (isHovered) {
+      ctx.strokeStyle = '#4a3622';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+      ctx.lineTo(pos.x, bannerY);
+      ctx.stroke();
+    }
 
     // Warm torch glow at night when marching
     if (nightIntensity > 0.1) {
@@ -154,27 +266,29 @@ export function drawAdventurerParties(
       ctx.fill();
     }
 
-    // Medieval heater shield / banner token
-    const r = isHovered ? 9.5 : 8;
-    ctx.fillStyle = isRetreating ? '#b91c1c' : style.fill;
-    ctx.strokeStyle = isHovered ? '#ffffff' : style.border;
-    ctx.lineWidth = isHovered ? 2.1 : 1.4;
-    ctx.beginPath();
-    ctx.moveTo(pos.x - r * 0.85, pos.y - r * 0.85);
-    ctx.lineTo(pos.x + r * 0.85, pos.y - r * 0.85);
-    ctx.lineTo(pos.x + r * 0.85, pos.y + r * 0.1);
-    ctx.quadraticCurveTo(pos.x + r * 0.6, pos.y + r * 0.9, pos.x, pos.y + r * 1.15);
-    ctx.quadraticCurveTo(pos.x - r * 0.6, pos.y + r * 0.9, pos.x - r * 0.85, pos.y + r * 0.1);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    if (isHovered) {
+      // Medieval heater shield / banner token
+      const r = isHovered ? 8.5 : 6.8;
+      ctx.fillStyle = isRetreating ? '#b91c1c' : style.fill;
+      ctx.strokeStyle = isHovered ? '#ffffff' : style.border;
+      ctx.lineWidth = isHovered ? 2.1 : 1.4;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - r * 0.85, bannerY - r * 0.85);
+      ctx.lineTo(pos.x + r * 0.85, bannerY - r * 0.85);
+      ctx.lineTo(pos.x + r * 0.85, bannerY + r * 0.1);
+      ctx.quadraticCurveTo(pos.x + r * 0.6, bannerY + r * 0.9, pos.x, bannerY + r * 1.15);
+      ctx.quadraticCurveTo(pos.x - r * 0.6, bannerY + r * 0.9, pos.x - r * 0.85, bannerY + r * 0.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-    // Rank letter inside shield
-    ctx.fillStyle = style.text;
-    ctx.font = '700 10px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(party.rank, pos.x, pos.y + 0.5);
+      // Rank letter inside shield
+      ctx.fillStyle = style.text;
+      ctx.font = '700 8.5px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(party.rank, pos.x, bannerY + 0.5);
+    }
 
     // Floating name + status tag when hovered
     if (isHovered) {
@@ -190,8 +304,8 @@ export function drawAdventurerParties(
       const subText = `${party.rank} Sınıfı · ${statusLabel}${
         activeQuest ? ` · ${activeQuest.title}` : ''
       }`;
-      const labelY = pos.y - 20;
-      const subY = pos.y - 36;
+      const labelY = pos.y - 30;
+      const subY = pos.y - 46;
 
       ctx.font = '600 15px "Cinzel", Georgia, serif';
       ctx.lineWidth = 4.2;
