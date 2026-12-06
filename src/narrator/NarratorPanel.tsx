@@ -5,7 +5,17 @@ import type { InstantResult, NarratorAction } from './actions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { runNarratorTurn } from './narrator';
-import { DEFAULT_MODEL, listModels, loadModelName, saveModelName } from './ollama';
+import {
+  CREATIVITY_META,
+  DEFAULT_MODEL,
+  listModels,
+  loadModelName,
+  loadNarratorSettings,
+  saveModelName,
+  saveNarratorSettings,
+  type Creativity,
+  type NarratorSettings,
+} from './ollama';
 import { narratorSession, useNarratorSession, type LogEntry } from './session';
 
 interface Props {
@@ -105,6 +115,12 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [model, setModel] = useState(loadModelName);
   const [models, setModels] = useState<string[] | null>(null);
+  const [nset, setNset] = useState<NarratorSettings>(loadNarratorSettings);
+  const updateNset = (patch: Partial<NarratorSettings>) => {
+    const next = { ...nset, ...patch };
+    setNset(next);
+    saveNarratorSettings(next);
+  };
   const [conn, setConn] = useState<'checking' | 'ok' | 'missing' | 'down'>('checking');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -155,7 +171,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const turn = await runNarratorTurn(model, narratorSession.get().history, getBrief(), input, ac.signal);
+      const turn = await runNarratorTurn(model, nset, narratorSession.get().history, getBrief(), input, ac.signal);
       narratorSession.pushHistory(input, turn.raw);
       narratorSession.addLog('narrator', turn.narration, {
         thinking: turn.thinking,
@@ -177,7 +193,8 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           narratorSession.engineNote(r.text, false);
           narratorSession.requestNarration();
         }
-      } else if (turn.minutes > 0) {
+      } else if (turn.minutes > 0 && userText && userText !== 'HİKÂYEYİ BAŞLAT') {
+        // Motorun bildirdiği olayları anlatırken ya da açılışta zaman zaten işlemiştir
         narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
         onAdvance(turn.minutes);
       }
@@ -313,6 +330,41 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             </select>
           </div>
           <div className="text-[10.5px] text-slate-500">{connTitle}</div>
+
+          <label className="block pt-1 text-[11px] text-slate-400">Yaratıcılık</label>
+          <div className="flex gap-1">
+            {(Object.keys(CREATIVITY_META) as Creativity[]).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => updateNset({ creativity: c })}
+                title={CREATIVITY_META[c].hint}
+                className={`flex-1 rounded border px-1.5 py-1 text-[11px] cursor-pointer ${
+                  nset.creativity === c
+                    ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
+                    : 'border-white/15 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {CREATIVITY_META[c].label}
+              </button>
+            ))}
+          </div>
+          <div className="text-[10.5px] text-slate-500">{CREATIVITY_META[nset.creativity].hint}.</div>
+
+          <label className="flex items-start gap-2 pt-1 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={nset.think}
+              onChange={(e) => updateNset({ think: e.target.checked })}
+              className="mt-0.5 accent-amber-400"
+            />
+            <span>
+              <span className="text-[11px] text-slate-200">Düşünme</span>
+              <span className="block text-[10.5px] text-slate-500">
+                Açıkken anlatıcı yanıt vermeden önce düşünür: kurallara biraz daha sadık ama 5–10 kat yavaş.
+              </span>
+            </span>
+          </label>
         </div>
       )}
 

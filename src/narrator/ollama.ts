@@ -41,10 +41,70 @@ export async function listModels(): Promise<string[]> {
   return (data.models ?? []).map((m) => m.name);
 }
 
+// ---------------------------------------------------------------------------
+// Anlatıcı ayarları (tarayıcıda saklanır)
+
+export type Creativity = 'sadik' | 'dengeli' | 'yaratici';
+
+export const CREATIVITY_META: Record<Creativity, { label: string; hint: string; temperature: number; top_p: number }> = {
+  sadik: { label: 'Sadık', hint: 'Az uydurur, kurallara sıkı uyar, anlatı daha sade', temperature: 0.4, top_p: 0.85 },
+  dengeli: { label: 'Dengeli', hint: 'Orta', temperature: 0.65, top_p: 0.9 },
+  yaratici: { label: 'Yaratıcı', hint: 'Daha renkli anlatı, uydurma riski daha yüksek', temperature: 0.9, top_p: 0.95 },
+};
+
+export interface NarratorSettings {
+  /** Düşünme (yavaş ama kurallara daha sadık) */
+  think: boolean;
+  creativity: Creativity;
+}
+
+const SETTINGS_KEY = 'masarpg.anlaticiAyarlari';
+const DEFAULT_SETTINGS: NarratorSettings = { think: false, creativity: 'sadik' };
+
+export function loadNarratorSettings(): NarratorSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    /* yok say */
+  }
+  return { ...DEFAULT_SETTINGS };
+}
+
+export function saveNarratorSettings(s: NarratorSettings) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    /* yok say */
+  }
+}
+
+/** Oyun için örnekleme ayarları */
+export function samplingOptions(s: NarratorSettings): Record<string, number> {
+  const c = CREATIVITY_META[s.creativity];
+  return {
+    temperature: c.temperature,
+    top_p: c.top_p,
+    top_k: 40,
+    // Aynı kalıpları tekrarlamasın
+    repeat_penalty: 1.1,
+    // Kaçak uzun yanıtları kes (düşünme açıkken düşünce de buna dahil)
+    num_predict: s.think ? 4000 : 900,
+  };
+}
+
 export async function chat(
   model: string,
   messages: ChatMessage[],
-  opts: { json?: boolean; think?: boolean; signal?: AbortSignal; numCtx?: number } = {}
+  opts: {
+    json?: boolean;
+    /** JSON şeması: model yanıtı bu biçime uymak zorunda kalır */
+    schema?: object;
+    think?: boolean;
+    signal?: AbortSignal;
+    numCtx?: number;
+    options?: Record<string, number>;
+  } = {}
 ): Promise<ChatReply> {
   const t0 = performance.now();
   let res: Response;
@@ -57,9 +117,9 @@ export async function chat(
         model,
         messages,
         stream: false,
-        think: opts.think ?? true,
-        ...(opts.json ? { format: 'json' } : {}),
-        options: { num_ctx: opts.numCtx ?? 16384, temperature: 0.8 },
+        think: opts.think ?? false,
+        ...(opts.schema ? { format: opts.schema } : opts.json ? { format: 'json' } : {}),
+        options: { num_ctx: opts.numCtx ?? 16384, ...(opts.options ?? { temperature: 0.6 }) },
       }),
     });
   } catch (e) {

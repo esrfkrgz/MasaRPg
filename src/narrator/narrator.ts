@@ -1,6 +1,6 @@
 import { ABILITY_IDS } from './character';
 import { normalizeAbility, type DiceRequest } from './dice';
-import { chat, type ChatMessage } from './ollama';
+import { chat, samplingOptions, type ChatMessage, type NarratorSettings } from './ollama';
 import { parseAction, type NarratorAction } from './actions';
 
 /**
@@ -127,8 +127,50 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
   return { narration, minutes, dice, action, options: dice ? [] : options };
 }
 
+/** Yanıt şeması: Ollama modeli bu biçimin dışına çıkamaz (düşünme kapalıyken de alanlar sağlam gelir). */
+const REPLY_SCHEMA = {
+  type: 'object',
+  properties: {
+    anlati: { type: 'string' },
+    gecenDakika: { type: 'integer' },
+    zar: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          properties: {
+            neden: { type: 'string' },
+            yetenek: { type: 'string', enum: [...ABILITY_IDS] },
+            zorluk: { type: 'integer' },
+          },
+          required: ['neden', 'yetenek', 'zorluk'],
+        },
+      ],
+    },
+    eylem: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          properties: {
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye'] },
+            yon: { type: 'string' },
+            dakika: { type: ['integer', 'null'] },
+            hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },
+            esya: { type: 'string' },
+          },
+          required: ['tur'],
+        },
+      ],
+    },
+    secenekler: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['anlati', 'gecenDakika', 'zar', 'eylem', 'secenekler'],
+};
+
 export async function runNarratorTurn(
   model: string,
+  settings: NarratorSettings,
   history: HistoryItem[],
   brief: string,
   input: string,
@@ -139,6 +181,11 @@ export async function runNarratorTurn(
     ...history.slice(-MAX_HISTORY),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
-  const reply = await chat(model, messages, { json: true, think: true, signal });
+  const reply = await chat(model, messages, {
+    schema: REPLY_SCHEMA,
+    think: settings.think,
+    options: samplingOptions(settings),
+    signal,
+  });
   return { ...parseNarratorReply(reply.content), thinking: reply.thinking, durationMs: reply.durationMs, raw: reply.content };
 }
