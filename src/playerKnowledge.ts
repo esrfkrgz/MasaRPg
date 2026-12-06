@@ -34,8 +34,6 @@ const JOURNAL_MAX = 120;
  * Yeşilkoru'ya yürüyerek ~5,3 saat (arazi zorluğuyla).
  */
 export const START_HEX = { col: 52, row: 16 };
-/** Karakterin baştan yerini bildiği yerleşim (haritada işaretli gelir). */
-export const START_KNOWN_ZONE = 'yesilkoru';
 
 export interface PlayerTravel {
   waypoints: Waypoint[];
@@ -126,15 +124,13 @@ export function createPlayerKnowledge(
     arrivedOpenCity: null,
     interrupt: null,
   };
-  // Karakterin baştan bildiği yerleşim: yeri haritada işaretli (içi yine görülmemiş)
-  const knownZone = zones.find((z) => z.id === START_KNOWN_ZONE);
-  if (typeof start !== 'string' && knownZone) {
-    for (const key of knownZone.hexKeys) k.charted.add(key);
+  // Başka bir diyardan gelen yabancı: hiçbir yeri bilmeden ormanda uyanır
+  if (typeof start !== 'string') {
     addJournal(k, {
       kind: 'civic',
       atMinutes: economy.lastSimMinutes,
-      title: 'Yolculuğun başladı',
-      detail: `Sık bir ormandasın. ${knownZone.name} bu ormanın güneyinde, yarım günlük yoldan kısa bir mesafede.`,
+      title: 'Ormanda uyandın',
+      detail: 'Sık ağaçların arasında, üzerinde yalnızca bir pantolon ve gömlekle gözlerini açtın. Nerede olduğunu bilmiyorsun.',
     });
   }
   updatePresence(k, zones, economy);

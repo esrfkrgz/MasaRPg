@@ -20,6 +20,10 @@ export interface PlayerCharacter {
   name: string;
   race: string;
   role: string;
+  /** Görünüş (boy, ten, yapı) */
+  appearance: string;
+  /** Üzerindeki giysiler (envanter sayılmaz) */
+  clothing: string;
   abilities: Record<AbilityId, number>;
   hp: number;
   maxHp: number;
@@ -40,14 +44,16 @@ export function createStartingCharacter(): PlayerCharacter {
   return {
     name: 'Kaelen Ashford',
     race: 'insan',
-    role: 'gezgin',
-    abilities: { guc: 12, ceviklik: 14, dayaniklilik: 13, zeka: 10, sezgi: 13, karizma: 9 },
+    role: 'başka bir diyardan gelmiş yabancı',
+    appearance: '185 cm boyunda, esmer, güçlü ve karizmatik bir yapı',
+    clothing: 'basit bir pantolon ve gömlek; ayakkabı ya da başka bir şey yok',
+    abilities: { guc: 13, ceviklik: 12, dayaniklilik: 13, zeka: 11, sezgi: 11, karizma: 15 },
     hp: 11,
     maxHp: 11,
-    inventory: ['yıpranmış yolcu pelerini', 'kısa kılıç', 'av bıçağı', 'çakmaktaşı ve kav', 'iki günlük kuru erzak', 'deri su matarası'],
+    inventory: [],
     background: [
-      'Elf şehri Yeşilkoru\'ya gitmek için yola çıktın. Şehir bu ormanın güneyinde, yürüyerek yarım günden az bir mesafede.',
-      'Bu ormanı daha önce hiç gezmedin; içinde ne olduğunu bilmiyorsun.',
+      'Bu dünyadan değilsin. Bir ormanın içinde, nasıl geldiğini bilmeden uyandın.',
+      'Burayı, buradaki yerleri, insanları ve dilleri bilmiyorsun. Nerede olduğuna dair hiçbir bilgin yok.',
     ],
   };
 }
@@ -56,8 +62,10 @@ export function describeCharacter(c: PlayerCharacter): string {
   const ab = ABILITY_IDS.map((id) => `${ABILITY_LABEL[id]} ${c.abilities[id]} (${formatMod(abilityMod(c.abilities[id]))})`).join(', ');
   return [
     `Ad: ${c.name} · ${c.race}, ${c.role}`,
+    `Görünüş: ${c.appearance}`,
+    `Giysiler: ${c.clothing}`,
     `Can: ${c.hp}/${c.maxHp}`,
     `Yetenekler: ${ab}`,
-    `Üzerindekiler: ${c.inventory.join(', ')}`,
+    `Envanter: ${c.inventory.length ? c.inventory.join(', ') : 'boş, hiçbir eşyan yok'}`,
   ].join('\n');
 }

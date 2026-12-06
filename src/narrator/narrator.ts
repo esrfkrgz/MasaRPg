@@ -22,7 +22,10 @@ DÜNYANIN KURALLARI
 
 ZAMAN
 - Zaman yalnızca oyuncunun eylemleriyle ilerler. Her yanıtta eylemin sürdüğü gerçekçi süreyi dakika olarak "gecenDakika" alanına yaz (bir soru ya da bakınma 0–2, bir ağaca tırmanmak 3–5, kamp kurmak 30–60, uyumak 360–480).
+- Oyuncu bir süre belirtirse ("1 saat düşünüyorum", "2 saat yürüyorum") o süreyi aynen kullan.
+- Konuşma ve dövüşte geçen süreyi de gerçekçi hesapla (kısa bir konuşma 1–3, uzun bir sohbet 10–30 dakika; bir dövüş birkaç dakika) ve anlatıda belirt.
 - Anlatıda geçen süreyle "gecenDakika" aynı olsun.
+- Karakterin üzerinde DURUM'da yazandan başka hiçbir eşya yoktur; olmayan bir eşyayı kullanamaz.
 
 ZAR
 - Sonucu belirsiz ve önemli bir eylemde (tırmanma, gizlenme, dikkatle arama, ikna etme, dövüş) zar iste. Sıradan eylemlerde isteme.
