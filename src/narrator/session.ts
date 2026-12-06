@@ -24,6 +24,10 @@ interface SessionState {
   /** Bir sonraki anlatıcı çağrısına eklenecek motor notları (haritada yürüyüş vb.) */
   pendingNotes: string[];
   pendingDice: DiceRequest | null;
+  /** Anlatıcının son sunduğu seçenekler */
+  options: string[];
+  /** Açılış sahnesi istendi mi */
+  started: boolean;
   busy: boolean;
   /** Oyuncu yazmadan anlatıcının konuşması istendi (yürüyüş bitti, uyandın, arama sonucu) */
   autoPending: boolean;
@@ -31,7 +35,7 @@ interface SessionState {
 }
 
 let seq = 1;
-const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, busy: false, autoPending: false, version: 0 };
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, autoPending: false, version: 0 };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -60,6 +64,13 @@ export const narratorSession = {
   pushHistory(user: string, assistant: string) {
     state.history.push({ role: 'user', content: user }, { role: 'assistant', content: assistant });
     if (state.history.length > 40) state.history.splice(0, state.history.length - 40);
+  },
+  setOptions(o: string[]) {
+    state.options = o;
+    emit();
+  },
+  markStarted() {
+    state.started = true;
   },
   setDice(d: DiceRequest | null) {
     state.pendingDice = d;

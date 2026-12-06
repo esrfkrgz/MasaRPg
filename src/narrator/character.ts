@@ -52,7 +52,8 @@ export function createStartingCharacter(): PlayerCharacter {
     role: 'başka bir diyardan gelmiş yabancı',
     appearance: '185 cm boyunda, esmer, güçlü ve karizmatik bir yapı',
     clothing: 'basit bir pantolon ve gömlek; ayakkabı ya da başka bir şey yok',
-    abilities: { guc: 13, ceviklik: 12, dayaniklilik: 13, zeka: 11, sezgi: 11, karizma: 15 },
+    // Esref: çevik, biraz güçlü, akıllı, karizmatik
+    abilities: { guc: 12, ceviklik: 15, dayaniklilik: 12, zeka: 14, sezgi: 11, karizma: 15 },
     hp: 11,
     maxHp: 11,
     needs: startingNeeds(),

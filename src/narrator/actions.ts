@@ -60,6 +60,11 @@ const DIR_VECTORS: Record<string, [number, number]> = {
 
 export function parseDirection(raw: string): { dx: number; dy: number; label: string } | null {
   const s = fold(raw).replace(/[^a-z]/g, '');
+  if (/rastgele|herhangi|bilinmeyen|rasgele/.test(s)) {
+    const keys = Object.keys(DIR_VECTORS);
+    const [dx, dy] = DIR_VECTORS[keys[rollDie(keys.length) - 1]];
+    return { dx, dy, label: directionLabel(dx, dy) };
+  }
   // En uzun eşleşme önce (kuzeydogu, kuzeyden önce)
   const keys = Object.keys(DIR_VECTORS).sort((a, b) => b.length - a.length);
   for (const key of keys) {

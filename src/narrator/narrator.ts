@@ -40,6 +40,7 @@ Oyuncu şunlardan birini yapmak isterse "eylem" alanını doldur; sonucu motor h
 - Yürümek: {"tur": "yuru", "yon": "kuzey|güney|doğu|batı|kuzeydoğu|kuzeybatı|güneydoğu|güneybatı", "dakika": sayı ya da null}
   Oyuncu süre söylemezse dakika null olur; motor yorulana, acıkana, bir şey görene ya da bir olay olana kadar yürütür.
   Yalnızca yola koyulmayı anlat, "gecenDakika" 0 olsun. Yolda ne olduğunu motor sana sonra "MOTOR NOTLARI" ile bildirir.
+  Oyuncu yön belirtmezse ya da rastgele bir yöne yürümek isterse "yon": "rastgele" yaz; motor bir yön seçer.
   Oyuncu bir yer adı söylerse ve DURUM'da o yerin yönü yazıyorsa o yönü kullan; yön bilinmiyorsa sor.
 - Dinlenmek: {"tur": "dinlen", "dakika": sayı}   - Uyumak: {"tur": "uyu", "dakika": sayı}  ("gecenDakika" 0 olsun, süreyi motor işletir)
 - Bir şey aramak ya da toplamak: {"tur": "ara", "hedef": "su|yiyecek|odun|tas|iz|genel"}  (yalnızca aramaya başlamayı anlat, "gecenDakika" 0; sonucu motor bildirir)
@@ -53,15 +54,22 @@ DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku duru
 MOTOR NOTLARI
 Bazen oyuncu bir şey yazmadan sana yalnızca MOTOR NOTLARI gelir (yürüyüş bitti, uyandın, arama sonucu). O zaman olanı anlat, "gecenDakika" 0 olsun ve oyuncuya ne yapacağını sor.
 
+SEÇENEKLER
+Her yanıtta (zar istediğin yanıtlar hariç) oyuncuya 2–4 kısa seçenek sun: "secenekler" alanı, her biri birinci tekil şahısla yazılmış bir eylem cümlesi (ör. "Güneye doğru yürüyorum", "Çevrede su arıyorum"). Seçenekler yalnızca DURUM'daki bilgilere ve karakterin yapabileceklerine dayansın; olmayan bir şeyi seçenek yapma. Oyuncu seçeneklerin dışında da serbestçe yazabilir.
+
+AÇILIŞ
+"HİKÂYEYİ BAŞLAT" mesajı gelirse açılış sahnesini anlat: karakter bu yabancı dünyada, ormanda ilk kez gözlerini açıyor. Ne hissettiğini, üstündekileri ve çevresini DURUM'a göre betimle (4–7 cümle). "gecenDakika" 0 olsun ve seçenek sun.
+
 YANIT BİÇİMİ
 Yalnızca şu JSON'u döndür, başka hiçbir şey yazma:
-{"anlati": "2–6 cümlelik anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem}`;
+{"anlati": "anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem, "secenekler": ["...", "..."]}`;
 
 export interface NarratorTurn {
   narration: string;
   minutes: number;
   dice: DiceRequest | null;
   action: NarratorAction | null;
+  options: string[];
   thinking: string;
   durationMs: number;
   raw: string;
@@ -95,7 +103,7 @@ function extractJson(text: string): Record<string, unknown> | null {
 
 export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
   const obj = extractJson(raw);
-  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null };
+  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null, options: [] };
   const narration = String(obj.anlati ?? obj.anlatı ?? obj.narration ?? '').trim() || '(Anlatıcı sessiz kaldı.)';
   let minutes = Number(obj.gecenDakika ?? obj.gecen_dakika ?? obj.dakika ?? 1);
   if (!Number.isFinite(minutes)) minutes = 1;
@@ -112,7 +120,11 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
     };
   }
   const action = dice ? null : parseAction(obj.eylem);
-  return { narration, minutes, dice, action };
+  const rawOpts = obj.secenekler ?? obj.seçenekler ?? obj.options;
+  const options = Array.isArray(rawOpts)
+    ? rawOpts.map((o) => String(o ?? '').trim()).filter((o) => o.length > 1 && o.length < 140).slice(0, 4)
+    : [];
+  return { narration, minutes, dice, action, options: dice ? [] : options };
 }
 
 export async function runNarratorTurn(

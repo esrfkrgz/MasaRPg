@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
-import { ABILITY_LABEL, type PlayerCharacter } from './character';
+import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
 import type { InstantResult, NarratorAction } from './actions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
@@ -83,8 +83,10 @@ function Entry({ e }: { e: LogEntry }) {
   return <div className="text-center text-[10.5px] text-slate-500 italic">{e.text}</div>;
 }
 
-function NeedBar({ label, value, word }: { label: string; value: number; word: string }) {
-  const tone = value >= 85 ? 'bg-rose-500' : value >= 55 ? 'bg-amber-400' : 'bg-emerald-400/70';
+function NeedBar({ label, value, word, health }: { label: string; value: number; word: string; health?: boolean }) {
+  // İhtiyaçta dolu çubuk kötü; canda dolu çubuk iyi
+  const bad = health ? 100 - value : value;
+  const tone = bad >= 85 ? 'bg-rose-500' : bad >= 55 ? 'bg-amber-400' : 'bg-emerald-400/70';
   return (
     <div className="flex-1 min-w-0" title={`${label}: ${word} (${Math.round(value)}/100)`}>
       <div className="text-[9.5px] text-slate-400 truncate">{label}</div>
@@ -121,6 +123,16 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       alive = false;
     };
   }, [model]);
+
+  // Oyun açılınca anlatıcı hikâyeyi kendisi başlatır
+  const startStory = () => {
+    narratorSession.markStarted();
+    void callNarrator('HİKÂYEYİ BAŞLAT');
+  };
+  useEffect(() => {
+    if (conn === 'ok' && !narratorSession.get().started && narratorSession.get().log.length === 0) startStory();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn]);
 
   // Motor bir şey olduğunu bildirdiyse (yürüyüş bitti, uyandın, arama sonucu) anlatıcı kendiliğinden konuşur
   useEffect(() => {
@@ -170,6 +182,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         onAdvance(turn.minutes);
       }
       narratorSession.setDice(turn.dice);
+      narratorSession.setOptions(turn.options);
     } catch (e) {
       // Gönderilemeyen notlar kaybolmasın
       for (const n of notes) narratorSession.get().pendingNotes.push(n);
@@ -181,10 +194,11 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     }
   }
 
-  const send = () => {
-    const text = input.trim();
+  const send = (picked?: string) => {
+    const text = (picked ?? input).trim();
     if (!text || s.busy || s.pendingDice || timeRunning) return;
-    setInput('');
+    if (!picked) setInput('');
+    narratorSession.setOptions([]);
     narratorSession.addLog('player', text);
     void callNarrator(`EYLEM: ${text}`);
   };
@@ -261,9 +275,16 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       </header>
 
       <div className="flex gap-2 border-b border-white/10 px-3 py-1.5">
-        <NeedBar label="Can" value={100 - (character.hp / character.maxHp) * 100} word={`${character.hp}/${character.maxHp}`} />
+        <NeedBar label="Can" health value={(character.hp / character.maxHp) * 100} word={`${character.hp}/${character.maxHp}`} />
         {NEED_IDS.map((id) => (
           <NeedBar key={id} label={NEED_LABEL[id]} value={character.needs[id]} word={needWord(id, character.needs[id])} />
+        ))}
+      </div>
+      <div className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 flex flex-wrap gap-x-2">
+        {ABILITY_IDS.map((id) => (
+          <span key={id} title={`${ABILITY_LABEL[id]} ${character.abilities[id]}`}>
+            {ABILITY_LABEL[id]} <span className="text-slate-200">{formatMod(abilityMod(character.abilities[id]))}</span>
+          </span>
         ))}
       </div>
       {character.inventory.length > 0 && (
@@ -296,10 +317,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       )}
 
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2.5">
-        {s.log.length === 0 && (
-          <div className="text-[11px] text-slate-500 leading-snug">
-            Ne yapmak istediğini yaz. Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında
-            ilerler. Haritaya tıklayarak da yürüyebilirsin.
+        {!s.busy && !s.log.some((e) => e.kind === 'narrator') && (
+          <div className="text-[11px] text-slate-500 leading-snug space-y-2">
+            <div>
+              Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında ilerler. Ne yapacağını
+              seçeneklerden seçebilir ya da serbestçe yazabilirsin.
+            </div>
+            <button
+              type="button"
+              onClick={startStory}
+              disabled={conn !== 'ok'}
+              className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+            >
+              Hikâyeyi başlat
+            </button>
           </div>
         )}
         {s.log.map((e) => (
@@ -318,6 +349,22 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           </div>
         )}
       </div>
+
+      {s.options.length > 0 && !s.busy && !s.pendingDice && !timeRunning && (
+        <div className="border-t border-white/10 px-3 py-2 flex flex-col gap-1">
+          {s.options.map((o, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => send(o)}
+              className="text-left rounded-md border border-white/12 bg-white/5 px-2 py-1 text-[11.5px] text-slate-100 hover:bg-amber-400/15 hover:border-amber-400/40 cursor-pointer"
+            >
+              <span className="text-amber-300 mr-1.5">{i + 1}.</span>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
 
       {s.pendingDice && !s.busy && (
         <div className="border-t border-white/10 px-3 py-2 space-y-1.5">
