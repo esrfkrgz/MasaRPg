@@ -1,0 +1,311 @@
+import { useEffect, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
+import { ABILITY_LABEL, type PlayerCharacter } from './character';
+import { describeRequest, resolveRoll, resultForNarrator } from './dice';
+import { runNarratorTurn } from './narrator';
+import { DEFAULT_MODEL, listModels, loadModelName, saveModelName } from './ollama';
+import { narratorSession, useNarratorSession, type LogEntry } from './session';
+
+interface Props {
+  character: PlayerCharacter;
+  /** Motorun o anki, oyuncunun görebildiği kadarlık durum özeti */
+  getBrief: () => string;
+  /** Anlatıcının söylediği süre kadar dünyayı ilerlet */
+  onAdvance: (minutes: number) => void;
+  /** Zaman şu an ilerliyor mu (yürüyüş ya da anlatılan süre) */
+  timeRunning: boolean;
+  className?: string;
+}
+
+function fmtMinutes(m: number): string {
+  if (m < 60) return `${m} dakika`;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r ? `${h} saat ${r} dakika` : `${h} saat`;
+}
+
+function Entry({ e }: { e: LogEntry }) {
+  const [open, setOpen] = useState(false);
+  if (e.kind === 'player') {
+    return (
+      <div className="ml-8 rounded-lg bg-amber-400/10 border border-amber-400/25 px-2.5 py-1.5 text-amber-50 whitespace-pre-wrap">
+        {e.text}
+      </div>
+    );
+  }
+  if (e.kind === 'narrator') {
+    return (
+      <div className="mr-4 text-slate-100 leading-relaxed">
+        <div className="whitespace-pre-wrap font-serif text-[13px]">{e.text}</div>
+        {e.thinking && (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            className="mt-1 flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300 cursor-pointer"
+          >
+            {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            Anlatıcının düşüncesi{e.meta ? ` · ${e.meta}` : ''}
+          </button>
+        )}
+        {open && e.thinking && (
+          <div className="mt-1 max-h-48 overflow-auto rounded bg-black/30 p-2 text-[10px] text-slate-400 whitespace-pre-wrap">{e.thinking}</div>
+        )}
+      </div>
+    );
+  }
+  if (e.kind === 'dice') {
+    return (
+      <div
+        className={`flex items-center gap-2 rounded-md border px-2 py-1 text-[11px] ${
+          e.success ? 'border-emerald-400/35 bg-emerald-400/10 text-emerald-100' : 'border-rose-400/35 bg-rose-400/10 text-rose-100'
+        }`}
+      >
+        <Dices className="w-3.5 h-3.5 shrink-0" />
+        <span>{e.text}</span>
+      </div>
+    );
+  }
+  if (e.kind === 'error') {
+    return <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-200">{e.text}</div>;
+  }
+  // time & engine
+  return <div className="text-center text-[10.5px] text-slate-500 italic">{e.text}</div>;
+}
+
+export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, className = '' }: Props) {
+  useNarratorSession();
+  const s = narratorSession.get();
+  const [input, setInput] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [model, setModel] = useState(loadModelName);
+  const [models, setModels] = useState<string[] | null>(null);
+  const [conn, setConn] = useState<'checking' | 'ok' | 'missing' | 'down'>('checking');
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setConn('checking');
+    listModels()
+      .then((m) => {
+        if (!alive) return;
+        setModels(m);
+        setConn(m.includes(model) ? 'ok' : 'missing');
+      })
+      .catch(() => alive && setConn('down'));
+    return () => {
+      alive = false;
+    };
+  }, [model]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [s.version, collapsed]);
+
+  async function callNarrator(userText: string) {
+    narratorSession.setBusy(true);
+    const notes = narratorSession.takeNotes();
+    const input = `${notes.length ? `MOTOR NOTLARI (bu arada olanlar):\n${notes.map((n) => `- ${n}`).join('\n')}\n\n` : ''}${userText}`;
+    const ac = new AbortController();
+    abortRef.current = ac;
+    try {
+      const turn = await runNarratorTurn(model, narratorSession.get().history, getBrief(), input, ac.signal);
+      narratorSession.pushHistory(input, turn.raw);
+      narratorSession.addLog('narrator', turn.narration, {
+        thinking: turn.thinking,
+        meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
+      });
+      if (turn.minutes > 0) {
+        narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
+        onAdvance(turn.minutes);
+      }
+      narratorSession.setDice(turn.dice);
+    } catch (e) {
+      // Gönderilemeyen notlar kaybolmasın
+      for (const n of notes) narratorSession.get().pendingNotes.push(n);
+      if ((e as Error).name === 'AbortError') narratorSession.addLog('error', 'Anlatıcı durduruldu.');
+      else narratorSession.addLog('error', (e as Error).message);
+    } finally {
+      abortRef.current = null;
+      narratorSession.setBusy(false);
+    }
+  }
+
+  const send = () => {
+    const text = input.trim();
+    if (!text || s.busy || s.pendingDice || timeRunning) return;
+    setInput('');
+    narratorSession.addLog('player', text);
+    void callNarrator(`EYLEM: ${text}`);
+  };
+
+  const roll = () => {
+    const req = s.pendingDice;
+    if (!req || s.busy) return;
+    const r = resolveRoll(req, character);
+    const ab = req.ability ? ` ${ABILITY_LABEL[req.ability]} ${r.mod >= 0 ? '+' : ''}${r.mod}` : '';
+    narratorSession.addLog(
+      'dice',
+      `${req.reason}: d20 = ${r.roll}${ab} → ${r.total} / ${req.dc} · ${r.success ? 'Başarı' : 'Başarısızlık'}${
+        r.natural === 'kritik' ? ' (kritik!)' : r.natural === 'felaket' ? ' (felaket!)' : ''
+      }`,
+      { success: r.success }
+    );
+    narratorSession.setDice(null);
+    void callNarrator(resultForNarrator(r));
+  };
+
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={() => setCollapsed(false)}
+        className={`flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#12161b]/90 backdrop-blur-md px-3 py-1.5 text-xs text-amber-100 shadow-lg hover:bg-[#1a2028] cursor-pointer ${className}`}
+      >
+        <BookOpen className="w-3.5 h-3.5" /> Anlatıcı
+        {s.pendingDice && <Dices className="w-3.5 h-3.5 text-amber-300 animate-pulse" />}
+      </button>
+    );
+  }
+
+  const disabled = s.busy || !!s.pendingDice || timeRunning;
+  const connDot =
+    conn === 'ok' ? 'bg-emerald-400' : conn === 'checking' ? 'bg-slate-400 animate-pulse' : conn === 'missing' ? 'bg-amber-400' : 'bg-rose-500';
+  const connTitle =
+    conn === 'ok'
+      ? `Bağlı: ${model}`
+      : conn === 'checking'
+        ? 'Ollama denetleniyor…'
+        : conn === 'missing'
+          ? `Ollama açık ama "${model}" modeli yok`
+          : 'Ollama\'ya ulaşılamıyor';
+
+  return (
+    <section
+      aria-label="Anlatıcı"
+      className={`flex flex-col w-[min(94vw,400px)] rounded-lg border border-white/15 bg-[#12161b]/92 backdrop-blur-md text-xs text-slate-200 shadow-xl ${className}`}
+    >
+      <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2">
+        <BookOpen className="w-4 h-4 text-amber-300" />
+        <span className="font-semibold text-slate-100">Anlatıcı</span>
+        <span className={`w-2 h-2 rounded-full ${connDot}`} title={connTitle} />
+        <span className="text-[10px] text-slate-500 truncate">{character.name}</span>
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((o) => !o)}
+            title="Anlatıcı ayarları"
+            className="rounded p-1 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            title="Küçült"
+            className="rounded p-1 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {settingsOpen && (
+        <div className="border-b border-white/10 px-3 py-2 space-y-1.5">
+          <label className="block text-[11px] text-slate-400">Ollama modeli</label>
+          <div className="flex gap-1.5">
+            <select
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value);
+                saveModelName(e.target.value);
+              }}
+              className="flex-1 rounded border border-white/15 bg-black/30 px-1.5 py-1 text-slate-100"
+            >
+              {[...new Set([model, DEFAULT_MODEL, ...(models ?? [])])].map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="text-[10.5px] text-slate-500">{connTitle}</div>
+        </div>
+      )}
+
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2.5">
+        {s.log.length === 0 && (
+          <div className="text-[11px] text-slate-500 leading-snug">
+            Ne yapmak istediğini yaz. Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında
+            ilerler. Haritaya tıklayarak da yürüyebilirsin.
+          </div>
+        )}
+        {s.log.map((e) => (
+          <Entry key={e.id} e={e} />
+        ))}
+        {s.busy && (
+          <div className="flex items-center gap-2 text-[11px] text-slate-400">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Anlatıcı düşünüyor…
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="ml-auto rounded border border-white/15 px-1.5 text-slate-400 hover:bg-white/10 cursor-pointer"
+            >
+              Durdur
+            </button>
+          </div>
+        )}
+      </div>
+
+      {s.pendingDice && !s.busy && (
+        <div className="border-t border-white/10 px-3 py-2 space-y-1.5">
+          <div className="text-[11px] text-amber-100">
+            Anlatıcı zar istiyor: <span className="text-slate-300">{s.pendingDice.reason}</span>
+          </div>
+          <button
+            type="button"
+            onClick={roll}
+            className="w-full flex items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-400/20 px-2 py-1.5 font-medium text-amber-100 hover:bg-amber-400/30 cursor-pointer"
+          >
+            <Dices className="w-4 h-4" /> Zar at ({describeRequest(s.pendingDice, character)})
+          </button>
+        </div>
+      )}
+
+      <form
+        className="flex items-end gap-1.5 border-t border-white/10 p-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <textarea
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          rows={2}
+          placeholder={
+            timeRunning ? 'Zaman ilerliyor…' : s.pendingDice ? 'Önce zarı at' : s.busy ? 'Anlatıcı yanıtlıyor…' : 'Ne yapıyorsun?'
+          }
+          disabled={disabled}
+          className="flex-1 resize-none rounded-md border border-white/15 bg-black/30 px-2 py-1.5 text-[12px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/50 disabled:opacity-50"
+        />
+        <button
+          type="submit"
+          disabled={disabled || !input.trim()}
+          title="Gönder (Enter)"
+          className="rounded-md border border-amber-400/40 bg-amber-400/15 p-2 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </form>
+    </section>
+  );
+}

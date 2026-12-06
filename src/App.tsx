@@ -116,6 +116,19 @@ import {
 } from './playerKnowledge';
 import { buildFogCanvas, clipToSight, drawFogOfWar, drawPlayerAvatar, drawPlayerRoute, drawSightVignette } from './fogOfWar';
 import { KnowledgeContext, type KnowledgeView, loadGodMode, saveGodMode } from './KnowledgeContext';
+import { NarratorPanel } from './narrator/NarratorPanel';
+import { createStartingCharacter } from './narrator/character';
+import { buildPlayerBrief } from './narrator/worldBrief';
+import { narratorSession } from './narrator/session';
+
+/** Oyuncu modunda eylemle geçen süre ekranda bu hızla akar (oyun dakikası / gerçek saniye). */
+const ACTION_TIME_RATE = 120;
+
+function fmtDuration(mins: number): string {
+  const m = Math.max(0, Math.round(mins));
+  const h = Math.floor(m / 60);
+  return h > 0 ? `${h} sa ${m % 60} dk` : `${m} dk`;
+}
 
 const MAP_IMAGE_URL =
   '/assets/aistudio/world_map_north_sea_v3.jpg';
@@ -218,7 +231,15 @@ export default function App() {
   useEffect(() => {
     godModeRef.current = godMode;
     saveGodMode(godMode);
+    // Oyuncu modunda zaman kendiliğinden akmaz
+    if (!godMode) setGameSpeed(0);
+    else advanceBudgetRef.current = 0;
   }, [godMode]);
+  const characterRef = useRef(createStartingCharacter());
+  /** Oyuncu modunda henüz akıtılmamış oyun dakikası (anlatıcının söylediği süre ya da yürüyüş) */
+  const advanceBudgetRef = useRef(0);
+  const travelStartRef = useRef<number | null>(null);
+  const [timeRunning, setTimeRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knowledgeVersion, setKnowledgeVersion] = useState(0);
   const knowledgeRef = useRef<PlayerKnowledge | null>(null);
@@ -257,6 +278,16 @@ export default function App() {
     []
   );
 
+  /** Yürüyüş bir eylemdir: süresi kadar zaman akar, sonra dünya yine durur. */
+  const queueWalk = useCallback(() => {
+    const k = knowledgeRef.current!;
+    if (!k.travel || godModeRef.current) return;
+    const mins = travelMinutesLeft(k.travel);
+    advanceBudgetRef.current = mins;
+    travelStartRef.current = gameMinutesRef.current;
+    narratorSession.addLog('engine', `${k.travel.destLabel} yönüne yürümeye başladın (~${fmtDuration(mins)}).`);
+  }, []);
+
   /** Bir yerleşime git: izleyici modunda ya da oradaysan ekranı açar, değilsen yürür. */
   const goToCity = useCallback(
     (cityId: string, landmark: LandmarkId = 'overview') => {
@@ -270,9 +301,10 @@ export default function App() {
       if (!zone) return;
       const c = getZoneCenter(zone);
       startTravel(k, c.x, c.y, isZoneKnown(k, zone) ? zone.name : 'Bilinmeyen bir yer', cityId);
+      queueWalk();
       setKnowledgeVersion((v) => v + 1);
     },
-    [mergedZones]
+    [mergedZones, queueWalk]
   );
 
   const showCityButton = (cityId: string) => {
@@ -470,6 +502,28 @@ export default function App() {
     },
     []
   );
+
+  // Oyuncu modunda açılışta haritayı karaktere yaklaştır (sağdaki anlatıcı paneli hesaba katılır)
+  const focusedOnceRef = useRef(false);
+  useEffect(() => {
+    if (focusedOnceRef.current || godMode) return;
+    const stage = stageRef.current;
+    const k = knowledgeRef.current;
+    if (!stage || !k || stage.clientWidth === 0) return;
+    focusedOnceRef.current = true;
+    const viewW = stage.clientWidth;
+    const viewH = stage.clientHeight;
+    const z = 2.4;
+    const scale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT) * z;
+    const targetX = viewW > 900 ? (viewW - 420) / 2 : viewW / 2;
+    const targetY = viewH / 2;
+    const p = {
+      x: targetX - k.x * scale - (viewW - MAP_WIDTH * scale) / 2,
+      y: targetY - k.y * scale - (viewH - MAP_HEIGHT * scale) / 2,
+    };
+    setZoom(z);
+    setPan(clampPan(p, z));
+  }, [godMode, clampPan, mapImage]);
 
   const drawWorldMap = useCallback((
     waterSec: number,
@@ -828,19 +882,37 @@ export default function App() {
     let rafId = 0;
     let lastNow = performance.now();
     let lastShownIntMin = Math.floor(gameMinutesRef.current);
+    let wasRunning = false;
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
 
-      const spd = gameSpeedRef.current;
-      if (spd > 0) {
-        gameMinutesRef.current += dt * BASE_MINUTES_PER_REAL_SEC * spd;
+      // İzleyici modunda hız düğmeleri; oyuncu modunda yalnızca eylemlerin biriktirdiği süre akar.
+      let advance = 0;
+      if (godModeRef.current) {
+        advance = dt * BASE_MINUTES_PER_REAL_SEC * gameSpeedRef.current;
+      } else if (advanceBudgetRef.current > 0) {
+        advance = Math.min(advanceBudgetRef.current, dt * ACTION_TIME_RATE);
+        advanceBudgetRef.current -= advance;
+        if (advanceBudgetRef.current < 1e-6) advanceBudgetRef.current = 0;
+      }
+      const running = !godModeRef.current && advanceBudgetRef.current > 0;
+      if (running !== wasRunning) {
+        wasRunning = running;
+        setTimeRunning(running);
+      }
+      if (advance <= 0) {
+        // Zaman dururken de su kıpırdar, fenerler titrer
+        waterAnimSecRef.current += dt * 0.75;
+        flickerSecRef.current += dt;
+      }
+      if (advance > 0) {
+        const spd = dt > 0 ? advance / (dt * BASE_MINUTES_PER_REAL_SEC) : 1;
+        gameMinutesRef.current += advance;
         const waterScale = Math.min(2.2, 0.75 + spd * 0.25);
-        const trafficScale =
-          spd === 1 ? 1.0 : spd === 2 ? 1.8 : spd === 10 ? 5.2 : 12.0;
-        const cloudScale =
-          spd === 1 ? 1.0 : spd === 2 ? 1.7 : spd === 10 ? 4.6 : 11.0;
+        const trafficScale = spd < 1.5 ? 1.0 : spd < 6 ? 1.8 : spd < 100 ? 5.2 : 12.0;
+        const cloudScale = spd < 1.5 ? 1.0 : spd < 6 ? 1.7 : spd < 100 ? 4.6 : 11.0;
         waterAnimSecRef.current += dt * waterScale;
         trafficAnimSecRef.current += dt * trafficScale;
         flickerSecRef.current += dt;
@@ -863,6 +935,18 @@ export default function App() {
         const prevSettlement = kn.currentSettlement;
         if (stepPlayerKnowledge(kn, economyRef.current, gameMinutesRef.current, mergedZones, settlementNames)) {
           if (kn.currentSettlement !== prevSettlement || kn.arrivedOpenCity || kn.version % 8 === 0 || !kn.travel) {
+            setKnowledgeVersion(kn.version);
+          }
+        }
+        if (kn.interrupt) {
+          const msg = kn.interrupt;
+          kn.interrupt = null;
+          if (!godModeRef.current) {
+            const walked = travelStartRef.current != null ? gameMinutesRef.current - travelStartRef.current : 0;
+            travelStartRef.current = null;
+            if (kn.travel) stopTravel(kn);
+            advanceBudgetRef.current = 0;
+            narratorSession.engineNote(`${msg} (${fmtDuration(walked)} yürüdün)`);
             setKnowledgeVersion(kn.version);
           }
         }
@@ -894,7 +978,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      if (e.code === 'Space' && godModeRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
         e.preventDefault();
         setGameSpeed((prev) => (prev === 0 ? 1 : 0));
         return;
@@ -1157,6 +1241,7 @@ export default function App() {
             const kn = knowledgeRef.current!;
             const label = hitZone && isZoneKnown(kn, hitZone) ? hitZone.name : 'Seçtiğin yer';
             startTravel(kn, pt.x, pt.y, label);
+            queueWalk();
             setKnowledgeVersion((v) => v + 1);
           }
         }
@@ -1624,6 +1709,7 @@ export default function App() {
           weatherId={economyRef.current.weather}
           weatherLabel={WEATHER_META[economyRef.current.weather].shortLabel}
           onChangeSpeed={setGameSpeed}
+          showSpeed={godMode}
           className="fixed top-3 right-3 z-20"
         />
       )}
@@ -1725,7 +1811,9 @@ export default function App() {
           <span className="text-slate-300 truncate">
             {(() => {
               const z = mergedZones.find((zz) => zz.id === knowledge.currentZoneId);
-              const here = z ? z.name : 'Açık arazi';
+              const ph = pixelToHex(knowledge.x, knowledge.y);
+              const cellHere = ph ? hexEnv.cells.get(hexKey(ph.col, ph.row)) : undefined;
+              const here = z && isZoneKnown(knowledge, z) ? z.name : cellHere ? cellHere.terrainLabel : 'Açık arazi';
               if (!knowledge.travel) return `${here} · beklemede`;
               const mins = travelMinutesLeft(knowledge.travel);
               const h = Math.floor(mins / 60);
@@ -1737,6 +1825,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                if (!godMode) {
+                  const walked = travelStartRef.current != null ? gameMinutesRef.current - travelStartRef.current : 0;
+                  travelStartRef.current = null;
+                  advanceBudgetRef.current = 0;
+                  narratorSession.engineNote(`Yürümeyi bıraktın (${fmtDuration(walked)} yürüdün).`);
+                }
                 stopTravel(knowledge);
                 setKnowledgeVersion((v) => v + 1);
               }}
@@ -1745,7 +1839,7 @@ export default function App() {
               Dur
             </button>
           )}
-          {knowledge.travel && gameSpeed === 0 && (
+          {knowledge.travel && godMode && gameSpeed === 0 && (
             <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
           )}
           {!knowledge.travel && !godMode && (
@@ -1779,6 +1873,28 @@ export default function App() {
         />
       </div>
 
+      {/* Anlatıcı: oyuncu modunda eylemler buradan yazılır */}
+      {!godMode && (
+        <NarratorPanel
+          character={characterRef.current}
+          timeRunning={timeRunning}
+          onAdvance={(m) => {
+            advanceBudgetRef.current += m;
+          }}
+          getBrief={() =>
+            buildPlayerBrief({
+              k: knowledgeRef.current!,
+              economy: economyRef.current,
+              env: hexEnvRef.current,
+              zones: mergedZones,
+              character: characterRef.current,
+              minutes: gameMinutesRef.current,
+            })
+          }
+          className={activeCity ? 'fixed left-3 bottom-3 z-40 max-h-[62vh]' : 'fixed right-3 top-14 bottom-14 z-30'}
+        />
+      )}
+
       {/* Interactive 2K Panoramic City Detail View */}
       {activeCity && (
         <CityDetailView
@@ -1791,6 +1907,7 @@ export default function App() {
           zoneSummary={hexEnv.zoneSummaries.get(activeCity.id) ?? null}
           initialLandmarkId={initialLandmarkId}
           onChangeSpeed={setGameSpeed}
+          showSpeed={godMode}
           onClose={() => setActiveCityId(null)}
         />
       )}

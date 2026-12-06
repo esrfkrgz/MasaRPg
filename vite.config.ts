@@ -4,6 +4,15 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+// Yerel anlatıcı (Ollama) için: tarayıcı /ollama/... adresine gider, Vite 11434'e aktarır.
+const ollamaProxy = {
+  '/ollama': {
+    target: 'http://127.0.0.1:11434',
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/ollama/, ''),
+  },
+};
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -33,7 +42,9 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    preview: { proxy: ollamaProxy },
     server: {
+      proxy: ollamaProxy,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

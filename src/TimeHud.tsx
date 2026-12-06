@@ -8,6 +8,8 @@ interface TimeHudProps {
   weatherId?: WeatherId;
   weatherLabel?: string;
   onChangeSpeed: (next: GameSpeed) => void;
+  /** Oyuncu modunda zaman yalnızca eylemlerle ilerler; hız düğmeleri gizlenir. */
+  showSpeed?: boolean;
   className?: string;
 }
 
@@ -19,6 +21,7 @@ export function TimeHud({
   weatherId = 'clear',
   weatherLabel,
   onChangeSpeed,
+  showSpeed = true,
   className = '',
 }: TimeHudProps) {
   const PhaseIcon =
@@ -98,9 +101,10 @@ export function TimeHud({
         </span>
       </div>
 
-      <div className="h-4 w-px bg-white/15 shrink-0" />
+      {showSpeed && <div className="h-4 w-px bg-white/15 shrink-0" />}
 
       {/* Pause & Speed Controls (x1, x2, x10, x500) */}
+      {showSpeed && (
       <div className="flex items-center gap-0.5 shrink-0">
         <button
           type="button"
@@ -139,6 +143,7 @@ export function TimeHud({
           );
         })}
       </div>
+      )}
     </div>
   );
 }

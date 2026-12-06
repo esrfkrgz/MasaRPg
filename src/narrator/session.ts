@@ -1,0 +1,79 @@
+import { useSyncExternalStore } from 'react';
+import type { DiceRequest } from './dice';
+import type { HistoryItem } from './narrator';
+
+/**
+ * Anlatıcı oturumu: ekrandaki kayıt, modele giden geçmiş ve motorun biriktirdiği notlar.
+ * Bileşen kapanıp açılsa da (şehir ekranı vb.) kaybolmasın diye modül düzeyinde tutulur.
+ */
+
+export type LogKind = 'player' | 'narrator' | 'dice' | 'time' | 'engine' | 'error';
+
+export interface LogEntry {
+  id: number;
+  kind: LogKind;
+  text: string;
+  thinking?: string;
+  meta?: string;
+  success?: boolean;
+}
+
+interface SessionState {
+  log: LogEntry[];
+  history: HistoryItem[];
+  /** Bir sonraki anlatıcı çağrısına eklenecek motor notları (haritada yürüyüş vb.) */
+  pendingNotes: string[];
+  pendingDice: DiceRequest | null;
+  busy: boolean;
+  version: number;
+}
+
+let seq = 1;
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, busy: false, version: 0 };
+const listeners = new Set<() => void>();
+
+function emit() {
+  state.version++;
+  listeners.forEach((l) => l());
+}
+
+export const narratorSession = {
+  get: () => state,
+  addLog(kind: LogKind, text: string, extra: Partial<Omit<LogEntry, 'id' | 'kind' | 'text'>> = {}) {
+    state.log.push({ id: seq++, kind, text, ...extra });
+    if (state.log.length > 300) state.log.splice(0, state.log.length - 300);
+    emit();
+  },
+  /** Motorun olduğu bir şey: kayda yazılır ve bir sonraki anlatıcı çağrısına eklenir. */
+  engineNote(text: string, show = true) {
+    state.pendingNotes.push(text);
+    if (show) this.addLog('engine', text);
+    else emit();
+  },
+  takeNotes(): string[] {
+    const n = state.pendingNotes;
+    state.pendingNotes = [];
+    return n;
+  },
+  pushHistory(user: string, assistant: string) {
+    state.history.push({ role: 'user', content: user }, { role: 'assistant', content: assistant });
+    if (state.history.length > 40) state.history.splice(0, state.history.length - 40);
+  },
+  setDice(d: DiceRequest | null) {
+    state.pendingDice = d;
+    emit();
+  },
+  setBusy(b: boolean) {
+    state.busy = b;
+    emit();
+  },
+};
+
+function subscribe(l: () => void) {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+export function useNarratorSession(): number {
+  return useSyncExternalStore(subscribe, () => state.version);
+}

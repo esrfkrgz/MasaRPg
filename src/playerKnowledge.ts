@@ -29,6 +29,14 @@ export const SIGHT_PX = HEX_WIDTH * 2.6;
 const WALK_KMH = 4.5;
 const JOURNAL_MAX = 120;
 
+/**
+ * Başlangıç noktası: Yeşilkoru'nun kuzeyindeki sık orman (hex 52,16).
+ * Yeşilkoru'ya yürüyerek ~5,3 saat (arazi zorluğuyla).
+ */
+export const START_HEX = { col: 52, row: 16 };
+/** Karakterin baştan yerini bildiği yerleşim (haritada işaretli gelir). */
+export const START_KNOWN_ZONE = 'yesilkoru';
+
 export interface PlayerTravel {
   waypoints: Waypoint[];
   costKm: number;
@@ -62,6 +70,11 @@ export interface PlayerKnowledge {
   terrainVersion: number;
   /** Varışta açılması istenen şehir (App okur ve temizler). */
   arrivedOpenCity: string | null;
+  /**
+   * Yürüyüşü yarıda kesen bir şey oldu (kamp görüldü, yerleşime girildi, varıldı).
+   * App okur, zamanı durdurur ve anlatıcıya not düşer.
+   */
+  interrupt: string | null;
 }
 
 function zoneCenter(zone: MergedMapZone): { x: number; y: number } {
@@ -86,10 +99,12 @@ export function getZoneCenter(zone: MergedMapZone) {
 export function createPlayerKnowledge(
   zones: MergedMapZone[],
   economy: WorldEconomyState,
-  startZoneId = 'altinova'
+  start: string | { col: number; row: number } = START_HEX
 ): PlayerKnowledge {
-  const start = zones.find((z) => z.id === startZoneId) ?? zones[0];
-  const c = zoneCenter(start);
+  const c =
+    typeof start === 'string'
+      ? zoneCenter(zones.find((z) => z.id === start) ?? zones[0])
+      : hexToCenter(start.col, start.row);
   const k: PlayerKnowledge = {
     x: c.x,
     y: c.y,
@@ -109,7 +124,19 @@ export function createPlayerKnowledge(
     version: 1,
     terrainVersion: 1,
     arrivedOpenCity: null,
+    interrupt: null,
   };
+  // Karakterin baştan bildiği yerleşim: yeri haritada işaretli (içi yine görülmemiş)
+  const knownZone = zones.find((z) => z.id === START_KNOWN_ZONE);
+  if (typeof start !== 'string' && knownZone) {
+    for (const key of knownZone.hexKeys) k.charted.add(key);
+    addJournal(k, {
+      kind: 'civic',
+      atMinutes: economy.lastSimMinutes,
+      title: 'Yolculuğun başladı',
+      detail: `Sık bir ormandasın. ${knownZone.name} bu ormanın güneyinde, yarım günlük yoldan kısa bir mesafede.`,
+    });
+  }
   updatePresence(k, zones, economy);
   revealAround(k);
   return k;
@@ -234,11 +261,16 @@ export function stepPlayerKnowledge(
     if (t.progress >= 1) {
       if (t.openOnArrival) k.arrivedOpenCity = t.openOnArrival;
       k.travel = null;
+      k.interrupt = `${t.destLabel} yönündeki yürüyüşün bitti.`;
     }
   }
   if (changed) {
     revealAround(k);
+    const before = k.currentSettlement;
     updatePresence(k, zones, economy);
+    if (k.travel && k.currentSettlement && k.currentSettlement !== before && k.travel.openOnArrival !== k.currentSettlement) {
+      k.interrupt = `Yürürken ${settlementNames[k.currentSettlement] ?? k.currentSettlement} yerleşimine girdin ve durdun.`;
+    }
   }
 
   // 2. Görüş alanındaki kamplar
@@ -252,6 +284,7 @@ export function stepPlayerKnowledge(
         title: `Bir goblin kampı gördün: ${camp.name}`,
         detail: `${camp.regionLabel} civarında duman ve çalı çitler. Yeri haritana işlendi.`,
       });
+      if (k.travel) k.interrupt = `Yürürken bir goblin kampı gördün (${camp.name}) ve durdun.`;
       changed = true;
     }
   }

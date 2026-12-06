@@ -82,6 +82,7 @@ interface CityDetailViewProps {
   zoneSummary?: HexClusterSummary | null;
   initialLandmarkId?: LandmarkId;
   onChangeSpeed: (next: GameSpeed) => void;
+  showSpeed?: boolean;
   onClose: () => void;
 }
 
@@ -95,6 +96,7 @@ export function CityDetailView({
   zoneSummary = null,
   initialLandmarkId = 'overview',
   onChangeSpeed,
+  showSpeed = true,
   onClose,
 }: CityDetailViewProps) {
   const [selectedId, setSelectedId] = useState<LandmarkId>(initialLandmarkId);
@@ -628,6 +630,7 @@ export function CityDetailView({
           weatherId={economyState.weather}
           weatherLabel={WEATHER_META[economyState.weather].shortLabel}
           onChangeSpeed={onChangeSpeed}
+          showSpeed={showSpeed}
           className="absolute top-4 right-4 z-10"
         />
       </div>

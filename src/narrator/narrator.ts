@@ -1,0 +1,107 @@
+import { ABILITY_IDS } from './character';
+import { normalizeAbility, type DiceRequest } from './dice';
+import { chat, type ChatMessage } from './ollama';
+
+/**
+ * Anlatıcı: oyuncunun eylemini, motorun verdiği durum özetiyle birlikte yerel modele gönderir.
+ * Model yalnızca JSON döner: anlatı, geçen süre ve gerekirse bir zar isteği.
+ * Zamanı motor ilerletir, zarı motor atar; model yalnızca anlatır ve karar ister.
+ */
+
+export const SYSTEM_PROMPT = `Sen karanlık ve gerçekçi bir fantastik dünyada geçen bir masaüstü rol yapma oyununun anlatıcısısın (oyun yöneticisi).
+Her zaman Türkçe yaz. Oyuncuya "sen" diye hitap et, ikinci tekil şahıs ve şimdiki zaman kullan.
+
+DÜNYANIN KURALLARI
+- Dünyayı bir oyun motoru yönetir. Her mesajda sana motorun hazırladığı bir DURUM özeti gelir. O özet, oyuncunun karakterinin şu an görebildiği, duyabildiği ve bildiği HER ŞEYDİR.
+- DURUM'da olmayan somut bir şeyi uydurma: kişi, yerleşim, yol, patika, yapı, kamp, canavar, hayvan, eşya, iz, ses kaynağı ya da olay ekleme. Bunların varlığına motor karar verir.
+- Atmosferi serbestçe betimleyebilirsin: ışık, rüzgâr, yaprak hışırtısı, nem, toprağın kokusu, yorgunluk, açlık. Bunlar dünyaya yeni bir varlık eklemez.
+- Oyuncu DURUM'da olmayan bir şeyi ararsa (patika, su, iz, insan), bulamadığını ya da göremediğini anlat. Bir şey bulmasını sağlayacak bilgi sende yok.
+- Karakterin bilmediği bir şeyi ona söyletme ya da bildirme. Haritada nerede olduğunu yalnızca DURUM'daki kadar bilir.
+- Oyuncunun adına karar verme; yalnızca onun yaptığını söylediği eylemi ve sonucunu anlat. Sonda oyuncuya ne yapacağını sorabilirsin.
+- Karakter adları Türkçe olmamalı (oyuncunun karakteri: DURUM'da yazan ad).
+
+ZAMAN
+- Zaman yalnızca oyuncunun eylemleriyle ilerler. Her yanıtta eylemin sürdüğü gerçekçi süreyi dakika olarak "gecenDakika" alanına yaz (bir soru ya da bakınma 0–2, bir ağaca tırmanmak 3–5, kamp kurmak 30–60, uyumak 360–480).
+- Anlatıda geçen süreyle "gecenDakika" aynı olsun.
+
+ZAR
+- Sonucu belirsiz ve önemli bir eylemde (tırmanma, gizlenme, dikkatle arama, ikna etme, dövüş) zar iste. Sıradan eylemlerde isteme.
+- Zar istediğinde eylemin SONUCUNU ANLATMA. Yalnızca girişimin başladığı anı anlat ve zar sonucunu bekle. Zarı oyuncu atar, sonucu motor bildirir.
+- Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "zorluk": 5 ile 25 arası}.
+- Sana "ZAR SONUCU" geldiğinde sonucu ona göre anlat: BAŞARI ise eylem işe yarar, BAŞARISIZLIK ise yaramaz ya da bir bedeli olur. Başarı bile DURUM'da olmayan bir şeyi yaratmaz.
+
+YANIT BİÇİMİ
+Yalnızca şu JSON'u döndür, başka hiçbir şey yazma:
+{"anlati": "2–6 cümlelik anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği}`;
+
+export interface NarratorTurn {
+  narration: string;
+  minutes: number;
+  dice: DiceRequest | null;
+  thinking: string;
+  durationMs: number;
+  raw: string;
+}
+
+/** Anlatıcı geçmişinde tutulan bir tur (durum özeti yalnızca son mesaja eklenir). */
+export interface HistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+const MAX_HISTORY = 16;
+
+function extractJson(text: string): Record<string, unknown> | null {
+  const t = text.trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    const a = t.indexOf('{');
+    const b = t.lastIndexOf('}');
+    if (a >= 0 && b > a) {
+      try {
+        return JSON.parse(t.slice(a, b + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
+  const obj = extractJson(raw);
+  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null };
+  const narration = String(obj.anlati ?? obj.anlatı ?? obj.narration ?? '').trim() || '(Anlatıcı sessiz kaldı.)';
+  let minutes = Number(obj.gecenDakika ?? obj.gecen_dakika ?? obj.dakika ?? 1);
+  if (!Number.isFinite(minutes)) minutes = 1;
+  minutes = Math.max(0, Math.min(12 * 60, Math.round(minutes)));
+  let dice: DiceRequest | null = null;
+  const z = obj.zar as Record<string, unknown> | null | undefined;
+  if (z && typeof z === 'object') {
+    let dc = Number(z.zorluk ?? z.dc ?? 12);
+    if (!Number.isFinite(dc)) dc = 12;
+    dice = {
+      reason: String(z.neden ?? 'Zar at').trim(),
+      ability: normalizeAbility(z.yetenek ?? z.beceri ?? z.neden),
+      dc: Math.max(5, Math.min(30, Math.round(dc))),
+    };
+  }
+  return { narration, minutes, dice };
+}
+
+export async function runNarratorTurn(
+  model: string,
+  history: HistoryItem[],
+  brief: string,
+  input: string,
+  signal?: AbortSignal
+): Promise<NarratorTurn> {
+  const messages: ChatMessage[] = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    ...history.slice(-MAX_HISTORY),
+    { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
+  ];
+  const reply = await chat(model, messages, { json: true, think: true, signal });
+  return { ...parseNarratorReply(reply.content), thinking: reply.thinking, durationMs: reply.durationMs, raw: reply.content };
+}
