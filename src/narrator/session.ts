@@ -25,11 +25,13 @@ interface SessionState {
   pendingNotes: string[];
   pendingDice: DiceRequest | null;
   busy: boolean;
+  /** Oyuncu yazmadan anlatıcının konuşması istendi (yürüyüş bitti, uyandın, arama sonucu) */
+  autoPending: boolean;
   version: number;
 }
 
 let seq = 1;
-const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, busy: false, version: 0 };
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, busy: false, autoPending: false, version: 0 };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -62,6 +64,16 @@ export const narratorSession = {
   setDice(d: DiceRequest | null) {
     state.pendingDice = d;
     emit();
+  },
+  /** Bekleyen notları anlatıcıya kendiliğinden anlattır */
+  requestNarration() {
+    state.autoPending = true;
+    emit();
+  },
+  takeAuto(): boolean {
+    const a = state.autoPending;
+    state.autoPending = false;
+    return a;
   },
   setBusy(b: boolean) {
     state.busy = b;

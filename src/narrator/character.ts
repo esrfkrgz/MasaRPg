@@ -1,3 +1,5 @@
+import { describeNeeds, startingNeeds, type Needs } from './needs';
+
 /**
  * Oyuncu karakteri (ilk aşama: sabit bir karakter; karakter oluşturma sonra gelecek).
  * Yetenek puanları klasik 3–18 ölçeğinde; değiştirici = floor((puan - 10) / 2).
@@ -27,6 +29,9 @@ export interface PlayerCharacter {
   abilities: Record<AbilityId, number>;
   hp: number;
   maxHp: number;
+  needs: Needs;
+  /** Ayağında bir şey var mı (yalın ayak yürümek yavaş ve tehlikeli) */
+  barefoot: boolean;
   inventory: string[];
   /** Karakterin oyuna başlarken bildiği şeyler (anlatıcıya bu kadarı söylenir). */
   background: string[];
@@ -50,6 +55,8 @@ export function createStartingCharacter(): PlayerCharacter {
     abilities: { guc: 13, ceviklik: 12, dayaniklilik: 13, zeka: 11, sezgi: 11, karizma: 15 },
     hp: 11,
     maxHp: 11,
+    needs: startingNeeds(),
+    barefoot: true,
     inventory: [],
     background: [
       'Bu dünyadan değilsin. Bir ormanın içinde, nasıl geldiğini bilmeden uyandın.',
@@ -64,7 +71,8 @@ export function describeCharacter(c: PlayerCharacter): string {
     `Ad: ${c.name} · ${c.race}, ${c.role}`,
     `Görünüş: ${c.appearance}`,
     `Giysiler: ${c.clothing}`,
-    `Can: ${c.hp}/${c.maxHp}`,
+    `Can: ${c.hp}/${c.maxHp}${c.barefoot ? ' · yalın ayak' : ''}`,
+    `Beden: ${describeNeeds(c.needs)}`,
     `Yetenekler: ${ab}`,
     `Envanter: ${c.inventory.length ? c.inventory.join(', ') : 'boş, hiçbir eşyan yok'}`,
   ].join('\n');

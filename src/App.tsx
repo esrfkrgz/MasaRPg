@@ -120,6 +120,20 @@ import { NarratorPanel } from './narrator/NarratorPanel';
 import { createStartingCharacter } from './narrator/character';
 import { buildPlayerBrief } from './narrator/worldBrief';
 import { narratorSession } from './narrator/session';
+import {
+  advanceWalk,
+  parseDirection,
+  resolveDrink,
+  resolveEat,
+  resolveSearch,
+  startWalk,
+  walkSummary,
+  type ActionCtx,
+  type ActiveAction,
+  type NarratorAction,
+} from './narrator/actions';
+import { crossingNote, stepNeeds, type Activity } from './narrator/needs';
+import type { ActionOutcome } from './narrator/NarratorPanel';
 
 /** Oyuncu modunda eylemle geçen süre ekranda bu hızla akar (oyun dakikası / gerçek saniye). */
 const ACTION_TIME_RATE = 120;
@@ -233,12 +247,16 @@ export default function App() {
     saveGodMode(godMode);
     // Oyuncu modunda zaman kendiliğinden akmaz
     if (!godMode) setGameSpeed(0);
-    else advanceBudgetRef.current = 0;
+    else {
+      advanceBudgetRef.current = 0;
+      activeActionRef.current = null;
+    }
   }, [godMode]);
   const characterRef = useRef(createStartingCharacter());
   /** Oyuncu modunda henüz akıtılmamış oyun dakikası (anlatıcının söylediği süre ya da yürüyüş) */
   const advanceBudgetRef = useRef(0);
-  const travelStartRef = useRef<number | null>(null);
+  /** Motorun yürüttüğü süreli eylem (yürüyüş, dinlenme, uyku) */
+  const activeActionRef = useRef<ActiveAction | null>(null);
   const [timeRunning, setTimeRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [knowledgeVersion, setKnowledgeVersion] = useState(0);
@@ -278,15 +296,60 @@ export default function App() {
     []
   );
 
-  /** Yürüyüş bir eylemdir: süresi kadar zaman akar, sonra dünya yine durur. */
-  const queueWalk = useCallback(() => {
-    const k = knowledgeRef.current!;
-    if (!k.travel || godModeRef.current) return;
-    const mins = travelMinutesLeft(k.travel);
-    advanceBudgetRef.current = mins;
-    travelStartRef.current = gameMinutesRef.current;
-    narratorSession.addLog('engine', `${k.travel.destLabel} yönüne yürümeye başladın (~${fmtDuration(mins)}).`);
-  }, []);
+  const makeActionCtx = (): ActionCtx => ({
+    k: knowledgeRef.current!,
+    economy: economyRef.current,
+    env: hexEnvRef.current,
+    zones: mergedZones,
+    character: characterRef.current,
+    minutes: gameMinutesRef.current,
+  });
+
+  /** Süreli eylemi bitir: motor notu düşer, anlatıcı olanı anlatır. */
+  const finishAction = (reason: string, narrate = true) => {
+    const act = activeActionRef.current;
+    activeActionRef.current = null;
+    if (!act) return;
+    let note: string;
+    if (act.kind === 'walk') note = `${walkSummary(act)}. ${reason}`;
+    else if (act.kind === 'sleep') note = `${fmtDuration(act.elapsed)} uyudun. ${reason}`;
+    else note = `${fmtDuration(act.elapsed)} dinlendin. ${reason}`;
+    narratorSession.engineNote(note);
+    if (narrate) narratorSession.requestNarration();
+    setKnowledgeVersion((v) => v + 1);
+  };
+  const makeActionCtxRef = useRef(makeActionCtx);
+  makeActionCtxRef.current = makeActionCtx;
+  const finishActionRef = useRef(finishAction);
+  finishActionRef.current = finishAction;
+
+  /** Anlatıcının istediği eylemi motor uygular */
+  const handleNarratorAction = (a: NarratorAction): ActionOutcome => {
+    const ctx = makeActionCtx();
+    switch (a.tur) {
+      case 'yuru': {
+        const dir = parseDirection(a.yon);
+        if (!dir) return { kind: 'error', text: `Yürüme yönü anlaşılamadı ("${a.yon}"). Oyuncuya hangi yöne yürüyeceğini sor.` };
+        activeActionRef.current = startWalk(ctx, dir, a.dakika);
+        narratorSession.addLog(
+          'engine',
+          `${dir.label.charAt(0).toLocaleUpperCase('tr')}${dir.label.slice(1)} yönüne yürümeye başladın${a.dakika ? ` (${fmtDuration(a.dakika)})` : ''}. Her 5 dakikada bir olay zarı atılıyor.`
+        );
+        return { kind: 'started' };
+      }
+      case 'dinlen':
+      case 'uyu':
+        activeActionRef.current = { kind: a.tur === 'uyu' ? 'sleep' : 'rest', limit: a.dakika, elapsed: 0 };
+        narratorSession.addLog('engine', `${a.tur === 'uyu' ? 'Uyuyorsun' : 'Dinleniyorsun'} (${fmtDuration(a.dakika)}).`);
+        return { kind: 'started' };
+      case 'ara':
+        return { kind: 'instant', result: resolveSearch(ctx, a.hedef) };
+      case 'ic':
+        return { kind: 'instant', result: resolveDrink(ctx) };
+      case 'ye':
+        return { kind: 'instant', result: resolveEat(ctx, a.esya) };
+    }
+  };
 
   /** Bir yerleşime git: izleyici modunda ya da oradaysan ekranı açar, değilsen yürür. */
   const goToCity = useCallback(
@@ -297,14 +360,9 @@ export default function App() {
         setActiveCityId(cityId);
         return;
       }
-      const zone = mergedZones.find((z) => z.id === cityId);
-      if (!zone) return;
-      const c = getZoneCenter(zone);
-      startTravel(k, c.x, c.y, isZoneKnown(k, zone) ? zone.name : 'Bilinmeyen bir yer', cityId);
-      queueWalk();
-      setKnowledgeVersion((v) => v + 1);
+      // Oyuncu modunda haritaya tıklayarak yürünmez; yürümek anlatıcıya söylenir.
     },
-    [mergedZones, queueWalk]
+    []
   );
 
   const showCityButton = (cityId: string) => {
@@ -892,12 +950,17 @@ export default function App() {
       let advance = 0;
       if (godModeRef.current) {
         advance = dt * BASE_MINUTES_PER_REAL_SEC * gameSpeedRef.current;
+      } else if (activeActionRef.current) {
+        const act = activeActionRef.current;
+        advance = dt * ACTION_TIME_RATE;
+        if (act.kind !== 'walk') advance = Math.min(advance, Math.max(0, act.limit - act.elapsed));
+        else if (act.limit != null) advance = Math.min(advance, Math.max(0.01, act.limit - act.elapsed + 0.01));
       } else if (advanceBudgetRef.current > 0) {
         advance = Math.min(advanceBudgetRef.current, dt * ACTION_TIME_RATE);
         advanceBudgetRef.current -= advance;
         if (advanceBudgetRef.current < 1e-6) advanceBudgetRef.current = 0;
       }
-      const running = !godModeRef.current && advanceBudgetRef.current > 0;
+      const running = !godModeRef.current && (advanceBudgetRef.current > 0 || !!activeActionRef.current);
       if (running !== wasRunning) {
         wasRunning = running;
         setTimeRunning(running);
@@ -927,6 +990,31 @@ export default function App() {
         if (stepWorldEconomy(economyRef.current, gameMinutesRef.current)) {
           setEconomyVersion((v) => v + 1);
         }
+
+        // Oyuncu: beden ve süreli eylem (yürüyüş, dinlenme, uyku)
+        if (!godModeRef.current) {
+          const act = activeActionRef.current;
+          const activity: Activity = !act ? 'idle' : act.kind === 'walk' ? 'walk' : act.kind;
+          const crossed = stepNeeds(characterRef.current.needs, advance, activity);
+          let stopReason: string | null = null;
+          for (const c of crossed) {
+            const note = crossingNote(c.id, c.level);
+            if (act?.kind === 'walk' && c.level >= 70) stopReason = stopReason ?? `${note} Durdun.`;
+            else if (act?.kind === 'sleep' && c.level >= 90 && (c.id === 'aclik' || c.id === 'susuzluk')) stopReason = stopReason ?? `${note} Uyandın.`;
+            else narratorSession.engineNote(note);
+          }
+          if (act && !stopReason) {
+            if (act.kind === 'walk') {
+              const out = advanceWalk(makeActionCtxRef.current(), act, advance);
+              if (out.diceLog) narratorSession.addLog('dice', out.diceLog, { success: !out.diceLog.includes(': 1') });
+              if (out.stop) stopReason = out.stop;
+            } else {
+              act.elapsed += advance;
+              if (act.elapsed >= act.limit - 1e-6) stopReason = act.kind === 'sleep' ? 'Uyandın.' : 'Dinlenmen bitti.';
+            }
+          }
+          if (act && stopReason) finishActionRef.current(stopReason);
+        }
       }
 
       // Oyuncu bilgisi: yürüyüş, görüş, tanık olunan olaylar, duyulan söylentiler
@@ -942,11 +1030,10 @@ export default function App() {
           const msg = kn.interrupt;
           kn.interrupt = null;
           if (!godModeRef.current) {
-            const walked = travelStartRef.current != null ? gameMinutesRef.current - travelStartRef.current : 0;
-            travelStartRef.current = null;
             if (kn.travel) stopTravel(kn);
             advanceBudgetRef.current = 0;
-            narratorSession.engineNote(`${msg} (${fmtDuration(walked)} yürüdün)`);
+            if (activeActionRef.current) finishActionRef.current(msg);
+            else narratorSession.engineNote(msg);
             setKnowledgeVersion(kn.version);
           }
         }
@@ -1235,14 +1322,8 @@ export default function App() {
               setActiveCityId(hitZone.city.id);
             }
           } else if (hitZone?.city) {
+            // Oyuncu modunda yalnızca içinde bulunduğun yerleşimin ekranı açılır
             goToCity(hitZone.city.id);
-          } else {
-            // Haritada bir noktaya yürü; sis yürüdükçe açılır
-            const kn = knowledgeRef.current!;
-            const label = hitZone && isZoneKnown(kn, hitZone) ? hitZone.name : 'Seçtiğin yer';
-            startTravel(kn, pt.x, pt.y, label);
-            queueWalk();
-            setKnowledgeVersion((v) => v + 1);
           }
         }
       }
@@ -1814,6 +1895,11 @@ export default function App() {
               const ph = pixelToHex(knowledge.x, knowledge.y);
               const cellHere = ph ? hexEnv.cells.get(hexKey(ph.col, ph.row)) : undefined;
               const here = z && isZoneKnown(knowledge, z) ? z.name : cellHere ? cellHere.terrainLabel : 'Açık arazi';
+              const act = activeActionRef.current;
+              if (!godMode && act) {
+                if (act.kind === 'walk') return `${here} · ${act.dirLabel} yönüne yürüyorsun · ${fmtDuration(act.elapsed)} · ${act.rolls} olay zarı`;
+                return `${here} · ${act.kind === 'sleep' ? 'uyuyorsun' : 'dinleniyorsun'} · ${fmtDuration(act.elapsed)} / ${fmtDuration(act.limit)}`;
+              }
               if (!knowledge.travel) return `${here} · beklemede`;
               const mins = travelMinutesLeft(knowledge.travel);
               const h = Math.floor(mins / 60);
@@ -1821,16 +1907,19 @@ export default function App() {
               return `${here} → ${knowledge.travel.destLabel} · ${h > 0 ? `${h} sa ` : ''}${m} dk yol`;
             })()}
           </span>
-          {knowledge.travel && (
+          {!godMode && activeActionRef.current && (
+            <button
+              type="button"
+              onClick={() => finishAction('Kendin durdun.', false)}
+              className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
+            >
+              Dur
+            </button>
+          )}
+          {knowledge.travel && godMode && (
             <button
               type="button"
               onClick={() => {
-                if (!godMode) {
-                  const walked = travelStartRef.current != null ? gameMinutesRef.current - travelStartRef.current : 0;
-                  travelStartRef.current = null;
-                  advanceBudgetRef.current = 0;
-                  narratorSession.engineNote(`Yürümeyi bıraktın (${fmtDuration(walked)} yürüdün).`);
-                }
                 stopTravel(knowledge);
                 setKnowledgeVersion((v) => v + 1);
               }}
@@ -1842,8 +1931,8 @@ export default function App() {
           {knowledge.travel && godMode && gameSpeed === 0 && (
             <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
           )}
-          {!knowledge.travel && !godMode && (
-            <span className="text-slate-500 hidden sm:inline">Haritada bir yere tıkla, oraya yürürsün</span>
+          {!godMode && !activeActionRef.current && (
+            <span className="text-slate-500 hidden sm:inline">Ne yapacağını anlatıcıya yaz (ör. “güneye yürüyorum”)</span>
           )}
         </div>
       )}
@@ -1881,6 +1970,8 @@ export default function App() {
           onAdvance={(m) => {
             advanceBudgetRef.current += m;
           }}
+          onAction={handleNarratorAction}
+          now={displayedMinutes}
           getBrief={() =>
             buildPlayerBrief({
               k: knowledgeRef.current!,

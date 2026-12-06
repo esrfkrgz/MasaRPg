@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
 import { ABILITY_LABEL, type PlayerCharacter } from './character';
+import type { InstantResult, NarratorAction } from './actions';
+import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { runNarratorTurn } from './narrator';
 import { DEFAULT_MODEL, listModels, loadModelName, saveModelName } from './ollama';
@@ -14,8 +16,17 @@ interface Props {
   onAdvance: (minutes: number) => void;
   /** Zaman şu an ilerliyor mu (yürüyüş ya da anlatılan süre) */
   timeRunning: boolean;
+  /** Anlatıcının istediği eylemi motora ver */
+  onAction: (a: NarratorAction) => ActionOutcome;
+  /** Yeniden çizim için (oyun dakikası) */
+  now: number;
   className?: string;
 }
+
+export type ActionOutcome =
+  | { kind: 'started' }
+  | { kind: 'instant'; result: InstantResult }
+  | { kind: 'error'; text: string };
 
 function fmtMinutes(m: number): string {
   if (m < 60) return `${m} dakika`;
@@ -72,7 +83,19 @@ function Entry({ e }: { e: LogEntry }) {
   return <div className="text-center text-[10.5px] text-slate-500 italic">{e.text}</div>;
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, className = '' }: Props) {
+function NeedBar({ label, value, word }: { label: string; value: number; word: string }) {
+  const tone = value >= 85 ? 'bg-rose-500' : value >= 55 ? 'bg-amber-400' : 'bg-emerald-400/70';
+  return (
+    <div className="flex-1 min-w-0" title={`${label}: ${word} (${Math.round(value)}/100)`}>
+      <div className="text-[9.5px] text-slate-400 truncate">{label}</div>
+      <div className="h-1 rounded bg-white/10 overflow-hidden">
+        <div className={`h-full ${tone}`} style={{ width: `${Math.max(3, value)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, className = '' }: Props) {
   useNarratorSession();
   const s = narratorSession.get();
   const [input, setInput] = useState('');
@@ -99,6 +122,13 @@ export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, cla
     };
   }, [model]);
 
+  // Motor bir şey olduğunu bildirdiyse (yürüyüş bitti, uyandın, arama sonucu) anlatıcı kendiliğinden konuşur
+  useEffect(() => {
+    if (!s.autoPending || s.busy || timeRunning || s.pendingDice) return;
+    if (narratorSession.takeAuto()) void callNarrator('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.version, timeRunning]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -107,7 +137,9 @@ export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, cla
   async function callNarrator(userText: string) {
     narratorSession.setBusy(true);
     const notes = narratorSession.takeNotes();
-    const input = `${notes.length ? `MOTOR NOTLARI (bu arada olanlar):\n${notes.map((n) => `- ${n}`).join('\n')}\n\n` : ''}${userText}`;
+    const input = `${notes.length ? `MOTOR NOTLARI (bu arada olanlar):\n${notes.map((n) => `- ${n}`).join('\n')}\n\n` : ''}${
+      userText || 'Oyuncu bir şey yazmadı. Motor notlarındaki olanları anlat ve oyuncuya ne yapacağını sor.'
+    }`;
     const ac = new AbortController();
     abortRef.current = ac;
     try {
@@ -117,7 +149,23 @@ export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, cla
         thinking: turn.thinking,
         meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
       });
-      if (turn.minutes > 0) {
+      if (turn.action) {
+        // Süreyi motor işletir; anlatıcının verdiği süre yok sayılır
+        const out = onAction(turn.action);
+        if (out.kind === 'error') {
+          narratorSession.engineNote(out.text);
+          narratorSession.requestNarration();
+        } else if (out.kind === 'instant') {
+          const r = out.result;
+          if (r.diceLog) narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
+          if (r.minutes > 0) {
+            narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
+            onAdvance(r.minutes);
+          }
+          narratorSession.engineNote(r.text, false);
+          narratorSession.requestNarration();
+        }
+      } else if (turn.minutes > 0) {
         narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
         onAdvance(turn.minutes);
       }
@@ -211,6 +259,18 @@ export function NarratorPanel({ character, getBrief, onAdvance, timeRunning, cla
           </button>
         </div>
       </header>
+
+      <div className="flex gap-2 border-b border-white/10 px-3 py-1.5">
+        <NeedBar label="Can" value={100 - (character.hp / character.maxHp) * 100} word={`${character.hp}/${character.maxHp}`} />
+        {NEED_IDS.map((id) => (
+          <NeedBar key={id} label={NEED_LABEL[id]} value={character.needs[id]} word={needWord(id, character.needs[id])} />
+        ))}
+      </div>
+      {character.inventory.length > 0 && (
+        <div className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 truncate" title={character.inventory.join(', ')}>
+          Üzerinde: {character.inventory.join(', ')}
+        </div>
+      )}
 
       {settingsOpen && (
         <div className="border-b border-white/10 px-3 py-2 space-y-1.5">

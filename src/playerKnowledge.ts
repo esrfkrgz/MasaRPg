@@ -280,7 +280,7 @@ export function stepPlayerKnowledge(
         title: `Bir goblin kampı gördün: ${camp.name}`,
         detail: `${camp.regionLabel} civarında duman ve çalı çitler. Yeri haritana işlendi.`,
       });
-      if (k.travel) k.interrupt = `Yürürken bir goblin kampı gördün (${camp.name}) ve durdun.`;
+      k.interrupt = `Bir goblin kampı gördün: ${camp.name} (${camp.regionLabel}).`;
       changed = true;
     }
   }
@@ -358,6 +358,26 @@ export function startTravel(
   };
   k.version++;
   return k.travel;
+}
+
+/**
+ * Oyuncuyu bir noktaya taşı (anlatıcının yürüyüşü adım adım buradan ilerler).
+ * Görüş açılır, bulunulan bölge güncellenir. Yeni bir yerleşime girildiyse adını döndürür.
+ */
+export function movePlayerTo(
+  k: PlayerKnowledge,
+  x: number,
+  y: number,
+  zones: MergedMapZone[],
+  economy: WorldEconomyState
+): { enteredSettlement: SettlementId | null } {
+  k.x = x;
+  k.y = y;
+  revealAround(k);
+  const before = k.currentSettlement;
+  updatePresence(k, zones, economy);
+  k.version++;
+  return { enteredSettlement: k.currentSettlement && k.currentSettlement !== before ? k.currentSettlement : null };
 }
 
 export function stopTravel(k: PlayerKnowledge) {

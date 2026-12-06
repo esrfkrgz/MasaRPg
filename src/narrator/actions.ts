@@ -1,0 +1,461 @@
+import type { MergedMapZone } from '../cityPatch';
+import { WEATHER_META, type WorldEconomyState } from '../economySimulation';
+import { getGameCalendar } from '../gameTime';
+import type { HexCellData, TerrainKind, WorldHexEnvironment } from '../hexEnvironment';
+import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, MAP_HEIGHT, MAP_WIDTH, hexKey, hexToCenter, pixelToHex } from '../mapGrid';
+import { movePlayerTo, type PlayerKnowledge } from '../playerKnowledge';
+import { abilityMod, type PlayerCharacter } from './character';
+import { rollDie } from './dice';
+import { directionLabel } from './worldBrief';
+
+/**
+ * Anlatıcının istediği eylemleri motor uygular. Anlatıcı yalnızca ne yapıldığını söyler;
+ * nereye varıldığına, ne bulunduğuna, yolda ne olduğuna motor karar verir.
+ */
+
+export type NarratorAction =
+  | { tur: 'yuru'; yon: string; dakika: number | null }
+  | { tur: 'dinlen'; dakika: number }
+  | { tur: 'uyu'; dakika: number }
+  | { tur: 'ara'; hedef: SearchTarget }
+  | { tur: 'ic' }
+  | { tur: 'ye'; esya: string };
+
+export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
+
+export interface ActionCtx {
+  k: PlayerKnowledge;
+  economy: WorldEconomyState;
+  env: WorldHexEnvironment;
+  zones: MergedMapZone[];
+  character: PlayerCharacter;
+  minutes: number;
+}
+
+// ---------------------------------------------------------------------------
+// Ayrıştırma
+
+function fold(s: string): string {
+  return s
+    .toLocaleLowerCase('tr')
+    .replace(/ç/g, 'c')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ş/g, 's')
+    .replace(/ü/g, 'u')
+    .trim();
+}
+
+const DIR_VECTORS: Record<string, [number, number]> = {
+  kuzey: [0, -1],
+  guney: [0, 1],
+  dogu: [1, 0],
+  bati: [-1, 0],
+  kuzeydogu: [Math.SQRT1_2, -Math.SQRT1_2],
+  kuzeybati: [-Math.SQRT1_2, -Math.SQRT1_2],
+  guneydogu: [Math.SQRT1_2, Math.SQRT1_2],
+  guneybati: [-Math.SQRT1_2, Math.SQRT1_2],
+};
+
+export function parseDirection(raw: string): { dx: number; dy: number; label: string } | null {
+  const s = fold(raw).replace(/[^a-z]/g, '');
+  // En uzun eşleşme önce (kuzeydogu, kuzeyden önce)
+  const keys = Object.keys(DIR_VECTORS).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (s.startsWith(key)) {
+      const [dx, dy] = DIR_VECTORS[key];
+      return { dx, dy, label: directionLabel(dx, dy) };
+    }
+  }
+  return null;
+}
+
+export function parseAction(raw: unknown): NarratorAction | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const tur = fold(String(o.tur ?? o.type ?? ''));
+  const dk = Number(o.dakika ?? o.sure);
+  const minutes = Number.isFinite(dk) && dk > 0 ? Math.round(dk) : null;
+  if (tur.startsWith('yuru') || tur.startsWith('ilerle') || tur === 'git') {
+    return { tur: 'yuru', yon: String(o.yon ?? o.yön ?? ''), dakika: minutes };
+  }
+  if (tur.startsWith('dinlen') || tur.startsWith('otur')) return { tur: 'dinlen', dakika: Math.min(minutes ?? 30, 8 * 60) };
+  if (tur.startsWith('uyu')) return { tur: 'uyu', dakika: Math.min(minutes ?? 7 * 60, 14 * 60) };
+  if (tur.startsWith('ara') || tur.startsWith('topla')) {
+    const h = fold(String(o.hedef ?? 'genel'));
+    const hedef: SearchTarget = h.startsWith('su')
+      ? 'su'
+      : /yiye|yemis|mantar|kok|meyve|besin/.test(h)
+        ? 'yiyecek'
+        : /odun|dal|degnek|sopa/.test(h)
+          ? 'odun'
+          : /tas/.test(h)
+            ? 'tas'
+            : /iz|ayak/.test(h)
+              ? 'iz'
+              : 'genel';
+    return { tur: 'ara', hedef };
+  }
+  if (tur.startsWith('ic')) return { tur: 'ic' };
+  if (tur.startsWith('ye')) return { tur: 'ye', esya: String(o.esya ?? o.eşya ?? '') };
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Yardımcılar
+
+const INTERESTING: Partial<Record<TerrainKind, string>> = {
+  river: 'bir akarsu',
+  lake: 'bir göl',
+  sea: 'deniz',
+  coast: 'kıyı ve yarlar',
+  road: 'bir yol',
+  farmland: 'ekili tarlalar',
+  settlement: 'bir yerleşim',
+  plains: 'açık bir ova',
+  mountain: 'kayalık yamaçlar',
+};
+
+function cellAt(env: WorldHexEnvironment, x: number, y: number): HexCellData | undefined {
+  const h = pixelToHex(x, y);
+  return h ? env.cells.get(hexKey(h.col, h.row)) : undefined;
+}
+
+function cellsWithin(env: WorldHexEnvironment, x: number, y: number, radiusPx: number): { c: HexCellData; d: number }[] {
+  const h = pixelToHex(x, y);
+  if (!h) return [];
+  const span = Math.ceil(radiusPx / HEX_WIDTH) + 1;
+  const out: { c: HexCellData; d: number }[] = [];
+  for (let row = Math.max(0, h.row - span - 1); row <= Math.min(GRID_ROWS - 1, h.row + span + 1); row++) {
+    for (let col = Math.max(0, h.col - span - 1); col <= Math.min(GRID_COLS - 1, h.col + span + 1); col++) {
+      const c = env.cells.get(hexKey(col, row));
+      if (!c) continue;
+      const p = hexToCenter(col, row);
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d <= radiusPx) out.push({ c, d });
+    }
+  }
+  return out;
+}
+
+function fmtDist(px: number): string {
+  const km = px * KM_PER_PX;
+  return km < 1 ? `~${Math.max(50, Math.round(km * 10) * 100)} m` : `~${km.toFixed(1).replace('.', ',')} km`;
+}
+
+function discoveryRadius(cell: HexCellData | undefined): number {
+  return (cell?.forestCover ?? 0) >= 60 ? HEX_WIDTH * 1.2 : HEX_WIDTH * 2.6;
+}
+
+function visibleInteresting(ctx: ActionCtx): Map<TerrainKind, { d: number; x: number; y: number }> {
+  const { k, env } = ctx;
+  const here = cellAt(env, k.x, k.y);
+  const m = new Map<TerrainKind, { d: number; x: number; y: number }>();
+  for (const { c, d } of cellsWithin(env, k.x, k.y, discoveryRadius(here))) {
+    if (!INTERESTING[c.terrain]) continue;
+    if (c.terrain === here?.terrain) continue;
+    const prev = m.get(c.terrain);
+    if (!prev || d < prev.d) m.set(c.terrain, { d, x: c.x, y: c.y });
+  }
+  return m;
+}
+
+/** Bir yerde fark edilmiş ama alınmamış şeyler (yolda görülen yemiş çalısı vb.) */
+const spotFinds = new Map<string, string[]>();
+
+function hereKey(k: PlayerKnowledge): string {
+  const h = pixelToHex(k.x, k.y);
+  return h ? hexKey(h.col, h.row) : '';
+}
+
+// ---------------------------------------------------------------------------
+// Yürüyüş
+
+export interface WalkState {
+  kind: 'walk';
+  dx: number;
+  dy: number;
+  dirLabel: string;
+  limit: number | null;
+  elapsed: number;
+  pending: number;
+  distPx: number;
+  rolls: number;
+  prevTypes: Set<TerrainKind>;
+  noticedAnimals: Set<string>;
+  darkNoted: boolean;
+}
+
+export interface TimedState {
+  kind: 'rest' | 'sleep';
+  limit: number;
+  elapsed: number;
+}
+
+export type ActiveAction = WalkState | TimedState;
+
+export const WALK_STEP_MIN = 5;
+const WALK_MAX_MIN = 10 * 60;
+
+export function startWalk(ctx: ActionCtx, dir: { dx: number; dy: number; label: string }, limit: number | null): WalkState {
+  const types = new Set<TerrainKind>(visibleInteresting(ctx).keys());
+  const here = cellAt(ctx.env, ctx.k.x, ctx.k.y);
+  if (here) types.add(here.terrain);
+  return {
+    kind: 'walk',
+    dx: dir.dx,
+    dy: dir.dy,
+    dirLabel: dir.label,
+    limit,
+    elapsed: 0,
+    pending: 0,
+    distPx: 0,
+    rolls: 0,
+    prevTypes: types,
+    noticedAnimals: new Set(
+      ctx.economy.wildlifeGroups.filter((g) => Math.hypot(g.x - ctx.k.x, g.y - ctx.k.y) < HEX_WIDTH * 1.5).map((g) => g.id)
+    ),
+    darkNoted: getGameCalendar(ctx.minutes).phase === 'night',
+  };
+}
+
+/** Dakikada kaç piksel yürünür (arazi, hava, yalın ayak ve yorgunluk hesaba katılır) */
+function walkPxPerMin(ctx: ActionCtx, cell: HexCellData | undefined): number {
+  const acc = cell?.accessibility ?? 60;
+  let f = 0.35 + (0.65 * acc) / 100;
+  f /= WEATHER_META[ctx.economy.weather].movePenalty;
+  if (ctx.character.barefoot) f *= 0.85;
+  if (ctx.character.needs.yorgunluk >= 70) f *= 0.75;
+  return (4.5 / 60) * f / KM_PER_PX;
+}
+
+export interface WalkStepOutcome {
+  /** Yürüyüş durduysa nedeni */
+  stop: string | null;
+  /** Olay zarı sonucu kayda yazılacaksa */
+  diceLog: string | null;
+}
+
+/** Yürüyüşü verilen oyun dakikası kadar ilerletir; 5 dakikada bir adım ve olay zarı. */
+export function advanceWalk(ctx: ActionCtx, w: WalkState, minutes: number): WalkStepOutcome {
+  w.pending += minutes;
+  while (w.pending >= WALK_STEP_MIN) {
+    w.pending -= WALK_STEP_MIN;
+    const r = walkStep(ctx, w);
+    if (r.stop) return r;
+  }
+  return { stop: null, diceLog: null };
+}
+
+function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
+  const { k, env, economy, zones, character } = ctx;
+  const here = cellAt(env, k.x, k.y);
+  const step = walkPxPerMin(ctx, here) * WALK_STEP_MIN;
+  const nx = k.x + w.dx * step;
+  const ny = k.y + w.dy * step;
+  if (nx < 4 || ny < 4 || nx > MAP_WIDTH - 4 || ny > MAP_HEIGHT - 4) {
+    return { stop: 'Bu yönde daha ileri gidemiyorsun; önün geçilmez bir arazi.', diceLog: null };
+  }
+  const next = cellAt(env, nx, ny);
+  if (next && (next.terrain === 'sea' || next.terrain === 'lake')) {
+    return { stop: `Önünde ${next.terrain === 'sea' ? 'deniz' : 'geniş bir göl'} var; bu yönde yürüyerek ilerleyemezsin.`, diceLog: null };
+  }
+  w.elapsed += WALK_STEP_MIN;
+  w.distPx += step;
+  const moved = movePlayerTo(k, nx, ny, zones, economy);
+  ctx.minutes += WALK_STEP_MIN;
+  if (moved.enteredSettlement) {
+    const z = zones.find((zz) => zz.city?.id === moved.enteredSettlement);
+    return { stop: `Bir yerleşimin içine girdin${z ? `: ${z.name}` : ''}.`, diceLog: null };
+  }
+
+  // Olay zarı (her 5 dakikada bir)
+  w.rolls++;
+  const roll = rollDie(20);
+  const cell = cellAt(env, k.x, k.y);
+  const winter = getGameCalendar(ctx.minutes).season === 'winter';
+  if (roll === 1 && rollDie(character.barefoot ? 3 : 6) === 1) {
+    character.hp = Math.max(1, character.hp - 1);
+    return {
+      stop: character.barefoot
+        ? 'Yalın ayağınla keskin bir şeye bastın; tabanın kesildi ve kanıyor (can -1).'
+        : 'Ayağın bir köke takıldı, bileğini incittin (can -1).',
+      diceLog: `Olay zarı: 1, kötü bir adım`,
+    };
+  }
+  if (roll === 20 && rollDie(2) === 1 && cell && cell.terrain === 'forest' && !winter) {
+    const item = (cell.moisture ?? 50) > 60 && rollDie(2) === 1 ? 'birkaç yenebilir mantar' : 'bir avuç yabani yemiş';
+    const key = hereKey(k);
+    spotFinds.set(key, [...(spotFinds.get(key) ?? []), item]);
+    return {
+      stop: `Yol kenarında ${item === 'bir avuç yabani yemiş' ? 'olgun yemişlerle dolu bir çalı' : 'nemli bir kütüğün dibinde mantarlar'} fark ettin. (Toplamak istersen ara.)`,
+      diceLog: `Olay zarı: 20, bir şey fark ettin`,
+    };
+  }
+
+  // Görüş alanına giren yeni arazi
+  const vis = visibleInteresting(ctx);
+  if (cell) vis.set(cell.terrain, { d: 0, x: k.x, y: k.y });
+  for (const [t, v] of vis) {
+    if (w.prevTypes.has(t)) continue;
+    w.prevTypes = new Set(vis.keys());
+    const what = INTERESTING[t] ?? t;
+    if (v.d === 0) {
+      return {
+        stop: t === 'plains' ? 'Ağaçlar seyreldi; açık bir ovaya çıktın.' : `Artık ${what} üzerindesin.`,
+        diceLog: null,
+      };
+    }
+    return { stop: `İleride ${what} görünüyor (${directionLabel(v.x - k.x, v.y - k.y)}, ${fmtDist(v.d)}).`, diceLog: null };
+  }
+  w.prevTypes = new Set(vis.keys());
+
+  // Yakındaki hayvanlar
+  const closeR = (cell?.forestCover ?? 0) >= 60 ? 0.6 / KM_PER_PX : 2 / KM_PER_PX;
+  for (const g of economy.wildlifeGroups) {
+    if (g.count <= 0 || w.noticedAnimals.has(g.id)) continue;
+    const d = Math.hypot(g.x - k.x, g.y - k.y);
+    if (d > closeR) continue;
+    w.noticedAnimals.add(g.id);
+    return {
+      stop: `Yakında canlı bir şey fark ettin: ${g.name} (${g.count > 1 ? `${g.count} kadar` : 'tek'}, ${directionLabel(g.x - k.x, g.y - k.y)}, ${fmtDist(d)})${g.category === 'predator' ? '. Bu bir yırtıcı.' : '.'}`,
+      diceLog: null,
+    };
+  }
+
+  // Hava karardı
+  const cal = getGameCalendar(ctx.minutes);
+  if (!w.darkNoted && cal.phase === 'night') {
+    w.darkNoted = true;
+    return { stop: 'Hava karardı; önünü zor görüyorsun.', diceLog: null };
+  }
+
+  if (w.limit != null && w.elapsed >= w.limit) return { stop: 'Söylediğin süre kadar yürüdün.', diceLog: null };
+  if (w.elapsed >= WALK_MAX_MIN) return { stop: 'Saatlerdir durmadan yürüyorsun; mola vermeden daha fazla gidemezsin.', diceLog: null };
+  return { stop: null, diceLog: null };
+}
+
+export function walkSummary(w: WalkState): string {
+  const km = (w.distPx * KM_PER_PX).toFixed(1).replace('.', ',');
+  const h = Math.floor(w.elapsed / 60);
+  const m = w.elapsed % 60;
+  const dir = w.dirLabel.charAt(0).toLocaleUpperCase('tr') + w.dirLabel.slice(1);
+  return `${dir} yönüne ${h ? `${h} sa ` : ''}${m} dk yürüdün (~${km} km, ${w.rolls} olay zarı)`;
+}
+
+// ---------------------------------------------------------------------------
+// Arama, içme, yeme (anında çözülür)
+
+export interface InstantResult {
+  minutes: number;
+  /** Anlatıcıya gidecek sonuç */
+  text: string;
+  /** Kayda yazılacak zar satırı */
+  diceLog?: { text: string; success: boolean };
+}
+
+const SEARCH_DC: Record<SearchTarget, number> = { su: 10, yiyecek: 12, odun: 6, tas: 8, iz: 12, genel: 11 };
+
+function nearestWater(ctx: ActionCtx, radiusPx: number) {
+  let best: { c: HexCellData; d: number } | null = null;
+  for (const e of cellsWithin(ctx.env, ctx.k.x, ctx.k.y, radiusPx)) {
+    if (e.c.terrain !== 'river' && e.c.terrain !== 'lake' && e.c.terrain !== 'coast') continue;
+    if (!best || e.d < best.d) best = e;
+  }
+  return best;
+}
+
+export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResult {
+  const { k, character } = ctx;
+  const cell = cellAt(ctx.env, k.x, k.y);
+  const winter = getGameCalendar(ctx.minutes).season === 'winter';
+  const mod = abilityMod(character.abilities.sezgi);
+  const roll = rollDie(20);
+  const dc = SEARCH_DC[target] + (getGameCalendar(ctx.minutes).phase === 'night' ? 4 : 0);
+  const ok = roll === 20 || (roll !== 1 && roll + mod >= dc);
+  const diceLog = {
+    text: `Arama (${target}): d20 = ${roll} Sezgi ${mod >= 0 ? '+' : ''}${mod} → ${roll + mod} / ${dc} · ${ok ? 'Başarı' : 'Başarısızlık'}`,
+    success: ok,
+  };
+  const found: string[] = [];
+  const lines: string[] = [];
+  // Yolda gözle görülmüş bir şeyi toplamak için zar gerekmez
+  const spotOnly = target === 'yiyecek' && (spotFinds.get(hereKey(k))?.length ?? 0) > 0;
+  const forest = cell?.terrain === 'forest' || (cell?.forestCover ?? 0) >= 40;
+
+  if (target === 'su' || target === 'genel') {
+    const w = nearestWater(ctx, HEX_WIDTH * 3);
+    if (w && (ok || w.d < HEX_WIDTH * 1.2)) {
+      const what = w.c.terrain === 'river' ? 'akan su (bir dere ya da ırmak)' : w.c.terrain === 'lake' ? 'bir göl' : 'deniz kıyısı';
+      lines.push(
+        w.d < HEX_WIDTH * 1.2
+          ? `Hemen yakında ${what} var (${directionLabel(w.c.x - k.x, w.c.y - k.y)}); oraya gidip içebilirsin.`
+          : `${directionLabel(w.c.x - k.x, w.c.y - k.y)} yönünden su sesi geliyor: ${what}, ${fmtDist(w.d)} kadar ötede.`
+      );
+    } else if (target === 'su') lines.push('Yakınlarda su bulamadın.');
+  }
+  if (target === 'yiyecek' || target === 'genel') {
+    const spot = spotFinds.get(hereKey(k));
+    if (spot?.length) {
+      found.push(...spot);
+      spotFinds.delete(hereKey(k));
+    } else if (ok && forest && !winter) {
+      found.push((cell?.moisture ?? 50) > 60 && rollDie(2) === 1 ? 'birkaç yenebilir mantar' : 'bir avuç yabani yemiş');
+    } else if (ok && !winter && (cell?.terrain === 'plains' || cell?.terrain === 'farmland')) {
+      found.push('birkaç yenebilir yabani kök');
+    } else if (target === 'yiyecek') {
+      lines.push(winter ? 'Kış; yenebilecek bir şey bulamadın.' : 'Yenebilecek bir şey bulamadın.');
+    }
+  }
+  if (target === 'odun' || (target === 'genel' && ok && forest)) {
+    if (forest || cell?.terrain === 'river') found.push('sağlam bir değnek');
+    else if (target === 'odun') lines.push('Burada işe yarar bir dal yok.');
+  }
+  if (target === 'tas') {
+    if (ok && cell && ['mountain', 'river', 'forest', 'plains', 'alpine'].includes(cell.terrain)) found.push('keskin kenarlı bir çakmaktaşı');
+    else lines.push('İşe yarar bir taş bulamadın.');
+  }
+  if (target === 'iz' || (target === 'genel' && ok)) {
+    const near = ctx.economy.wildlifeGroups
+      .filter((g) => g.count > 0 && Math.hypot(g.x - k.x, g.y - k.y) < 3 / KM_PER_PX)
+      .sort((a, b) => Math.hypot(a.x - k.x, a.y - k.y) - Math.hypot(b.x - k.x, b.y - k.y))[0];
+    if (near && ok) lines.push(`Yerde izler var: ${near.name} izleri, ${directionLabel(near.x - k.x, near.y - k.y)} yönüne gidiyor.`);
+    else if (target === 'iz') lines.push('Kayda değer bir iz bulamadın.');
+  }
+  for (const f of found) character.inventory.push(f);
+  if (found.length) lines.push(`Bulduğun ve aldığın: ${found.join(', ')}.`);
+  if (!lines.length) lines.push('Kayda değer bir şey bulamadın.');
+  return {
+    minutes: target === 'genel' ? 20 : spotOnly ? 10 : 15,
+    text: `ARAMA SONUCU (motor): ${lines.join(' ')}`,
+    diceLog: spotOnly ? undefined : diceLog,
+  };
+}
+
+export function resolveDrink(ctx: ActionCtx): InstantResult {
+  const w = nearestWater(ctx, HEX_WIDTH * 1.2);
+  if (!w) return { minutes: 1, text: 'İÇME (motor): Yakında içilecek su yok.' };
+  ctx.character.needs.susuzluk = 0;
+  return { minutes: 5, text: `İÇME (motor): Suya eğilip doyasıya içtin (${w.c.terrain === 'coast' ? 'tuzlu deniz suyu değil, kıyıdaki bir kaynaktan' : 'temiz akan sudan'}). Susuzluğun geçti.` };
+}
+
+const FOOD: Record<string, { aclik: number; susuzluk: number }> = {
+  'bir avuç yabani yemiş': { aclik: 22, susuzluk: 6 },
+  'birkaç yenebilir mantar': { aclik: 18, susuzluk: 0 },
+  'birkaç yenebilir yabani kök': { aclik: 15, susuzluk: 0 },
+};
+
+export function resolveEat(ctx: ActionCtx, want: string): InstantResult {
+  const inv = ctx.character.inventory;
+  const f = fold(want);
+  let idx = inv.findIndex((it) => FOOD[it] && (f === '' || fold(it).includes(f) || f.includes(fold(it).split(' ').pop() ?? '')));
+  if (idx < 0) idx = inv.findIndex((it) => FOOD[it]);
+  if (idx < 0) return { minutes: 1, text: 'YEME (motor): Üzerinde yenecek hiçbir şey yok.' };
+  const item = inv[idx];
+  inv.splice(idx, 1);
+  const n = ctx.character.needs;
+  n.aclik = Math.max(0, n.aclik - FOOD[item].aclik);
+  n.susuzluk = Math.max(0, n.susuzluk - FOOD[item].susuzluk);
+  return { minutes: 5, text: `YEME (motor): ${item} yedin. Açlığın biraz azaldı.` };
+}

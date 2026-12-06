@@ -1,6 +1,7 @@
 import { ABILITY_IDS } from './character';
 import { normalizeAbility, type DiceRequest } from './dice';
 import { chat, type ChatMessage } from './ollama';
+import { parseAction, type NarratorAction } from './actions';
 
 /**
  * Anlatıcı: oyuncunun eylemini, motorun verdiği durum özetiyle birlikte yerel modele gönderir.
@@ -30,17 +31,37 @@ ZAMAN
 ZAR
 - Sonucu belirsiz ve önemli bir eylemde (tırmanma, gizlenme, dikkatle arama, ikna etme, dövüş) zar iste. Sıradan eylemlerde isteme.
 - Zar istediğinde eylemin SONUCUNU ANLATMA. Yalnızca girişimin başladığı anı anlat ve zar sonucunu bekle. Zarı oyuncu atar, sonucu motor bildirir.
+- Arama, yürüme, içme ve yeme için zar isteme; bunların zarını motor kendisi atar.
 - Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "zorluk": 5 ile 25 arası}.
 - Sana "ZAR SONUCU" geldiğinde sonucu ona göre anlat: BAŞARI ise eylem işe yarar, BAŞARISIZLIK ise yaramaz ya da bir bedeli olur. Başarı bile DURUM'da olmayan bir şeyi yaratmaz.
 
+MOTORUN UYGULADIĞI EYLEMLER ("eylem" alanı)
+Oyuncu şunlardan birini yapmak isterse "eylem" alanını doldur; sonucu motor hesaplar, sen sonucu UYDURMA:
+- Yürümek: {"tur": "yuru", "yon": "kuzey|güney|doğu|batı|kuzeydoğu|kuzeybatı|güneydoğu|güneybatı", "dakika": sayı ya da null}
+  Oyuncu süre söylemezse dakika null olur; motor yorulana, acıkana, bir şey görene ya da bir olay olana kadar yürütür.
+  Yalnızca yola koyulmayı anlat, "gecenDakika" 0 olsun. Yolda ne olduğunu motor sana sonra "MOTOR NOTLARI" ile bildirir.
+  Oyuncu bir yer adı söylerse ve DURUM'da o yerin yönü yazıyorsa o yönü kullan; yön bilinmiyorsa sor.
+- Dinlenmek: {"tur": "dinlen", "dakika": sayı}   - Uyumak: {"tur": "uyu", "dakika": sayı}  ("gecenDakika" 0 olsun, süreyi motor işletir)
+- Bir şey aramak ya da toplamak: {"tur": "ara", "hedef": "su|yiyecek|odun|tas|iz|genel"}  (yalnızca aramaya başlamayı anlat, "gecenDakika" 0; sonucu motor bildirir)
+- Su içmek: {"tur": "ic"}   - Bir şey yemek: {"tur": "ye", "esya": "eşyanın adı"}
+Bu eylemler dışındaki her şeyde (bakınmak, düşünmek, konuşmak, tırmanmak) "eylem" null olur ve süreyi "gecenDakika" ile sen verirsin.
+Zar istediğin yanıtta "eylem" null olsun.
+
+BEDEN
+DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
+
+MOTOR NOTLARI
+Bazen oyuncu bir şey yazmadan sana yalnızca MOTOR NOTLARI gelir (yürüyüş bitti, uyandın, arama sonucu). O zaman olanı anlat, "gecenDakika" 0 olsun ve oyuncuya ne yapacağını sor.
+
 YANIT BİÇİMİ
 Yalnızca şu JSON'u döndür, başka hiçbir şey yazma:
-{"anlati": "2–6 cümlelik anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği}`;
+{"anlati": "2–6 cümlelik anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem}`;
 
 export interface NarratorTurn {
   narration: string;
   minutes: number;
   dice: DiceRequest | null;
+  action: NarratorAction | null;
   thinking: string;
   durationMs: number;
   raw: string;
@@ -74,7 +95,7 @@ function extractJson(text: string): Record<string, unknown> | null {
 
 export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
   const obj = extractJson(raw);
-  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null };
+  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null };
   const narration = String(obj.anlati ?? obj.anlatı ?? obj.narration ?? '').trim() || '(Anlatıcı sessiz kaldı.)';
   let minutes = Number(obj.gecenDakika ?? obj.gecen_dakika ?? obj.dakika ?? 1);
   if (!Number.isFinite(minutes)) minutes = 1;
@@ -90,7 +111,8 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
       dc: Math.max(5, Math.min(30, Math.round(dc))),
     };
   }
-  return { narration, minutes, dice };
+  const action = dice ? null : parseAction(obj.eylem);
+  return { narration, minutes, dice, action };
 }
 
 export async function runNarratorTurn(

@@ -12,9 +12,12 @@
 1. **Temel döngü (bitti)**: Yeşilkoru'ya ~5,3 saat uzaklıkta, kuzeydeki sık ormanda başlangıç;
    eylemle ilerleyen zaman (yürüyüş ve anlatıcının söylediği süre); anlatıcı paneli; motorun attığı d20;
    görünür durum özeti (`src/narrator/worldBrief.ts`); Ollama bağlantısı (Vite `/ollama` yönlendirmesi).
-2. **Eylemlerin dünyaya etkisi**: anlatıcının yanıtı yapılandırılmış eylemler de döndürür (yürü, dinlen, uyu,
-   ara, ye, bir şey al); motor bunları uygular (konum, görüş, açlık/yorgunluk, envanter). Ağaca tırmanmak görüşü
-   gerçekten genişletir; aramada neyin bulunacağına motor karar verir.
+2. **Eylemlerin dünyaya etkisi (bitti)**: haritaya tıklayarak yürüme kaldırıldı. Anlatıcı yanıtında bir
+   `eylem` döndürür (yuru, dinlen, uyu, ara, ic, ye); motor uygular (`src/narrator/actions.ts`).
+   Yürüyüşte her 5 oyun dakikasında bir olay zarı atılır; yeni arazi görmek, yakında hayvan, goblin kampı,
+   yerleşime girmek, havanın kararması, kötü bir adım (yalın ayak) ya da bir şey fark etmek yürüyüşü durdurur.
+   Açlık, susuzluk, yorgunluk ve uyku zamanla değişir (`needs.ts`); 70 ve 90 eşikleri yürüyüşü durdurur,
+   anlatıcı hatırlatır. Aramada ne bulunacağına arazi ve mevsime bakarak motor karar verir.
 3. **Karşılaşmalar**: görüş alanına giren hayvanlar, yolcular, devriyeler ve goblinler yürüyüşü keser;
    anlatıcıya bildirilir. Basit dövüş kuralları (can, saldırı zarı, kaçma).
 4. **Yerleşimde konuşma**: tanışılan kişilerle anlatıcı üzerinden konuşma; kişinin bildikleri ve kişiliği
