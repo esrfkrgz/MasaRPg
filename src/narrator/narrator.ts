@@ -32,6 +32,7 @@ ZAR
 - Sonucu belirsiz ve önemli bir eylemde (tırmanma, gizlenme, dikkatle arama, ikna etme, dövüş) zar iste. Sıradan eylemlerde isteme.
 - Zar istediğinde eylemin SONUCUNU ANLATMA. Yalnızca girişimin başladığı anı anlat ve zar sonucunu bekle. Zarı oyuncu atar, sonucu motor bildirir.
 - Arama, yürüme, içme ve yeme için zar isteme; bunların zarını motor kendisi atar.
+- DURUM'da düşman bir KARŞILAŞMA varken saldırma, kaçma, saklanma ve konuşma için ASLA zar isteme; "eylem" alanını kullan.
 - Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "zorluk": 5 ile 25 arası}.
 - Sana "ZAR SONUCU" geldiğinde sonucu ona göre anlat: BAŞARI ise eylem işe yarar, BAŞARISIZLIK ise yaramaz ya da bir bedeli olur. Başarı bile DURUM'da olmayan bir şeyi yaratmaz.
 
@@ -47,6 +48,13 @@ Oyuncu şunlardan birini yapmak isterse "eylem" alanını doldur; sonucu motor h
 - Su içmek: {"tur": "ic"}   - Bir şey yemek: {"tur": "ye", "esya": "eşyanın adı"}
 Bu eylemler dışındaki her şeyde (bakınmak, düşünmek, konuşmak, tırmanmak) "eylem" null olur ve süreyi "gecenDakika" ile sen verirsin.
 Zar istediğin yanıtta "eylem" null olsun.
+
+KARŞILAŞMA VE DÖVÜŞ
+- DURUM'da "KARŞILAŞMA (düşman)" satırı varsa tehlikedesin. Düşmanların sayısı ve canı yalnızca o satırdadır; başka düşman ekleme.
+- Oyuncu saldırırsa {"tur": "saldir"}, kaçarsa {"tur": "kac"}, saklanırsa {"tur": "saklan"}, konuşup ikna etmeye ya da korkutmaya çalışırsa {"tur": "konus"}.
+- Bu eylemlerde zar isteme ve sonucu ANLATMA: yalnızca girişimin başladığı anı anlat, "gecenDakika" 0 olsun. Zarları motor atar ve sonucu "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" ya da "KONUŞMA" olarak bildirir; o zaman sonucu canlı ve kısa anlat.
+- Tehlike varken seçenekler saldırmak, kaçmak, saklanmak (dövüş başlamadıysa) ve konuşmaktan oluşsun.
+- Düşmanca olmayan bir karşılaşmada (ör. devriye) konuşmayı sen anlatırsın; "eylem" null olur.
 
 BEDEN
 DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
@@ -153,7 +161,7 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus'] },
             yon: { type: 'string' },
             dakika: { type: ['integer', 'null'] },
             hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },

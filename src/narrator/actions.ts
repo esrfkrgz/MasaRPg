@@ -7,6 +7,29 @@ import { movePlayerTo, type PlayerKnowledge } from '../playerKnowledge';
 import { abilityMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { directionLabel } from './worldBrief';
+import {
+  beastEncounter,
+  goblinEncounter,
+  patrolEncounter,
+  resolveAttack,
+  resolveFlee,
+  resolveHide,
+  resolveTalk,
+  type Encounter,
+} from './combat';
+
+/** O anki karşılaşma (motorun belirlediği; anlatıcı yalnızca okur) */
+let encounter: Encounter | null = null;
+export function getEncounter(): Encounter | null {
+  return encounter;
+}
+export function clearEncounter() {
+  encounter = null;
+}
+/** Deneme için (geliştirici konsolu) */
+export function forceEncounter(e: Encounter | null) {
+  encounter = e;
+}
 
 /**
  * Anlatıcının istediği eylemleri motor uygular. Anlatıcı yalnızca ne yapıldığını söyler;
@@ -19,7 +42,11 @@ export type NarratorAction =
   | { tur: 'uyu'; dakika: number }
   | { tur: 'ara'; hedef: SearchTarget }
   | { tur: 'ic' }
-  | { tur: 'ye'; esya: string };
+  | { tur: 'ye'; esya: string }
+  | { tur: 'saldir' }
+  | { tur: 'kac' }
+  | { tur: 'saklan' }
+  | { tur: 'konus' };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -76,6 +103,16 @@ export function parseDirection(raw: string): { dx: number; dy: number; label: st
   return null;
 }
 
+/** Tehlike anında oyuncunun yazdığından dövüş eylemini çıkar (model zar isterse diye) */
+export function inferCombatAction(text: string): NarratorAction | null {
+  const s = fold(text);
+  if (/kac|uzaklas|geri cekil|tabana kuvvet/.test(s)) return { tur: 'kac' };
+  if (/sakla|gizlen|cali.*(sin|gir)/.test(s)) return { tur: 'saklan' };
+  if (/konus|ikna|korkut|bagir|seslen|yatistir|uzlas/.test(s)) return { tur: 'konus' };
+  if (/saldir|vur|dovus|savas|uzerine|hucum|yumruk|sopa|degnek|bicak/.test(s)) return { tur: 'saldir' };
+  return null;
+}
+
 export function parseAction(raw: unknown): NarratorAction | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -102,6 +139,10 @@ export function parseAction(raw: unknown): NarratorAction | null {
               : 'genel';
     return { tur: 'ara', hedef };
   }
+  if (tur.startsWith('sald') || tur.startsWith('dov') || tur.startsWith('vur')) return { tur: 'saldir' };
+  if (tur.startsWith('kac')) return { tur: 'kac' };
+  if (tur.startsWith('sakla') || tur.startsWith('gizlen')) return { tur: 'saklan' };
+  if (tur.startsWith('konus') || tur.startsWith('ikna')) return { tur: 'konus' };
   if (tur.startsWith('ic')) return { tur: 'ic' };
   if (tur.startsWith('ye')) return { tur: 'ye', esya: String(o.esya ?? o.eşya ?? '') };
   return null;
@@ -190,6 +231,7 @@ export interface WalkState {
   prevTypes: Set<TerrainKind>;
   noticedAnimals: Set<string>;
   darkNoted: boolean;
+  climbM?: number;
 }
 
 export interface TimedState {
@@ -226,9 +268,17 @@ export function startWalk(ctx: ActionCtx, dir: { dx: number; dy: number; label: 
 }
 
 /** Dakikada kaç piksel yürünür (arazi, hava, yalın ayak ve yorgunluk hesaba katılır) */
-function walkPxPerMin(ctx: ActionCtx, cell: HexCellData | undefined): number {
+/** Yokuş: iki mazgal arası rakım farkından metre/km eğim (yalnızca çıkış) */
+function climbPerKm(here: HexCellData | undefined, next: HexCellData | undefined): number {
+  if (!here || !next) return 0;
+  return Math.max(0, (next.elevationM - here.elevationM) / (HEX_WIDTH * KM_PER_PX));
+}
+
+function walkPxPerMin(ctx: ActionCtx, cell: HexCellData | undefined, grade = 0): number {
   const acc = cell?.accessibility ?? 60;
   let f = 0.35 + (0.65 * acc) / 100;
+  // Yokuş yukarı yavaşlar (100 m/km eğimde ~%33 daha yavaş)
+  f /= 1 + grade / 200;
   f /= WEATHER_META[ctx.economy.weather].movePenalty;
   if (ctx.character.barefoot) f *= 0.85;
   if (ctx.character.needs.yorgunluk >= 70) f *= 0.75;
@@ -256,7 +306,9 @@ export function advanceWalk(ctx: ActionCtx, w: WalkState, minutes: number): Walk
 function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   const { k, env, economy, zones, character } = ctx;
   const here = cellAt(env, k.x, k.y);
-  const step = walkPxPerMin(ctx, here) * WALK_STEP_MIN;
+  const ahead = cellAt(env, k.x + w.dx * HEX_WIDTH, k.y + w.dy * HEX_WIDTH);
+  const grade = climbPerKm(here, ahead);
+  const step = walkPxPerMin(ctx, here, grade) * WALK_STEP_MIN;
   const nx = k.x + w.dx * step;
   const ny = k.y + w.dy * step;
   if (nx < 4 || ny < 4 || nx > MAP_WIDTH - 4 || ny > MAP_HEIGHT - 4) {
@@ -268,6 +320,12 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   }
   w.elapsed += WALK_STEP_MIN;
   w.distPx += step;
+  // Tırmanış ve dağlık arazi ek yorgunluk getirir
+  const climbM = (grade * step * KM_PER_PX);
+  let extra = climbM / 25;
+  if (here && (here.terrain === 'mountain' || here.terrain === 'alpine')) extra += 0.4;
+  character.needs.yorgunluk = Math.min(100, character.needs.yorgunluk + extra);
+  w.climbM = (w.climbM ?? 0) + climbM;
   const moved = movePlayerTo(k, nx, ny, zones, economy);
   ctx.minutes += WALK_STEP_MIN;
   if (moved.enteredSettlement) {
@@ -316,6 +374,29 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   }
   w.prevTypes = new Set(vis.keys());
 
+  // Tehlike: yakın goblin kampı ve mazgalın tehlikesi (yalnızca simülasyonda var olan kamplardan)
+  const danger = cell?.danger ?? 0;
+  let campNear: { camp: (typeof economy.goblinCamps)[number]; d: number } | null = null;
+  for (const camp of economy.goblinCamps) {
+    if (camp.population < 2) continue;
+    const d = Math.hypot(camp.x - k.x, camp.y - k.y) * KM_PER_PX;
+    if (d < 6 && (!campNear || d < campNear.d)) campNear = { camp, d };
+  }
+  const goblinP = campNear ? 0.05 * (1 - campNear.d / 6) * (0.5 + (campNear.camp.aggression ?? 50) / 100) + (danger / 100) * 0.01 : 0;
+  const patrolP = ((cell?.patrolEncounterPct ?? 0) / 100) * 0.025;
+  const threat = rollDie(100);
+  if (campNear && threat <= Math.round(goblinP * 100)) {
+    encounter = goblinEncounter(campNear.camp);
+    return {
+      stop: `Tehlike! ${encounter.label} karşına çıktı (${fmtDist(30 / KM_PER_PX)} kadar ötede). Seni henüz tam fark etmediler.`,
+      diceLog: `Tehlike zarı: d100 = ${threat} ≤ ${Math.round(goblinP * 100)} · goblinler`,
+    };
+  }
+  if (!campNear && cell && cell.patrolEncounterPct > 0 && threat > 100 - Math.round(patrolP * 100)) {
+    encounter = patrolEncounter(cell.patrolForceName || 'Bir');
+    return { stop: `Yaklaşan ayak sesleri: ${encounter.label}.`, diceLog: `Karşılaşma zarı: d100 = ${threat} · devriye` };
+  }
+
   // Yakındaki hayvanlar
   const closeR = (cell?.forestCover ?? 0) >= 60 ? 0.6 / KM_PER_PX : 2 / KM_PER_PX;
   for (const g of economy.wildlifeGroups) {
@@ -323,6 +404,16 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
     const d = Math.hypot(g.x - k.x, g.y - k.y);
     if (d > closeR) continue;
     w.noticedAnimals.add(g.id);
+    if (g.category === 'predator' && (g.aggression > 55 || g.hunger > 65)) {
+      const enc = beastEncounter(g);
+      if (enc) {
+        encounter = enc;
+        return {
+          stop: `Tehlike! ${enc.label}: ${directionLabel(g.x - k.x, g.y - k.y)} yönünde, ${fmtDist(d)} ötede. Aç ya da saldırgan görünüyor.`,
+          diceLog: null,
+        };
+      }
+    }
     return {
       stop: `Yakında canlı bir şey fark ettin: ${g.name} (${g.count > 1 ? `${g.count} kadar` : 'tek'}, ${directionLabel(g.x - k.x, g.y - k.y)}, ${fmtDist(d)})${g.category === 'predator' ? '. Bu bir yırtıcı.' : '.'}`,
       diceLog: null,
@@ -358,6 +449,24 @@ export interface InstantResult {
   text: string;
   /** Kayda yazılacak zar satırı */
   diceLog?: { text: string; success: boolean };
+  diceLogs?: { text: string; success: boolean }[];
+}
+
+/** Dövüş eylemleri: yalnızca bir karşılaşma varken anlamlıdır */
+export function resolveCombatAction(ctx: ActionCtx, tur: 'saldir' | 'kac' | 'saklan' | 'konus'): InstantResult | null {
+  const e = encounter;
+  if (!e || !e.hostile) return null;
+  const cell = cellAt(ctx.env, ctx.k.x, ctx.k.y);
+  const out =
+    tur === 'saldir'
+      ? resolveAttack(e, ctx.character, ctx.economy)
+      : tur === 'kac'
+        ? resolveFlee(e, ctx.character, ctx.economy)
+        : tur === 'saklan'
+          ? resolveHide(e, ctx.character, ctx.economy, cell?.forestCover ?? 0)
+          : resolveTalk(e, ctx.character, ctx.economy);
+  if (out.ended) encounter = null;
+  return { minutes: out.minutes, text: out.text, diceLogs: out.logs };
 }
 
 const SEARCH_DC: Record<SearchTarget, number> = { su: 10, yiyecek: 12, odun: 6, tas: 8, iz: 12, genel: 11 };

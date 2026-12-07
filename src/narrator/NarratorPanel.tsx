@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
-import type { InstantResult, NarratorAction } from './actions';
+import { getEncounter, inferCombatAction, type InstantResult, type NarratorAction } from './actions';
+import type { Encounter } from './combat';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { runNarratorTurn } from './narrator';
@@ -27,7 +28,10 @@ interface Props {
   /** Zaman şu an ilerliyor mu (yürüyüş ya da anlatılan süre) */
   timeRunning: boolean;
   /** Anlatıcının istediği eylemi motora ver */
-  onAction: (a: NarratorAction) => ActionOutcome;
+  /** dryRun: yalnızca motorun karışıp karışmayacağını sor */
+  onAction: (a: NarratorAction, dryRun?: boolean) => ActionOutcome;
+  /** O anki karşılaşma (yalnızca App'in yeniden çizimi için; değer motordan okunur) */
+  encounter?: Encounter | null;
   /** Yeniden çizim için (oyun dakikası) */
   now: number;
   className?: string;
@@ -36,7 +40,9 @@ interface Props {
 export type ActionOutcome =
   | { kind: 'started' }
   | { kind: 'instant'; result: InstantResult }
-  | { kind: 'error'; text: string };
+  | { kind: 'error'; text: string }
+  /** Motorun yapacağı bir şey yok; anlatıcının kendi anlatısı ve süresi geçerli */
+  | { kind: 'none' };
 
 function fmtMinutes(m: number): string {
   if (m < 60) return `${m} dakika`;
@@ -109,6 +115,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
 
 export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, className = '' }: Props) {
   useNarratorSession();
+  const encounter = getEncounter();
   const s = narratorSession.get();
   const [input, setInput] = useState('');
   const [collapsed, setCollapsed] = useState(false);
@@ -172,12 +179,26 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     abortRef.current = ac;
     try {
       const turn = await runNarratorTurn(model, nset, narratorSession.get().history, getBrief(), input, ac.signal);
+      // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
+      if (getEncounter()?.hostile && !turn.action && userText.startsWith('EYLEM:')) {
+        const inferred = inferCombatAction(userText);
+        if (inferred) {
+          turn.action = inferred;
+          turn.dice = null;
+        }
+      }
       narratorSession.pushHistory(input, turn.raw);
       narratorSession.addLog('narrator', turn.narration, {
         thinking: turn.thinking,
         meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
       });
-      if (turn.action) {
+      if (turn.action && onAction(turn.action, true).kind === 'none') {
+        // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): anlatıcının süresi geçerli
+        if (turn.minutes > 0 && userText) {
+          narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
+          onAdvance(turn.minutes);
+        }
+      } else if (turn.action) {
         // Süreyi motor işletir; anlatıcının verdiği süre yok sayılır
         const out = onAction(turn.action);
         if (out.kind === 'error') {
@@ -186,6 +207,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         } else if (out.kind === 'instant') {
           const r = out.result;
           if (r.diceLog) narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
+          for (const d of r.diceLogs ?? []) narratorSession.addLog('dice', d.text, { success: d.success });
           if (r.minutes > 0) {
             narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
             onAdvance(r.minutes);
@@ -401,6 +423,25 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           </div>
         )}
       </div>
+
+      {encounter && (
+        <div
+          className={`border-t px-3 py-1.5 text-[11px] ${
+            encounter.hostile ? 'border-rose-500/30 bg-rose-500/10 text-rose-100' : 'border-sky-400/30 bg-sky-400/10 text-sky-100'
+          }`}
+        >
+          <div className="font-medium">{encounter.hostile ? 'Tehlike' : 'Karşılaşma'}: {encounter.label}</div>
+          {encounter.foes.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px]">
+              {encounter.foes.map((f, i) => (
+                <span key={i} className={f.state === 'ayakta' ? '' : 'opacity-50 line-through'}>
+                  {f.name} {f.state === 'ayakta' ? `${f.hp}/${f.maxHp}` : f.state}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {s.options.length > 0 && !s.busy && !s.pendingDice && !timeRunning && (
         <div className="border-t border-white/10 px-3 py-2 flex flex-col gap-1">

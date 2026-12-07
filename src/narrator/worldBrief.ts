@@ -5,6 +5,7 @@ import type { WorldHexEnvironment } from '../hexEnvironment';
 import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, hexKey, hexToCenter, pixelToHex } from '../mapGrid';
 import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKnowledge } from '../playerKnowledge';
 import { describeCharacter, type PlayerCharacter } from './character';
+import { describeEncounter, type Encounter } from './combat';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -54,9 +55,10 @@ export interface BriefInput {
   zones: MergedMapZone[];
   character: PlayerCharacter;
   minutes: number;
+  encounter?: Encounter | null;
 }
 
-export function buildPlayerBrief({ k, economy, env, zones, character, minutes }: BriefInput): string {
+export function buildPlayerBrief({ k, economy, env, zones, character, minutes, encounter }: BriefInput): string {
   const lines: string[] = [];
   const cal = getGameCalendar(minutes);
   const weather = WEATHER_META[economy.weather];
@@ -131,6 +133,8 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes }:
     .sort((a, b) => a.d - b.d)
     .map((s) => (s.here ? `${s.name} (buradasın)` : `${s.name} (${s.dir}, kuş uçuşu ~${fmtKm(s.d)})`));
   if (known.length) lines.push(`BİLDİĞİN YERLEŞİMLER: ${known.join('; ')}.`);
+
+  if (encounter) lines.push(describeEncounter(encounter));
 
   if (k.travel) {
     const m = travelMinutesLeft(k.travel);

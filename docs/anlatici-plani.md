@@ -18,8 +18,11 @@
    yerleşime girmek, havanın kararması, kötü bir adım (yalın ayak) ya da bir şey fark etmek yürüyüşü durdurur.
    Açlık, susuzluk, yorgunluk ve uyku zamanla değişir (`needs.ts`); 70 ve 90 eşikleri yürüyüşü durdurur,
    anlatıcı hatırlatır. Aramada ne bulunacağına arazi ve mevsime bakarak motor karar verir.
-3. **Karşılaşmalar**: görüş alanına giren hayvanlar, yolcular, devriyeler ve goblinler yürüyüşü keser;
-   anlatıcıya bildirilir. Basit dövüş kuralları (can, saldırı zarı, kaçma).
+3. **Arazi etkileri, karşılaşmalar ve dövüş (bitti)**: yokuş hız ve yorgunluğu, hava/mevsim/gece beden
+   ihtiyaçlarını etkiler. Her 5 dakikalık adımda tehlike zarı: yakın goblin kampı (yalnızca simülasyondaki),
+   mazgalın tehlikesi ve devriye olasılığı karşılaşma doğurur; aç ya da saldırgan yırtıcılar saldırır.
+   Dövüş (`src/narrator/combat.ts`): saldır, kaç, saklan, konuş; bütün zarları motor atar; ölen goblinler
+   kamptan, ölen hayvanlar sürüden düşer. Silah yalnızca envanterdeki eşyadan gelir (değnek, taş, yumruk).
 4. **Yerleşimde konuşma**: tanışılan kişilerle anlatıcı üzerinden konuşma; kişinin bildikleri ve kişiliği
    motordan gelir; söylentiler ve ticaret.
 5. **Kayıt ve karakter oluşturma**: dünya + oyuncu bilgisi + anlatıcı geçmişinin kaydı; karakter oluşturma ekranı.

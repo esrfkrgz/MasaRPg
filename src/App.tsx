@@ -122,7 +122,11 @@ import { buildPlayerBrief } from './narrator/worldBrief';
 import { narratorSession } from './narrator/session';
 import {
   advanceWalk,
+  clearEncounter,
+  forceEncounter,
+  getEncounter,
   parseDirection,
+  resolveCombatAction,
   resolveDrink,
   resolveEat,
   resolveSearch,
@@ -132,8 +136,13 @@ import {
   type ActiveAction,
   type NarratorAction,
 } from './narrator/actions';
-import { crossingNote, stepNeeds, type Activity } from './narrator/needs';
+import { crossingNote, stepNeeds, type Activity, type NeedMods } from './narrator/needs';
 import type { ActionOutcome } from './narrator/NarratorPanel';
+import { beastEncounter, goblinEncounter } from './narrator/combat';
+if (import.meta.env.DEV) {
+  // Geliştirici konsolundan karşılaşma denemek için
+  Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession } });
+}
 
 /** Oyuncu modunda eylemle geçen süre ekranda bu hızla akar (oyun dakikası / gerçek saniye). */
 const ACTION_TIME_RATE = 120;
@@ -324,10 +333,27 @@ export default function App() {
   finishActionRef.current = finishAction;
 
   /** Anlatıcının istediği eylemi motor uygular */
-  const handleNarratorAction = (a: NarratorAction): ActionOutcome => {
+  const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
+    if (dryRun) {
+      const combat = a.tur === 'saldir' || a.tur === 'kac' || a.tur === 'saklan' || a.tur === 'konus';
+      return combat && !getEncounter()?.hostile ? { kind: 'none' } : { kind: 'started' };
+    }
     const ctx = makeActionCtx();
+    const enc = getEncounter();
+    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara')) {
+      return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
+    }
     switch (a.tur) {
+      case 'saldir':
+      case 'kac':
+      case 'saklan':
+      case 'konus': {
+        const r = resolveCombatAction(ctx, a.tur);
+        // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır
+        return r ? { kind: 'instant', result: r } : { kind: 'none' };
+      }
       case 'yuru': {
+        if (enc && !enc.hostile) clearEncounter();
         const dir = parseDirection(a.yon);
         if (!dir) return { kind: 'error', text: `Yürüme yönü anlaşılamadı ("${a.yon}"). Oyuncuya hangi yöne yürüyeceğini sor.` };
         activeActionRef.current = startWalk(ctx, dir, a.dakika);
@@ -995,7 +1021,25 @@ export default function App() {
         if (!godModeRef.current) {
           const act = activeActionRef.current;
           const activity: Activity = !act ? 'idle' : act.kind === 'walk' ? 'walk' : act.kind;
-          const crossed = stepNeeds(characterRef.current.needs, advance, activity);
+          const cal = getGameCalendar(gameMinutesRef.current);
+          const w = economyRef.current.weather;
+          const mods = { aclik: 1, susuzluk: 1, yorgunluk: 1 } satisfies NeedMods;
+          // Soğuk: kar, kış ya da yaz dışı gece daha çok acıktırır ve yorar
+          if (w === 'snow' || cal.season === 'winter' || (cal.phase === 'night' && cal.season !== 'summer')) {
+            mods.aclik *= 1.3;
+            mods.yorgunluk *= 1.15;
+          }
+          // Sıcak: yaz günü açık havada daha çok susatır
+          if (cal.season === 'summer' && cal.phase === 'day' && w === 'clear') {
+            mods.susuzluk *= 1.5;
+            mods.yorgunluk *= 1.2;
+          }
+          // Yağmur ve fırtına yorar ama susatmaz
+          if (w === 'rain' || w === 'storm') {
+            mods.yorgunluk *= w === 'storm' ? 1.3 : 1.15;
+            mods.susuzluk *= 0.8;
+          }
+          const crossed = stepNeeds(characterRef.current.needs, advance, activity, mods);
           let stopReason: string | null = null;
           for (const c of crossed) {
             const note = crossingNote(c.id, c.level);
@@ -1971,6 +2015,7 @@ export default function App() {
             advanceBudgetRef.current += m;
           }}
           onAction={handleNarratorAction}
+          encounter={getEncounter()}
           now={displayedMinutes}
           getBrief={() =>
             buildPlayerBrief({
@@ -1980,6 +2025,7 @@ export default function App() {
               zones: mergedZones,
               character: characterRef.current,
               minutes: gameMinutesRef.current,
+              encounter: getEncounter(),
             })
           }
           className={activeCity ? 'fixed left-3 bottom-3 z-40 max-h-[62vh]' : 'fixed right-3 top-14 bottom-14 z-30'}

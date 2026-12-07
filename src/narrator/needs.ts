@@ -17,6 +17,9 @@ export const NEED_IDS: NeedId[] = ['aclik', 'susuzluk', 'yorgunluk', 'uyku'];
 
 export type Needs = Record<NeedId, number>;
 
+/** Hava ve mevsimin artış hızlarına çarpanı (yalnızca artışları etkiler) */
+export type NeedMods = Partial<Record<NeedId, number>>;
+
 /** Saat başına değişim */
 const RATES: Record<Activity, Needs> = {
   idle: { aclik: 4, susuzluk: 5, yorgunluk: 1, uyku: 4 },
@@ -31,12 +34,13 @@ export function startingNeeds(): Needs {
 }
 
 /** İhtiyaçları ilerletir; yukarı doğru geçilen eşikleri döndürür. */
-export function stepNeeds(n: Needs, minutes: number, activity: Activity): { id: NeedId; level: number }[] {
+export function stepNeeds(n: Needs, minutes: number, activity: Activity, mods: NeedMods = {}): { id: NeedId; level: number }[] {
   const crossed: { id: NeedId; level: number }[] = [];
   const h = minutes / 60;
   for (const id of NEED_IDS) {
     const before = n[id];
-    const after = Math.max(0, Math.min(100, before + RATES[activity][id] * h));
+    const rate = RATES[activity][id];
+    const after = Math.max(0, Math.min(100, before + (rate > 0 ? rate * (mods[id] ?? 1) : rate) * h));
     n[id] = after;
     for (const lvl of [50, 70, 90]) if (before < lvl && after >= lvl) crossed.push({ id, level: lvl });
   }
