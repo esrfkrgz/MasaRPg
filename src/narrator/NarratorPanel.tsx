@@ -6,7 +6,7 @@ import { getEncounter, inferCombatAction, inferTradeAction, type InstantResult, 
 import type { Encounter } from './combat';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
-import { runNarratorTurn } from './narrator';
+import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory } from './narrator';
 import {
   CREATIVITY_META,
   DEFAULT_MODEL,
@@ -184,7 +184,17 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const turn = await runNarratorTurn(model, nset, narratorSession.get().history, getBrief(), input, ac.signal);
+      const turn = await runNarratorTurn(
+        model,
+        nset,
+        narratorSession.get().history,
+        getBrief(),
+        input,
+        ac.signal,
+        narratorSession.get().summary,
+        (t) => narratorSession.setStreaming(t)
+      );
+      narratorSession.setStreaming('');
       // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
       if (getEncounter()?.hostile && !turn.action && userText.startsWith('EYLEM:')) {
         const inferred = inferCombatAction(userText);
@@ -244,7 +254,25 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       else narratorSession.addLog('error', (e as Error).message);
     } finally {
       abortRef.current = null;
+      narratorSession.setStreaming('');
       narratorSession.setBusy(false);
+    }
+    void maybeSummarize();
+  }
+
+  /** Geçmiş uzadıysa en eski turları arka planda özete katla (yanıtlar hızlı kalsın) */
+  async function maybeSummarize() {
+    const st = narratorSession.get();
+    if (st.summarizing || st.history.length <= SUMMARIZE_AT) return;
+    narratorSession.setSummarizing(true);
+    try {
+      const chunk = st.history.slice(0, SUMMARIZE_CHUNK);
+      const summary = await summarizeHistory(model, st.summary, chunk);
+      if (summary) narratorSession.foldHistory(SUMMARIZE_CHUNK, summary);
+    } catch (e) {
+      console.warn('Geçmiş özetlenemedi', e);
+    } finally {
+      narratorSession.setSummarizing(false);
     }
   }
 
@@ -453,9 +481,22 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         {s.log.map((e) => (
           <Entry key={e.id} e={e} />
         ))}
+        {s.busy && s.streaming && (
+          <div className="mr-4 text-slate-100 leading-relaxed">
+            <div className="whitespace-pre-wrap font-serif text-[13px]">
+              {s.streaming}
+              <span className="ml-0.5 inline-block w-1.5 animate-pulse text-amber-300">▍</span>
+            </div>
+          </div>
+        )}
+        {s.summarizing && !s.busy && (
+          <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
+            <Loader2 className="w-3 h-3 animate-spin" /> Eski olaylar özetleniyor…
+          </div>
+        )}
         {s.busy && (
           <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Anlatıcı düşünüyor…
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {s.streaming ? 'Anlatıcı yazıyor…' : 'Anlatıcı düşünüyor…'}
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}

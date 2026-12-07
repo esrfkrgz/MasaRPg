@@ -104,6 +104,8 @@ export async function chat(
     signal?: AbortSignal;
     numCtx?: number;
     options?: Record<string, number>;
+    /** Verilirse yanıt akışla gelir; her parçada o ana kadarki metin bildirilir */
+    onDelta?: (content: string, thinking: string) => void;
   } = {}
 ): Promise<ChatReply> {
   const t0 = performance.now();
@@ -116,7 +118,7 @@ export async function chat(
       body: JSON.stringify({
         model,
         messages,
-        stream: false,
+        stream: !!opts.onDelta,
         think: opts.think ?? false,
         ...(opts.schema ? { format: opts.schema } : opts.json ? { format: 'json' } : {}),
         options: { num_ctx: opts.numCtx ?? 16384, ...(opts.options ?? { temperature: 0.6 }) },
@@ -129,6 +131,35 @@ export async function chat(
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     throw new Error(`Ollama hatası (${res.status}): ${txt.slice(0, 200)}`);
+  }
+  if (opts.onDelta && res.body) {
+    // Akış: her satır bir JSON parçası ({"message":{"content":"..."},"done":false})
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let content = '';
+    let thinking = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const part = JSON.parse(line) as { message?: { content?: string; thinking?: string }; error?: string };
+          if (part.error) throw new Error(`Ollama hatası: ${part.error}`);
+          content += part.message?.content ?? '';
+          thinking += part.message?.thinking ?? '';
+        } catch (e) {
+          if ((e as Error).message.startsWith('Ollama')) throw e;
+        }
+      }
+      opts.onDelta(content, thinking);
+    }
+    return { content, thinking, durationMs: performance.now() - t0 };
   }
   const data = (await res.json()) as { message?: { content?: string; thinking?: string } };
   return {

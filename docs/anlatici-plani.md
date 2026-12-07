@@ -37,4 +37,6 @@
    karşılaşma ve şehirdeki yeri IndexedDB'ye yazar ("oto": her anlatıdan sonra, "el": Kaydet düğmesi).
    Sayfa açılırken kayıt App'ten önce okunur (`main.tsx`). Açılış ekranı (`StartScreen.tsx`): Devam et,
    elle alınan kaydı yükle, Yeni oyun; yeni oyunda ad, görünüş, eski dünyadaki uğraş ve 36 puanlık dağıtım.
-6. **Anlatıcı kalitesi**: geçmiş özetleme (bağlam büyüdükçe yanıt yavaşlıyor), akışlı (stream) yanıt.
+6. **Anlatıcı kalitesi (bitti)**: yanıt akışla gelir, anlatı yazıldıkça panelde görünür (`ollama.ts` `onDelta`,
+   `partialNarration`). Geçmiş 24 mesajı aşınca en eski 12 mesaj arka planda kısa, olgusal bir özete katlanır
+   (`summarizeHistory`); özet her çağrıda sistem mesajından sonra gider ve kayda girer.

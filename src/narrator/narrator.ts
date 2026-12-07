@@ -105,7 +105,80 @@ export interface HistoryItem {
   content: string;
 }
 
-const MAX_HISTORY = 16;
+/** Modele giden en çok geçmiş mesajı; daha eskileri özete katlanır */
+const MAX_HISTORY = 20;
+/** Geçmiş bu kadar mesajı aşınca en eski SUMMARIZE_CHUNK mesaj özete katlanır */
+export const SUMMARIZE_AT = 24;
+export const SUMMARIZE_CHUNK = 12;
+
+/** Yarım gelmiş JSON'dan "anlati" alanının o ana kadarki metnini çıkar (akışta göstermek için) */
+export function partialNarration(raw: string): string {
+  const m = raw.match(/"anlati"\s*:\s*"/);
+  if (!m || m.index === undefined) return '';
+  let out = '';
+  for (let i = m.index + m[0].length; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\') {
+      const nx = raw[i + 1];
+      if (nx === undefined) break;
+      out += nx === 'n' ? '\n' : nx === 't' ? ' ' : nx === 'u' ? '' : nx;
+      if (nx === 'u') i += 4;
+      i++;
+      continue;
+    }
+    if (ch === '"') break;
+    out += ch;
+  }
+  return out;
+}
+
+/** Bir anlatıcı yanıtının (JSON) yalnızca anlatı kısmı */
+function narrationOf(raw: string): string {
+  const obj = extractJson(raw);
+  return typeof obj?.anlati === 'string' ? obj.anlati : raw;
+}
+
+/**
+ * Eski turları kısa bir özete katla: model önceki özeti ve eski konuşmayı okuyup
+ * olanların kısa, olgusal bir özetini yazar. Bu özet her çağrıda sistem mesajından sonra gider.
+ */
+export async function summarizeHistory(
+  model: string,
+  prevSummary: string,
+  items: HistoryItem[],
+  signal?: AbortSignal
+): Promise<string> {
+  const convo = items
+    .map((h) =>
+      h.role === 'user'
+        ? `OYUNCU/MOTOR: ${h.content.replace(/^EYLEM:\s*/, '').slice(0, 600)}`
+        : `ANLATICI: ${narrationOf(h.content).slice(0, 900)}`
+    )
+    .join('\n');
+  const reply = await chat(
+    model,
+    [
+      {
+        role: 'system',
+        content:
+          'Bir masaüstü rol yapma oyununun kayıt tutucususun. Sana önceki özet ve sonrasında olanlar verilir. ' +
+          'Hepsini birleştiren tek bir özet yaz: Türkçe, en çok 180 kelime, geçmiş zaman, ikinci tekil şahıs ("ormanda uyandın"). ' +
+          'Yalnızca olguları yaz: gidilen yerler, tanışılan kişiler ve adları, verilen sözler, alınan ya da kaybedilen eşyalar, ' +
+          'yaralar, öğrenilen bilgiler, yarım kalan işler. Betimleme, duygu ve yorum yazma; olmayan bir şey ekleme. Yalnızca özeti döndür.',
+      },
+      {
+        role: 'user',
+        content: `ÖNCEKİ ÖZET:
+${prevSummary || '(yok, oyun yeni başladı)'}
+
+SONRA OLANLAR:
+${convo}`,
+      },
+    ],
+    { think: false, signal, options: { temperature: 0.2, top_p: 0.8, num_predict: 500 } }
+  );
+  return reply.content.trim();
+}
 
 function extractJson(text: string): Record<string, unknown> | null {
   const t = text.trim();
@@ -203,10 +276,16 @@ export async function runNarratorTurn(
   history: HistoryItem[],
   brief: string,
   input: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  summary = '',
+  onNarration?: (text: string) => void
 ): Promise<NarratorTurn> {
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
+    ...(summary
+      ? [{ role: 'system' as const, content: `ŞİMDİYE KADAR OLANLARIN ÖZETİ (aşağıdaki konuşmadan önce):
+${summary}` }]
+      : []),
     ...history.slice(-MAX_HISTORY),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
@@ -215,6 +294,7 @@ export async function runNarratorTurn(
     think: settings.think,
     options: samplingOptions(settings),
     signal,
+    onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
   });
   return { ...parseNarratorReply(reply.content), thinking: reply.thinking, durationMs: reply.durationMs, raw: reply.content };
 }

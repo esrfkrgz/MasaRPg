@@ -29,6 +29,12 @@ interface SessionState {
   /** Açılış sahnesi istendi mi */
   started: boolean;
   busy: boolean;
+  /** Eski turların özeti (modele sistem mesajı olarak gider) */
+  summary: string;
+  /** Akışla gelen, henüz bitmemiş anlatı */
+  streaming: string;
+  /** Arka planda geçmiş özetleniyor */
+  summarizing: boolean;
   /** Oyuncu yazmadan anlatıcının konuşması istendi (yürüyüş bitti, uyandın, arama sonucu) */
   autoPending: boolean;
   version: number;
@@ -42,10 +48,11 @@ export interface SessionSnapshot {
   pendingDice: DiceRequest | null;
   options: string[];
   started: boolean;
+  summary?: string;
 }
 
 let seq = 1;
-const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, autoPending: false, version: 0 };
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, summary: '', streaming: '', summarizing: false, autoPending: false, version: 0 };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -73,7 +80,8 @@ export const narratorSession = {
   },
   pushHistory(user: string, assistant: string) {
     state.history.push({ role: 'user', content: user }, { role: 'assistant', content: assistant });
-    if (state.history.length > 40) state.history.splice(0, state.history.length - 40);
+    // Özetleme eskileri katlar; bu yalnızca bir güvenlik sınırı
+    if (state.history.length > 80) state.history.splice(0, state.history.length - 80);
   },
   setOptions(o: string[]) {
     state.options = o;
@@ -104,6 +112,7 @@ export const narratorSession = {
       pendingDice: state.pendingDice,
       options: state.options.slice(),
       started: state.started,
+      summary: state.summary,
     };
   },
   restore(s: SessionSnapshot) {
@@ -113,9 +122,26 @@ export const narratorSession = {
     state.pendingDice = s.pendingDice;
     state.options = s.options.slice();
     state.started = s.started;
+    state.summary = s.summary ?? '';
+    state.streaming = '';
+    state.summarizing = false;
     state.busy = false;
     state.autoPending = false;
     seq = Math.max(seq, ...state.log.map((l) => l.id + 1));
+    emit();
+  },
+  setStreaming(t: string) {
+    state.streaming = t;
+    emit();
+  },
+  setSummarizing(b: boolean) {
+    state.summarizing = b;
+    emit();
+  },
+  /** En eski `n` geçmiş mesajını özetle değiştir */
+  foldHistory(n: number, summary: string) {
+    state.history.splice(0, n);
+    state.summary = summary;
     emit();
   },
   setBusy(b: boolean) {
