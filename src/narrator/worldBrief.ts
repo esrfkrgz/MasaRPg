@@ -6,6 +6,7 @@ import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, hexKey, hexToCenter, pixelT
 import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKnowledge } from '../playerKnowledge';
 import { describeCharacter, type PlayerCharacter } from './character';
 import { describeEncounter, type Encounter } from './combat';
+import { describeTown } from './town';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -133,6 +134,8 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     .sort((a, b) => a.d - b.d)
     .map((s) => (s.here ? `${s.name} (buradasın)` : `${s.name} (${s.dir}, kuş uçuşu ~${fmtKm(s.d)})`));
   if (known.length) lines.push(`BİLDİĞİN YERLEŞİMLER: ${known.join('; ')}.`);
+
+  for (const l of describeTown(k, economy, minutes)) lines.push(l);
 
   if (encounter) lines.push(describeEncounter(encounter));
 

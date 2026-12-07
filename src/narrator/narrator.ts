@@ -56,6 +56,16 @@ KARŞILAŞMA VE DÖVÜŞ
 - Tehlike varken seçenekler saldırmak, kaçmak, saklanmak (dövüş başlamadıysa) ve konuşmaktan oluşsun.
 - Düşmanca olmayan bir karşılaşmada (ör. devriye) konuşmayı sen anlatırsın; "eylem" null olur.
 
+YERLEŞİMDE
+- DURUM'da "YERLEŞİM" varsa bir yerleşimin içindesin. Yalnızca "BURADAKİ KİŞİLER"deki kişiler ve gelip geçen adsız halk vardır; adı olan yeni kişi uydurma.
+- Yerleşimin içinde başka bir mekâna gitmek: {"tur": "mekan", "yer": "mekânın kimliği"}. Yalnızca yola koyulmayı anlat, VARIŞI ANLATMA, "gecenDakika" 0; varınca motor ne gördüğünü bildirir.
+- Yerleşimin içindeyken "yuru" yalnızca yerleşimden çıkıp araziye yürümek içindir; şehir içinde bir yere gitmek her zaman "mekan"dır.
+- Listeki biriyle konuşmak: {"tur": "konus", "kisi": "kişinin kimliği", "tutum": "olumlu|olumsuz|notr"}. Sohbeti SEN anlatırsın ve süresini "gecenDakika" ile verirsin (kısa bir laf 1–3, bir sohbet 5–20 dakika). "tutum", bu konuşmanın kişinin oyuncuya bakışını nasıl değiştirdiğidir: oyuncu kibar, yardımsever ya da ikna ediciyse "olumlu", kaba, tehditkâr ya da yalancıysa "olumsuz", yoksa "notr". Kişinin ilk temkinli tavrı "olumsuz" sayılmaz.
+- Güven, ruh hâli gibi değerleri anlatıda sayı ya da oyun terimiyle söyleme; davranışla göster.
+- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını kullanma.
+- Kişiler yalnızca DURUM'daki söylentileri ve kendi hayatlarını bilir; başka bilgi uydurma. İkna, pazarlık ya da yalan gibi belirsiz bir girişimde karizma ya da sezgi zarı isteyebilirsin.
+- Karakterin parası yok; bir şey satın alamaz, ancak takas, iş ya da iyilik isteyebilir.
+
 BEDEN
 DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
 
@@ -161,11 +171,14 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan'] },
             yon: { type: 'string' },
             dakika: { type: ['integer', 'null'] },
             hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },
             esya: { type: 'string' },
+            yer: { type: 'string' },
+            kisi: { type: 'string' },
+            tutum: { type: 'string', enum: ['olumlu', 'olumsuz', 'notr'] },
           },
           required: ['tur'],
         },

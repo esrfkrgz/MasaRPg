@@ -109,6 +109,7 @@ import {
   isInSight,
   isZoneKnown,
   meetPerson,
+  movePlayerTo,
   startTravel,
   stepPlayerKnowledge,
   stopTravel,
@@ -119,6 +120,7 @@ import { KnowledgeContext, type KnowledgeView, loadGodMode, saveGodMode } from '
 import { NarratorPanel } from './narrator/NarratorPanel';
 import { createStartingCharacter } from './narrator/character';
 import { buildPlayerBrief } from './narrator/worldBrief';
+import { goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
 import { narratorSession } from './narrator/session';
 import {
   advanceWalk,
@@ -142,6 +144,7 @@ import { beastEncounter, goblinEncounter } from './narrator/combat';
 if (import.meta.env.DEV) {
   // Geliştirici konsolundan karşılaşma denemek için
   Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession } });
+  // teleport: App içinde eklenir (bilgi katmanına erişmek için)
 }
 
 /** Oyuncu modunda eylemle geçen süre ekranda bu hızla akar (oyun dakikası / gerçek saniye). */
@@ -331,6 +334,17 @@ export default function App() {
   makeActionCtxRef.current = makeActionCtx;
   const finishActionRef = useRef(finishAction);
   finishActionRef.current = finishAction;
+  if (import.meta.env.DEV) {
+    // Geliştirme: oyuncuyu bir yerleşimin ortasına koy (yerleşim konuşmalarını denemek için)
+    (window as unknown as { __masaDev?: Record<string, unknown> }).__masaDev!.teleport = (sid: string) => {
+      const z = mergedZones.find((x) => x.city?.id === sid);
+      if (!z) return false;
+      const c = getZoneCenter(z);
+      movePlayerTo(knowledgeRef.current!, c.x, c.y, mergedZones, economyRef.current);
+      setKnowledgeVersion((v) => v + 1);
+      return knowledgeRef.current!.currentSettlement;
+    };
+  }
 
   /** Anlatıcının istediği eylemi motor uygular */
   const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
@@ -340,7 +354,7 @@ export default function App() {
     }
     const ctx = makeActionCtx();
     const enc = getEncounter();
-    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara')) {
+    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara' || a.tur === 'mekan')) {
       return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
     }
     switch (a.tur) {
@@ -349,11 +363,33 @@ export default function App() {
       case 'saklan':
       case 'konus': {
         const r = resolveCombatAction(ctx, a.tur);
-        // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır
-        return r ? { kind: 'instant', result: r } : { kind: 'none' };
+        if (r) return { kind: 'instant', result: r };
+        // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır.
+        // Yerleşimde biriyle konuşuluyorsa motor tanışmayı ve kişinin hafızasını kaydeder.
+        if (a.tur === 'konus' && a.kisi) {
+          const id = talkTo(ctx.k, ctx.economy, ctx.character.name, a.kisi, ctx.minutes);
+          if (id && a.tutum && a.tutum !== 'notr') shiftTrust(ctx.economy, id, a.tutum === 'olumlu' ? 3 : -4);
+          if (id) setKnowledgeVersion((v) => v + 1);
+        }
+        return { kind: 'none' };
+      }
+      case 'mekan': {
+        const r = goToPlace(ctx.k, ctx.economy, a.yer);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
       }
       case 'yuru': {
         if (enc && !enc.hostile) clearEncounter();
+        // Yerleşim içinde bir mekâna gitmek yürüyüş değildir (model bazen "yuru" der)
+        if (ctx.k.currentSettlement) {
+          const said = [...narratorSession.get().log].reverse().find((l) => l.kind === 'player')?.text ?? '';
+          const lm = matchPlace(ctx.k, said);
+          if (lm) {
+            const r = goToPlace(ctx.k, ctx.economy, lm);
+            setKnowledgeVersion((v) => v + 1);
+            return { kind: 'instant', result: r };
+          }
+        }
         const dir = parseDirection(a.yon);
         if (!dir) return { kind: 'error', text: `Yürüme yönü anlaşılamadı ("${a.yon}"). Oyuncuya hangi yöne yürüyeceğini sor.` };
         activeActionRef.current = startWalk(ctx, dir, a.dakika);

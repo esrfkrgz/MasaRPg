@@ -46,7 +46,8 @@ export type NarratorAction =
   | { tur: 'saldir' }
   | { tur: 'kac' }
   | { tur: 'saklan' }
-  | { tur: 'konus' };
+  | { tur: 'konus'; kisi?: string; tutum?: 'olumlu' | 'olumsuz' | 'notr' }
+  | { tur: 'mekan'; yer: string };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -119,6 +120,7 @@ export function parseAction(raw: unknown): NarratorAction | null {
   const tur = fold(String(o.tur ?? o.type ?? ''));
   const dk = Number(o.dakika ?? o.sure);
   const minutes = Number.isFinite(dk) && dk > 0 ? Math.round(dk) : null;
+  if (tur.startsWith('mekan') || (tur === 'git' && o.yer)) return { tur: 'mekan', yer: String(o.yer ?? '') };
   if (tur.startsWith('yuru') || tur.startsWith('ilerle') || tur === 'git') {
     return { tur: 'yuru', yon: String(o.yon ?? o.yön ?? ''), dakika: minutes };
   }
@@ -142,7 +144,11 @@ export function parseAction(raw: unknown): NarratorAction | null {
   if (tur.startsWith('sald') || tur.startsWith('dov') || tur.startsWith('vur')) return { tur: 'saldir' };
   if (tur.startsWith('kac')) return { tur: 'kac' };
   if (tur.startsWith('sakla') || tur.startsWith('gizlen')) return { tur: 'saklan' };
-  if (tur.startsWith('konus') || tur.startsWith('ikna')) return { tur: 'konus' };
+  if (tur.startsWith('konus') || tur.startsWith('ikna')) {
+    const t = fold(String(o.tutum ?? ''));
+    const tutum = t.startsWith('olumlu') ? 'olumlu' : t.startsWith('olumsuz') ? 'olumsuz' : 'notr';
+    return { tur: 'konus', kisi: o.kisi ? String(o.kisi) : undefined, tutum };
+  }
   if (tur.startsWith('ic')) return { tur: 'ic' };
   if (tur.startsWith('ye')) return { tur: 'ye', esya: String(o.esya ?? o.eşya ?? '') };
   return null;

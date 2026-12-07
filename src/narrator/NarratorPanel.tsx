@@ -193,7 +193,8 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
       });
       if (turn.action && onAction(turn.action, true).kind === 'none') {
-        // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): anlatıcının süresi geçerli
+        // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): motor yalnızca kaydı tutar, anlatıcının süresi geçerli
+        onAction(turn.action);
         if (turn.minutes > 0 && userText) {
           narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
           onAdvance(turn.minutes);

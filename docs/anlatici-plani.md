@@ -23,7 +23,11 @@
    mazgalın tehlikesi ve devriye olasılığı karşılaşma doğurur; aç ya da saldırgan yırtıcılar saldırır.
    Dövüş (`src/narrator/combat.ts`): saldır, kaç, saklan, konuş; bütün zarları motor atar; ölen goblinler
    kamptan, ölen hayvanlar sürüden düşer. Silah yalnızca envanterdeki eşyadan gelir (değnek, taş, yumruk).
-4. **Yerleşimde konuşma**: tanışılan kişilerle anlatıcı üzerinden konuşma; kişinin bildikleri ve kişiliği
-   motordan gelir; söylentiler ve ticaret.
+4. **Yerleşimde konuşma (bitti, ticaret hariç)**: yerleşime girince kapıda durursun; `mekan` eylemiyle
+   şehrin mekânları arasında gezersin (`src/narrator/town.ts`). Bulunduğun mekândaki kişiler (sakinler,
+   yetişkin yeni kuşak, yönetici aile kendi konağında, misafirler han ve pazarda) mizaç, ruh hâli, sana güveni,
+   güveni yetiyorsa derdi ve görevi, sunabilecekleriyle anlatıcıya verilir; sırlar verilmez. Ad ancak
+   tanışınca açılır. `konus` eylemi kişiyi tanışılmış sayar, kişinin hafızasına yazar ve güveni değiştirir.
+   Şehirde konuşulan söylentiler de özete girer. Ticaret için önce para/eşya değeri gerekiyor (sonraya).
 5. **Kayıt ve karakter oluşturma**: dünya + oyuncu bilgisi + anlatıcı geçmişinin kaydı; karakter oluşturma ekranı.
 6. **Anlatıcı kalitesi**: geçmiş özetleme (bağlam büyüdükçe yanıt yavaşlıyor), akışlı (stream) yanıt.
