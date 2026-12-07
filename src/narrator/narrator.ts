@@ -62,9 +62,15 @@ YERLEŞİMDE
 - Yerleşimin içindeyken "yuru" yalnızca yerleşimden çıkıp araziye yürümek içindir; şehir içinde bir yere gitmek her zaman "mekan"dır.
 - Listeki biriyle konuşmak: {"tur": "konus", "kisi": "kişinin kimliği", "tutum": "olumlu|olumsuz|notr"}. Sohbeti SEN anlatırsın ve süresini "gecenDakika" ile verirsin (kısa bir laf 1–3, bir sohbet 5–20 dakika). "tutum", bu konuşmanın kişinin oyuncuya bakışını nasıl değiştirdiğidir: oyuncu kibar, yardımsever ya da ikna ediciyse "olumlu", kaba, tehditkâr ya da yalancıysa "olumsuz", yoksa "notr". Kişinin ilk temkinli tavrı "olumsuz" sayılmaz.
 - Güven, ruh hâli gibi değerleri anlatıda sayı ya da oyun terimiyle söyleme; davranışla göster.
-- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını kullanma.
+- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını anlatıda da seçeneklerde de kullanma; mesleğiyle an (ör. "ipek tüccarı").
 - Kişiler yalnızca DURUM'daki söylentileri ve kendi hayatlarını bilir; başka bilgi uydurma. İkna, pazarlık ya da yalan gibi belirsiz bir girişimde karizma ya da sezgi zarı isteyebilirsin.
-- Karakterin parası yok; bir şey satın alamaz, ancak takas, iş ya da iyilik isteyebilir.
+
+TİCARET
+- Para bakır sikkedir: 10 bakır = 1 gümüş, 10 gümüş = 1 altın. Karakterin parası DURUM'daki "Kese" satırındadır.
+- Fiyatları yalnızca motor bilir ("BURADA SATILANLAR", "SATABİLECEKLERİN"). Başka fiyat, başka mal uydurma; listede olmayan bir şey burada satılmaz.
+- Satın almak: {"tur": "al", "esya": "eşyanın adı", "adet": sayı, "pazarlik": true|false, "kisi": satıcının kimliği ya da boş}. Satmak: {"tur": "sat", ...aynı alanlar}. Oyuncu pazarlık etmek isterse "pazarlik": true. Alım, satım ve pazarlıkta ASLA "zar" isteme; zarı motor atar. Yalnızca girişimi anlat, "gecenDakika" 0; sonucu (ödenen para, alınan eşya) motor bildirir.
+- Gündelik iş: {"tur": "calis", "dakika": 60–480}. Yalnızca işe koyulmayı anlat; kazancı motor bildirir.
+- Parası yetmezse satıcı vermez; bunu motor söyler.
 
 BEDEN
 DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
@@ -171,12 +177,14 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis'] },
             yon: { type: 'string' },
             dakika: { type: ['integer', 'null'] },
             hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },
             esya: { type: 'string' },
             yer: { type: 'string' },
+            adet: { type: 'integer' },
+            pazarlik: { type: 'boolean' },
             kisi: { type: 'string' },
             tutum: { type: 'string', enum: ['olumlu', 'olumsuz', 'notr'] },
           },

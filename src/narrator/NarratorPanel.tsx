@@ -1,7 +1,8 @@
+import { formatMoney } from './items';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
-import { getEncounter, inferCombatAction, type InstantResult, type NarratorAction } from './actions';
+import { getEncounter, inferCombatAction, inferTradeAction, type InstantResult, type NarratorAction } from './actions';
 import type { Encounter } from './combat';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
@@ -34,6 +35,10 @@ interface Props {
   encounter?: Encounter | null;
   /** Yeniden çizim için (oyun dakikası) */
   now: number;
+  /** Elle kaydet; sonucu (ör. "Kaydedildi") döndürür */
+  onSaveGame?: () => Promise<string>;
+  /** Ana menüye dön (kayıt yükle, yeni oyun) */
+  onMainMenu?: () => void;
   className?: string;
 }
 
@@ -113,7 +118,8 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   );
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, className = '' }: Props) {
+export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, className = '' }: Props) {
+  const [saveMsg, setSaveMsg] = useState('');
   useNarratorSession();
   const encounter = getEncounter();
   const s = narratorSession.get();
@@ -182,6 +188,14 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
       if (getEncounter()?.hostile && !turn.action && userText.startsWith('EYLEM:')) {
         const inferred = inferCombatAction(userText);
+        if (inferred) {
+          turn.action = inferred;
+          turn.dice = null;
+        }
+      }
+      // Pazarda alım/satımı motor yapar: model zar isterse ya da eylemi unutursa oyuncunun yazdığından çıkar
+      if (!turn.action && userText.startsWith('EYLEM:') && getBrief().includes('BURADA SATILANLAR')) {
+        const inferred = inferTradeAction(userText.slice(6));
         if (inferred) {
           turn.action = inferred;
           turn.dice = null;
@@ -327,14 +341,42 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           </span>
         ))}
       </div>
-      {character.inventory.length > 0 && (
-        <div className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 truncate" title={character.inventory.join(', ')}>
-          Üzerinde: {character.inventory.join(', ')}
-        </div>
-      )}
+      <div
+        className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 truncate"
+        title={[character.clothing, ...character.inventory].join(', ')}
+      >
+        <span className="text-amber-200/80">Kese: {formatMoney(character.money ?? 0)}</span>
+        {character.inventory.length > 0 && <> · Üzerinde: {character.inventory.join(', ')}</>}
+      </div>
 
       {settingsOpen && (
         <div className="border-b border-white/10 px-3 py-2 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            {onSaveGame && (
+              <button
+                type="button"
+                disabled={s.busy || timeRunning}
+                onClick={() => {
+                  setSaveMsg('Kaydediliyor…');
+                  void onSaveGame().then(setSaveMsg, (e: Error) => setSaveMsg(`Kaydedilemedi: ${e.message}`));
+                }}
+                className="rounded border border-white/15 px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                Kaydet
+              </button>
+            )}
+            {onMainMenu && (
+              <button
+                type="button"
+                disabled={s.busy || timeRunning}
+                onClick={onMainMenu}
+                className="rounded border border-white/15 px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                Ana menü
+              </button>
+            )}
+            <span className="text-[10.5px] text-slate-500">{saveMsg || 'Her anlatıdan sonra otomatik kaydedilir.'}</span>
+          </div>
           <label className="block text-[11px] text-slate-400">Ollama modeli</label>
           <div className="flex gap-1.5">
             <select

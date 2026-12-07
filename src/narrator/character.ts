@@ -1,3 +1,4 @@
+import { formatMoney } from './items';
 import { describeNeeds, startingNeeds, type Needs } from './needs';
 
 /**
@@ -33,6 +34,8 @@ export interface PlayerCharacter {
   /** Ayağında bir şey var mı (yalın ayak yürümek yavaş ve tehlikeli) */
   barefoot: boolean;
   inventory: string[];
+  /** Kesedeki para (bakır sikke; 10 bakır = 1 gümüş, 100 bakır = 1 altın) */
+  money: number;
   /** Karakterin oyuna başlarken bildiği şeyler (anlatıcıya bu kadarı söylenir). */
   background: string[];
 }
@@ -59,6 +62,7 @@ export function createStartingCharacter(): PlayerCharacter {
     needs: startingNeeds(),
     barefoot: true,
     inventory: [],
+    money: 0,
     background: [
       'Bu dünyadan değilsin. Bir ormanın içinde, nasıl geldiğini bilmeden uyandın.',
       'Burayı, buradaki yerleri, insanları ve dilleri bilmiyorsun. Nerede olduğuna dair hiçbir bilgin yok.',
@@ -76,5 +80,6 @@ export function describeCharacter(c: PlayerCharacter): string {
     `Beden: ${describeNeeds(c.needs)}`,
     `Yetenekler: ${ab}`,
     `Envanter: ${c.inventory.length ? c.inventory.join(', ') : 'boş, hiçbir eşyan yok'}`,
+    `Kese: ${formatMoney(c.money ?? 0)}`,
   ].join('\n');
 }

@@ -40,6 +40,14 @@ function entryPlace(sid: SettlementId): LandmarkId | null {
   return (ls.find((l) => l.id === 'walls') ?? ls.find((l) => l.id === 'streets') ?? ls[0])?.id ?? null;
 }
 
+export function getPlaceState(): { sid: SettlementId; id: LandmarkId } | null {
+  return place ? { ...place } : null;
+}
+
+export function setPlaceState(p: { sid: string; id: LandmarkId } | null) {
+  place = p ? { sid: p.sid as SettlementId, id: p.id } : null;
+}
+
 export function getPlace(k: PlayerKnowledge): LandmarkId | null {
   const sid = k.currentSettlement;
   if (!sid) {

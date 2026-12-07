@@ -23,11 +23,18 @@
    mazgalın tehlikesi ve devriye olasılığı karşılaşma doğurur; aç ya da saldırgan yırtıcılar saldırır.
    Dövüş (`src/narrator/combat.ts`): saldır, kaç, saklan, konuş; bütün zarları motor atar; ölen goblinler
    kamptan, ölen hayvanlar sürüden düşer. Silah yalnızca envanterdeki eşyadan gelir (değnek, taş, yumruk).
-4. **Yerleşimde konuşma (bitti, ticaret hariç)**: yerleşime girince kapıda durursun; `mekan` eylemiyle
+4. **Yerleşimde konuşma ve ticaret (bitti)**: yerleşime girince kapıda durursun; `mekan` eylemiyle
    şehrin mekânları arasında gezersin (`src/narrator/town.ts`). Bulunduğun mekândaki kişiler (sakinler,
    yetişkin yeni kuşak, yönetici aile kendi konağında, misafirler han ve pazarda) mizaç, ruh hâli, sana güveni,
    güveni yetiyorsa derdi ve görevi, sunabilecekleriyle anlatıcıya verilir; sırlar verilmez. Ad ancak
    tanışınca açılır. `konus` eylemi kişiyi tanışılmış sayar, kişinin hafızasına yazar ve güveni değiştirir.
-   Şehirde konuşulan söylentiler de özete girer. Ticaret için önce para/eşya değeri gerekiyor (sonraya).
-5. **Kayıt ve karakter oluşturma**: dünya + oyuncu bilgisi + anlatıcı geçmişinin kaydı; karakter oluşturma ekranı.
+   Şehirde konuşulan söylentiler de özete girer.
+   Ticaret (`items.ts`, `trade.ts`): para bakır sikke (10 bakır = 1 gümüş, 10 gümüş = 1 altın). Eşyanın normal
+   fiyatı yerleşimin fiyat endeksiyle çarpılır; satarken yarı fiyat. Mekânın türü ne satıldığını belirler.
+   `al`/`sat` eylemleri, pazarlıkta motor Karizma zarı atar, satıcının güveni fiyatı etkiler. `calis` ile
+   gündelik iş (saat başı ücret, yorgunluk). Çizme yalın ayaklığı bitirir, su tulumu suda dolar.
+5. **Kayıt ve karakter oluşturma (bitti)**: `save.ts` dünya, oyuncu bilgisi, karakter, anlatıcı geçmişi,
+   karşılaşma ve şehirdeki yeri IndexedDB'ye yazar ("oto": her anlatıdan sonra, "el": Kaydet düğmesi).
+   Sayfa açılırken kayıt App'ten önce okunur (`main.tsx`). Açılış ekranı (`StartScreen.tsx`): Devam et,
+   elle alınan kaydı yükle, Yeni oyun; yeni oyunda ad, görünüş, eski dünyadaki uğraş ve 36 puanlık dağıtım.
 6. **Anlatıcı kalitesi**: geçmiş özetleme (bağlam büyüdükçe yanıt yavaşlıyor), akışlı (stream) yanıt.

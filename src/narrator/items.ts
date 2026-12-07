@@ -1,0 +1,113 @@
+import type { GoodId } from '../economySimulation';
+
+/**
+ * Eşya kataloğu: envanterdeki her eşyanın adı bu listedeki `name` ile aynıdır.
+ *
+ * Para birimi bakır sikkedir: 10 bakır = 1 gümüş, 10 gümüş = 1 altın (görev ödülleri altın olarak verilir).
+ * `price` normal zamandaki bakır fiyatıdır; yerleşimin o malın fiyat endeksi (`good`) ile çarpılır.
+ */
+
+export type ItemKind = 'yiyecek' | 'icecek' | 'giysi' | 'silah' | 'alet' | 'doga';
+
+export interface ItemDef {
+  name: string;
+  /** Oyuncunun ya da modelin yazabileceği anahtar sözcükler (Türkçe harfler sadeleştirilmiş) */
+  keys: string[];
+  kind: ItemKind;
+  good: GoodId;
+  price: number;
+  /** Yenirse ya da içilirse */
+  food?: { aclik: number; susuzluk: number };
+  /** Silahsa hasar zarı [adet, yüz] */
+  dmg?: [number, number];
+  /** Giyilince: çizme yalın ayaklığı bitirir */
+  wear?: 'ayak' | 'ust';
+  /** Satılmaz (yalnızca toplanır) */
+  noBuy?: boolean;
+  /** Yerinde tüketilen hizmet (sıcak yemek, bira): envantere girmez */
+  service?: boolean;
+}
+
+export const ITEMS: ItemDef[] = [
+  // Doğada toplananlar (satılabilir ama pazarda alınmaz)
+  { name: 'bir avuç yabani yemiş', keys: ['yemis', 'meyve', 'bogurtlen'], kind: 'doga', good: 'tahil', price: 4, food: { aclik: 22, susuzluk: 6 }, noBuy: true },
+  { name: 'birkaç yenebilir mantar', keys: ['mantar'], kind: 'doga', good: 'tahil', price: 6, food: { aclik: 18, susuzluk: 0 }, noBuy: true },
+  { name: 'birkaç yenebilir yabani kök', keys: ['kok'], kind: 'doga', good: 'tahil', price: 3, food: { aclik: 15, susuzluk: 0 }, noBuy: true },
+  { name: 'sağlam bir değnek', keys: ['degnek', 'sopa', 'dal'], kind: 'doga', good: 'odun', price: 1, dmg: [1, 4], noBuy: true },
+  { name: 'keskin kenarlı bir çakmaktaşı', keys: ['cakmaktasi', 'tas'], kind: 'doga', good: 'tuz', price: 1, dmg: [1, 3], noBuy: true },
+
+  // Yiyecek ve içecek
+  { name: 'bir somun ekmek', keys: ['ekmek', 'somun'], kind: 'yiyecek', good: 'tahil', price: 5, food: { aclik: 30, susuzluk: 0 } },
+  { name: 'bir parça peynir', keys: ['peynir'], kind: 'yiyecek', good: 'et', price: 8, food: { aclik: 25, susuzluk: 0 } },
+  { name: 'bir torba elma', keys: ['elma'], kind: 'yiyecek', good: 'tahil', price: 4, food: { aclik: 14, susuzluk: 8 } },
+  { name: 'kurutulmuş et', keys: ['kurutulmus', 'pastirma', 'kuru et', 'et'], kind: 'yiyecek', good: 'et', price: 15, food: { aclik: 40, susuzluk: 0 } },
+  { name: 'tuzlanmış balık', keys: ['balik'], kind: 'yiyecek', good: 'et', price: 10, food: { aclik: 30, susuzluk: 0 } },
+  { name: 'sıcak bir kâse yemek', keys: ['sicak', 'yemek', 'corba', 'kase', 'tabak'], kind: 'yiyecek', good: 'et', price: 12, food: { aclik: 55, susuzluk: 10 }, service: true },
+  { name: 'bir maşrapa bira', keys: ['bira', 'masrapa', 'sarap', 'icki'], kind: 'icecek', good: 'tahil', price: 4, food: { aclik: 5, susuzluk: 30 }, service: true },
+
+  // Giysi
+  { name: 'bir çift deri çizme', keys: ['cizme', 'ayakkabi', 'cizmeler', 'carik'], kind: 'giysi', good: 'ozel', price: 150, wear: 'ayak' },
+  { name: 'yün bir pelerin', keys: ['pelerin', 'harmaniye', 'kaban'], kind: 'giysi', good: 'ozel', price: 200, wear: 'ust' },
+
+  // Alet
+  { name: 'deri bir su tulumu (dolu)', keys: ['tulum', 'matara', 'su kabi'], kind: 'alet', good: 'ozel', price: 30 },
+  { name: 'bir sırt çantası', keys: ['canta', 'heybe'], kind: 'alet', good: 'ozel', price: 80 },
+  { name: 'bir yün battaniye', keys: ['battaniye', 'yorgan'], kind: 'alet', good: 'ozel', price: 60 },
+  { name: 'kenevir ip', keys: ['ip', 'halat'], kind: 'alet', good: 'ozel', price: 30 },
+  { name: 'çakmak takımı', keys: ['cakmak', 'kav', 'ates'], kind: 'alet', good: 'demir', price: 40 },
+
+  // Silah
+  { name: 'bir av bıçağı', keys: ['bicak', 'hancer'], kind: 'silah', good: 'demir', price: 180, dmg: [1, 4] },
+  { name: 'bir mızrak', keys: ['mizrak'], kind: 'silah', good: 'demir', price: 250, dmg: [1, 6] },
+  { name: 'bir kısa kılıç', keys: ['kilic'], kind: 'silah', good: 'demir', price: 800, dmg: [1, 6] },
+];
+
+export const EMPTY_WATERSKIN = 'deri bir su tulumu (boş)';
+
+export function foldText(s: string): string {
+  return s
+    .toLocaleLowerCase('tr')
+    .replace(/ç/g, 'c')
+    .replace(/ğ/g, 'g')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ş/g, 's')
+    .replace(/ü/g, 'u')
+    .replace(/â/g, 'a')
+    .trim();
+}
+
+export function itemByName(name: string): ItemDef | undefined {
+  if (name === EMPTY_WATERSKIN) return { ...ITEMS.find((i) => i.keys.includes('tulum'))!, name: EMPTY_WATERSKIN, price: 25 };
+  return ITEMS.find((i) => i.name === name);
+}
+
+/** Serbest yazılmış bir eşya adını katalogdaki eşyaya eşle */
+export function findItem(text: string, pool: ItemDef[] = ITEMS): ItemDef | undefined {
+  const t = foldText(text);
+  if (!t) return undefined;
+  const exact = pool.find((i) => foldText(i.name) === t);
+  if (exact) return exact;
+  // En uzun anahtar önce ("kuru et" "et"ten önce)
+  let best: { i: ItemDef; len: number } | null = null;
+  for (const i of pool) {
+    for (const k of i.keys) {
+      if (t.includes(k) && (!best || k.length > best.len)) best = { i, len: k.length };
+    }
+  }
+  return best?.i;
+}
+
+/** 135 → "1 gümüş 3 bakır" */
+export function formatMoney(bakir: number): string {
+  const b = Math.max(0, Math.round(bakir));
+  if (b === 0) return 'hiç para yok';
+  const a = Math.floor(b / 100);
+  const g = Math.floor((b % 100) / 10);
+  const c = b % 10;
+  const parts: string[] = [];
+  if (a) parts.push(`${a} altın`);
+  if (g) parts.push(`${g} gümüş`);
+  if (c) parts.push(`${c} bakır`);
+  return parts.join(' ');
+}

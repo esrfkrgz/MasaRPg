@@ -7,6 +7,7 @@ import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKno
 import { describeCharacter, type PlayerCharacter } from './character';
 import { describeEncounter, type Encounter } from './combat';
 import { describeTown } from './town';
+import { describeMarket } from './trade';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -136,6 +137,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   if (known.length) lines.push(`BİLDİĞİN YERLEŞİMLER: ${known.join('; ')}.`);
 
   for (const l of describeTown(k, economy, minutes)) lines.push(l);
+  if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
 
   if (encounter) lines.push(describeEncounter(encounter));
 

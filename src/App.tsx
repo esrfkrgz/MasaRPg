@@ -121,6 +121,11 @@ import { NarratorPanel } from './narrator/NarratorPanel';
 import { createStartingCharacter } from './narrator/character';
 import { buildPlayerBrief } from './narrator/worldBrief';
 import { goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
+import { resolveBuy, resolveSell, resolveWork } from './narrator/trade';
+import { getBootSave, writeSave, type SaveData, type SaveSlot } from './narrator/save';
+import { StartScreen } from './narrator/StartScreen';
+import { getPlaceState, setPlaceState } from './narrator/town';
+import { onSessionChange } from './narrator/session';
 import { narratorSession } from './narrator/session';
 import {
   advanceWalk,
@@ -185,6 +190,7 @@ function drawHexPath(
 }
 
 export default function App() {
+  const bootSave = getBootSave();
   const [gridVisible, setGridVisible] = useState(false);
   const [atmosphereVisible, setAtmosphereVisible] = useState(true);
   const [tool, setTool] = useState<SelectTool>('brush');
@@ -201,13 +207,14 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [gameSpeed, setGameSpeed] = useState<GameSpeed>(0);
   const [displayedMinutes, setDisplayedMinutes] = useState<number>(
-    INITIAL_GAME_MINUTES
+    () => bootSave?.minutes ?? INITIAL_GAME_MINUTES
   );
   const [economyVersion, setEconomyVersion] = useState<number>(0);
 
-  const gameMinutesRef = useRef<number>(INITIAL_GAME_MINUTES);
+  const gameMinutesRef = useRef<number>(bootSave?.minutes ?? INITIAL_GAME_MINUTES);
   const gameSpeedRef = useRef<GameSpeed>(0);
-  const economyRef = useRef<WorldEconomyState>(createInitialWorldEconomy());
+  const economyRef = useRef<WorldEconomyState>(null as unknown as WorldEconomyState);
+  if (!economyRef.current) economyRef.current = bootSave?.economy ?? createInitialWorldEconomy();
   const fxMemRef = useRef(createFxMemory());
   if (import.meta.env.DEV) Object.assign(window, { __masa: economyRef, __masaTime: gameMinutesRef });
   const waterAnimSecRef = useRef<number>(0);
@@ -264,7 +271,19 @@ export default function App() {
       activeActionRef.current = null;
     }
   }, [godMode]);
-  const characterRef = useRef(createStartingCharacter());
+  const characterRef = useRef<ReturnType<typeof createStartingCharacter>>(null as unknown as ReturnType<typeof createStartingCharacter>);
+  if (!characterRef.current) characterRef.current = bootSave?.character ?? createStartingCharacter();
+  // Kayıttan açılışta anlatıcı geçmişi, karşılaşma ve şehirdeki yer bir kez geri kurulur
+  useState(() => {
+    if (bootSave) {
+      narratorSession.restore(bootSave.session);
+      forceEncounter(bootSave.encounter);
+      setPlaceState(bootSave.place);
+    }
+    return true;
+  });
+  /** Açılış ekranı geçildi mi (oyuncu modunda karakter oluşturma ya da "Devam et") */
+  const [gameReady, setGameReady] = useState(false);
   /** Oyuncu modunda henüz akıtılmamış oyun dakikası (anlatıcının söylediği süre ya da yürüyüş) */
   const advanceBudgetRef = useRef(0);
   /** Motorun yürüttüğü süreli eylem (yürüyüş, dinlenme, uyku) */
@@ -300,7 +319,7 @@ export default function App() {
   );
 
   if (!knowledgeRef.current) {
-    knowledgeRef.current = createPlayerKnowledge(mergedZones, economyRef.current);
+    knowledgeRef.current = bootSave?.knowledge ?? createPlayerKnowledge(mergedZones, economyRef.current);
   }
   const knowledge = knowledgeRef.current;
   const settlementNames = useMemo(
@@ -344,7 +363,44 @@ export default function App() {
       setKnowledgeVersion((v) => v + 1);
       return knowledgeRef.current!.currentSettlement;
     };
+    (window as unknown as { __masaDev: Record<string, unknown> }).__masaDev.character = () => characterRef.current;
   }
+
+  /** Oyunu kaydet: dünya, oyuncunun bildikleri, karakter, anlatıcı geçmişi */
+  const saveGame = async (slot: SaveSlot) => {
+    const data: SaveData = structuredClone({
+      version: 1 as const,
+      savedAt: Date.now(),
+      minutes: gameMinutesRef.current,
+      economy: economyRef.current,
+      knowledge: { ...knowledgeRef.current!, interrupt: null, arrivedOpenCity: null },
+      character: characterRef.current,
+      session: narratorSession.snapshot(),
+      encounter: getEncounter(),
+      place: getPlaceState(),
+    });
+    await writeSave(slot, data);
+  };
+  const saveGameRef = useRef(saveGame);
+  saveGameRef.current = saveGame;
+
+  // Otomatik kayıt: anlatıcı sustuktan ve süren bir eylem kalmadıktan sonra
+  useEffect(() => {
+    if (godMode || !gameReady) return;
+    let timer: number | undefined;
+    const off = onSessionChange(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const s = narratorSession.get();
+        if (s.busy || s.autoPending || activeActionRef.current || advanceBudgetRef.current > 0) return;
+        void saveGameRef.current('oto').catch((e) => console.warn('Otomatik kayıt başarısız', e));
+      }, 2500);
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [godMode, gameReady]);
 
   /** Anlatıcının istediği eylemi motor uygular */
   const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
@@ -354,7 +410,7 @@ export default function App() {
     }
     const ctx = makeActionCtx();
     const enc = getEncounter();
-    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara' || a.tur === 'mekan')) {
+    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara' || a.tur === 'mekan' || a.tur === 'al' || a.tur === 'sat' || a.tur === 'calis')) {
       return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
     }
     switch (a.tur) {
@@ -373,6 +429,15 @@ export default function App() {
         }
         return { kind: 'none' };
       }
+      case 'al':
+      case 'sat': {
+        const fn = a.tur === 'al' ? resolveBuy : resolveSell;
+        const r = fn(ctx.k, ctx.economy, ctx.character, a.esya, a.adet, a.pazarlik, a.kisi);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'calis':
+        return { kind: 'instant', result: resolveWork(ctx.k, ctx.character, a.dakika) };
       case 'mekan': {
         const r = goToPlace(ctx.k, ctx.economy, a.yer);
         setKnowledgeVersion((v) => v + 1);
@@ -2043,8 +2108,26 @@ export default function App() {
       </div>
 
       {/* Anlatıcı: oyuncu modunda eylemler buradan yazılır */}
-      {!godMode && (
+      {!godMode && !gameReady && (
+        <StartScreen
+          onContinue={() => setGameReady(true)}
+          onStart={(c) => {
+            characterRef.current = c;
+            setGameReady(true);
+          }}
+        />
+      )}
+
+      {!godMode && gameReady && (
         <NarratorPanel
+          onSaveGame={async () => {
+            await saveGame('el');
+            await saveGame('oto');
+            return 'Kaydedildi.';
+          }}
+          onMainMenu={() => {
+            void saveGame('oto').finally(() => location.reload());
+          }}
           character={characterRef.current}
           timeRunning={timeRunning}
           onAdvance={(m) => {

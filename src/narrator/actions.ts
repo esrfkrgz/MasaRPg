@@ -6,6 +6,7 @@ import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, MAP_HEIGHT, MAP_WIDTH, hexK
 import { movePlayerTo, type PlayerKnowledge } from '../playerKnowledge';
 import { abilityMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
+import { EMPTY_WATERSKIN, foldText, itemByName } from './items';
 import { directionLabel } from './worldBrief';
 import {
   beastEncounter,
@@ -47,7 +48,9 @@ export type NarratorAction =
   | { tur: 'kac' }
   | { tur: 'saklan' }
   | { tur: 'konus'; kisi?: string; tutum?: 'olumlu' | 'olumsuz' | 'notr' }
-  | { tur: 'mekan'; yer: string };
+  | { tur: 'mekan'; yer: string }
+  | { tur: 'al' | 'sat'; esya: string; adet: number; pazarlik: boolean; kisi?: string }
+  | { tur: 'calis'; dakika: number };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -114,6 +117,15 @@ export function inferCombatAction(text: string): NarratorAction | null {
   return null;
 }
 
+/** Pazarda model zar isterse oyuncunun yazdığından alım/satım eylemini çıkar */
+export function inferTradeAction(text: string): NarratorAction | null {
+  const s = fold(text);
+  const bargain = /pazarl/.test(s);
+  if (/sat(iyorum|mak|arim|ayim|maya|acagim|tim|ar)|satis/.test(s)) return { tur: 'sat', esya: text, adet: 0, pazarlik: bargain };
+  if (/satin al|al(iyorum|mak|ayim|arim|acagim|mayi|maya)|ismarl/.test(s)) return { tur: 'al', esya: text, adet: 1, pazarlik: bargain };
+  return null;
+}
+
 export function parseAction(raw: unknown): NarratorAction | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -121,6 +133,17 @@ export function parseAction(raw: unknown): NarratorAction | null {
   const dk = Number(o.dakika ?? o.sure);
   const minutes = Number.isFinite(dk) && dk > 0 ? Math.round(dk) : null;
   if (tur.startsWith('mekan') || (tur === 'git' && o.yer)) return { tur: 'mekan', yer: String(o.yer ?? '') };
+  if (tur === 'al' || tur.startsWith('satin') || tur === 'sat') {
+    const adet = Number(o.adet);
+    return {
+      tur: tur === 'sat' ? 'sat' : 'al',
+      esya: String(o.esya ?? o.eşya ?? ''),
+      adet: Number.isFinite(adet) && adet > 0 ? Math.round(adet) : 1,
+      pazarlik: o.pazarlik === true || o.pazarlik === 'true',
+      kisi: o.kisi ? String(o.kisi) : undefined,
+    };
+  }
+  if (tur.startsWith('calis') || tur.startsWith('is')) return { tur: 'calis', dakika: minutes ?? 240 };
   if (tur.startsWith('yuru') || tur.startsWith('ilerle') || tur === 'git') {
     return { tur: 'yuru', yon: String(o.yon ?? o.yön ?? ''), dakika: minutes };
   }
@@ -555,27 +578,49 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
 
 export function resolveDrink(ctx: ActionCtx): InstantResult {
   const w = nearestWater(ctx, HEX_WIDTH * 1.2);
-  if (!w) return { minutes: 1, text: 'İÇME (motor): Yakında içilecek su yok.' };
+  const inv = ctx.character.inventory;
+  const FULL = 'deri bir su tulumu (dolu)';
+  if (!w) {
+    const i = inv.indexOf(FULL);
+    if (i >= 0) {
+      inv[i] = EMPTY_WATERSKIN;
+      ctx.character.needs.susuzluk = Math.max(0, ctx.character.needs.susuzluk - 60);
+      return { minutes: 2, text: 'İÇME (motor): Su tulumundan içtin; tulum boşaldı. Susuzluğun büyük ölçüde geçti.' };
+    }
+    if (ctx.k.currentSettlement) {
+      ctx.character.needs.susuzluk = 0;
+      for (let j = 0; j < inv.length; j++) if (inv[j] === EMPTY_WATERSKIN) inv[j] = FULL;
+      return { minutes: 5, text: 'İÇME (motor): Yerleşimin çeşmesinden ya da kuyusundan doyasıya içtin. Susuzluğun geçti.' };
+    }
+    return { minutes: 1, text: 'İÇME (motor): Yakında içilecek su yok.' };
+  }
   ctx.character.needs.susuzluk = 0;
+  let refilled = 0;
+  for (let i = 0; i < inv.length; i++) if (inv[i] === EMPTY_WATERSKIN) { inv[i] = FULL; refilled++; }
+  if (refilled) {
+    return { minutes: 7, text: `İÇME (motor): Suya eğilip doyasıya içtin ve su tulumunu doldurdun. Susuzluğun geçti.` };
+  }
   return { minutes: 5, text: `İÇME (motor): Suya eğilip doyasıya içtin (${w.c.terrain === 'coast' ? 'tuzlu deniz suyu değil, kıyıdaki bir kaynaktan' : 'temiz akan sudan'}). Susuzluğun geçti.` };
 }
 
-const FOOD: Record<string, { aclik: number; susuzluk: number }> = {
-  'bir avuç yabani yemiş': { aclik: 22, susuzluk: 6 },
-  'birkaç yenebilir mantar': { aclik: 18, susuzluk: 0 },
-  'birkaç yenebilir yabani kök': { aclik: 15, susuzluk: 0 },
-};
+function foodOf(name: string) {
+  return itemByName(name)?.food;
+}
 
 export function resolveEat(ctx: ActionCtx, want: string): InstantResult {
   const inv = ctx.character.inventory;
-  const f = fold(want);
-  let idx = inv.findIndex((it) => FOOD[it] && (f === '' || fold(it).includes(f) || f.includes(fold(it).split(' ').pop() ?? '')));
-  if (idx < 0) idx = inv.findIndex((it) => FOOD[it]);
+  const f = foldText(want);
+  let idx = inv.findIndex((it) => {
+    const def = itemByName(it);
+    return !!def?.food && (f === '' || foldText(it).includes(f) || def.keys.some((k) => f.includes(k)));
+  });
+  if (idx < 0) idx = inv.findIndex((it) => foodOf(it));
   if (idx < 0) return { minutes: 1, text: 'YEME (motor): Üzerinde yenecek hiçbir şey yok.' };
   const item = inv[idx];
   inv.splice(idx, 1);
   const n = ctx.character.needs;
-  n.aclik = Math.max(0, n.aclik - FOOD[item].aclik);
-  n.susuzluk = Math.max(0, n.susuzluk - FOOD[item].susuzluk);
+  const food = foodOf(item)!;
+  n.aclik = Math.max(0, n.aclik - food.aclik);
+  n.susuzluk = Math.max(0, n.susuzluk - food.susuzluk);
   return { minutes: 5, text: `YEME (motor): ${item} yedin. Açlığın biraz azaldı.` };
 }

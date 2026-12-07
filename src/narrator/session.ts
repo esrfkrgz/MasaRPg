@@ -34,6 +34,16 @@ interface SessionState {
   version: number;
 }
 
+/** Kayda giren kısım (meşgul ve bekleyen otomatik anlatım hariç) */
+export interface SessionSnapshot {
+  log: LogEntry[];
+  history: HistoryItem[];
+  pendingNotes: string[];
+  pendingDice: DiceRequest | null;
+  options: string[];
+  started: boolean;
+}
+
 let seq = 1;
 const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, autoPending: false, version: 0 };
 const listeners = new Set<() => void>();
@@ -86,6 +96,28 @@ export const narratorSession = {
     state.autoPending = false;
     return a;
   },
+  snapshot(): SessionSnapshot {
+    return {
+      log: state.log.slice(),
+      history: state.history.slice(),
+      pendingNotes: state.pendingNotes.slice(),
+      pendingDice: state.pendingDice,
+      options: state.options.slice(),
+      started: state.started,
+    };
+  },
+  restore(s: SessionSnapshot) {
+    state.log = s.log.slice();
+    state.history = s.history.slice();
+    state.pendingNotes = s.pendingNotes.slice();
+    state.pendingDice = s.pendingDice;
+    state.options = s.options.slice();
+    state.started = s.started;
+    state.busy = false;
+    state.autoPending = false;
+    seq = Math.max(seq, ...state.log.map((l) => l.id + 1));
+    emit();
+  },
   setBusy(b: boolean) {
     state.busy = b;
     emit();
@@ -95,6 +127,14 @@ export const narratorSession = {
 function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
+}
+
+/** React dışından değişiklikleri dinlemek için (otomatik kayıt) */
+export function onSessionChange(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
 }
 
 export function useNarratorSession(): number {

@@ -1,6 +1,7 @@
 import type { GoblinCampState, WildlifeGroupState, WorldEconomyState } from '../economySimulation';
 import { abilityMod, formatMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
+import { itemByName } from './items';
 
 /**
  * Karşılaşmalar ve basit dövüş. Karşılaşmalar yalnızca simülasyonda gerçekten var olan
@@ -115,9 +116,14 @@ export function playerAc(c: PlayerCharacter): number {
 }
 
 function weapon(c: PlayerCharacter): { name: string; dmg: [number, number] } {
-  if (c.inventory.some((i) => i.includes('değnek'))) return { name: 'değnek', dmg: [1, 4] };
-  if (c.inventory.some((i) => i.includes('çakmaktaşı'))) return { name: 'keskin taş', dmg: [1, 3] };
-  return { name: 'yumruk', dmg: [1, 2] };
+  let best: { name: string; dmg: [number, number] } = { name: 'yumruk', dmg: [1, 2] };
+  for (const n of c.inventory) {
+    const it = itemByName(n);
+    if (it?.dmg && it.dmg[0] * it.dmg[1] > best.dmg[0] * best.dmg[1]) {
+      best = { name: it.keys.includes('degnek') ? 'değnek' : it.keys.includes('cakmaktasi') ? 'keskin taş' : n.replace(/^bir /, ''), dmg: it.dmg };
+    }
+  }
+  return best;
 }
 
 export interface CombatOutcome {
@@ -188,7 +194,10 @@ function defeat(e: Encounter, c: PlayerCharacter, lines: string[]): number {
       ? 'Bilincini kaybettin. Goblinler seni ölü sanıp bıraktı; uyandığında saatler geçmişti, her yerin ağrıyor.'
       : 'Bilincini kaybettin. Hayvan seni bırakıp gitti; uyandığında saatler geçmişti, her yerin ağrıyor.'
   );
-  c.inventory.length = e.kind === 'goblin' ? 0 : c.inventory.length;
+  if (e.kind === 'goblin') {
+    c.inventory.length = 0;
+    c.money = 0;
+  }
   return 180;
 }
 
