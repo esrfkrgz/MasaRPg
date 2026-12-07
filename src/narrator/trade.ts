@@ -2,7 +2,7 @@ import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
-import { abilityMod, type PlayerCharacter } from './character';
+import { abilityMod, canCarry, carryLimit, rollBonus, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, type ItemDef, type ItemKind } from './items';
 import { getPlace, peopleHere } from './town';
@@ -16,22 +16,55 @@ import { getPlace, peopleHere } from './town';
  */
 
 const SELLS: Partial<Record<LandmarkId, ItemKind[]>> = {
-  market: ['yiyecek', 'giysi', 'alet', 'silah'],
-  tavern: ['yiyecek', 'icecek'],
+  market: ['yiyecek', 'giysi', 'alet', 'silah', 'zirh', 'sifa'],
+  tavern: ['yiyecek', 'icecek', 'konak'],
   harbor: ['yiyecek', 'alet'],
   caravanyard: ['yiyecek', 'alet', 'giysi'],
-  streets: ['alet', 'silah', 'giysi'],
+  streets: ['alet', 'silah', 'giysi', 'zirh'],
   hunters: ['yiyecek', 'silah', 'alet'],
-  tannery: ['giysi', 'alet'],
+  tannery: ['giysi', 'alet', 'zirh'],
   saltmine: ['yiyecek'],
+  infirmary: ['sifa'],
+  grove: ['sifa'],
 };
 
+type Crisis = 'plague' | 'fire' | 'crime_wave' | 'riot' | 'black_market';
+
+function crisesOf(economy: WorldEconomyState, sid: SettlementId): Set<Crisis> {
+  return new Set((economy.settlements[sid]?.crises ?? []).map((c) => c.kind as Crisis));
+}
+
+/** Malın ambardaki durumu: 'yok' (satılmaz), 'kit' (pahalı), 'var' */
+function supplyOf(economy: WorldEconomyState, sid: SettlementId, item: ItemDef): 'yok' | 'kit' | 'var' {
+  const s = economy.settlements[sid];
+  if (!s || item.lodging) return 'var';
+  const have = s.stocks?.[item.good] ?? 0;
+  const floor = s.reserveFloor?.[item.good] ?? 0;
+  if (have <= Math.max(1, floor * 0.25)) return 'yok';
+  if (have <= floor * 0.6) return 'kit';
+  return 'var';
+}
+
+/** Oyuncunun alım/satımı yerleşimin ambarına yansır (küçük ama gerçek bir etki) */
+function moveStock(economy: WorldEconomyState, sid: SettlementId, item: ItemDef, units: number) {
+  const s = economy.settlements[sid];
+  if (!s?.stocks || item.lodging) return;
+  const d = (item.price * units) / 400;
+  s.stocks[item.good] = Math.max(0, (s.stocks[item.good] ?? 0) + d);
+}
+
 /** Her yerleşimde sıcak yemek ve içki satılan bir yer: han yoksa pazar */
-function sellsHere(_sid: SettlementId, lm: LandmarkId, _economy: WorldEconomyState): ItemDef[] {
+function sellsHere(sid: SettlementId, lm: LandmarkId, economy: WorldEconomyState): ItemDef[] {
   const kinds = SELLS[lm];
   if (!kinds) return [];
+  const cr = crisesOf(economy, sid);
+  // İsyan sırasında pazar ve sokak tezgâhları kapalıdır
+  if (cr.has('riot') && (lm === 'market' || lm === 'streets' || lm === 'caravanyard')) return [];
   return ITEMS.filter((i) => {
     if (i.noBuy) return false;
+    if (supplyOf(economy, sid, i) === 'yok' && !cr.has('black_market')) return false;
+    if (i.lodging) return lm === 'tavern';
+    if (i.kind === 'sifa' && i.service) return lm === 'infirmary' || lm === 'grove';
     if (i.service) return lm === 'tavern' || lm === 'market' || lm === 'harbor' || lm === 'caravanyard';
     if (lm === 'harbor' && i.kind === 'yiyecek') return i.keys.includes('balik') || i.keys.includes('ekmek');
     return kinds.includes(i.kind);
@@ -39,8 +72,16 @@ function sellsHere(_sid: SettlementId, lm: LandmarkId, _economy: WorldEconomySta
 }
 
 function priceIndex(economy: WorldEconomyState, sid: SettlementId, item: ItemDef): number {
-  const p = economy.settlements[sid]?.priceIndex?.[item.good] ?? 1;
-  return Math.max(0.6, Math.min(3, p));
+  let p = economy.settlements[sid]?.priceIndex?.[item.good] ?? 1;
+  const cr = crisesOf(economy, sid);
+  const supply = supplyOf(economy, sid, item);
+  if (supply === 'kit') p *= 1.35;
+  // Karaborsa: kıt mal el altından iki katına satılır
+  if (supply === 'yok' && cr.has('black_market')) p *= 2;
+  // Salgında ilaç, yangından sonra kereste pahalanır
+  if (cr.has('plague') && item.kind === 'sifa') p *= 1.6;
+  if (cr.has('fire') && item.good === 'odun') p *= 1.3;
+  return Math.max(0.6, Math.min(4, p));
 }
 
 export function buyPrice(economy: WorldEconomyState, sid: SettlementId, item: ItemDef): number {
@@ -66,9 +107,11 @@ export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c
   if (goods.length) {
     lines.push(
       `BURADA SATILANLAR ("al" eylemiyle; fiyatları motor belirler, başka fiyat söyleme): ${goods
-        .map((i) => `${i.name} ${formatMoney(buyPrice(economy, sid, i))}`)
+        .map((i) => `${i.name} ${formatMoney(buyPrice(economy, sid, i))}${supplyOf(economy, sid, i) === 'kit' ? ' (az kalmış)' : supplyOf(economy, sid, i) === 'yok' ? ' (el altından, karaborsa)' : ''}`)
         .join('; ')}.`
     );
+    const missing = ITEMS.filter((i) => !i.noBuy && (SELLS[lm] ?? []).includes(i.kind) && supplyOf(economy, sid, i) === 'yok' && !goods.includes(i));
+    if (missing.length) lines.push(`BULUNMAYANLAR (ambar boş, satıcılar elinde yok diyor): ${missing.map((i) => i.name).join(', ')}.`);
     const mine = [...new Set(c.inventory)].map((n) => itemByName(n)).filter((i): i is ItemDef => !!i);
     if (mine.length) {
       lines.push(
@@ -76,18 +119,29 @@ export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c
       );
     }
   }
+  if (!goods.length && SELLS[lm] && crisesOf(economy, sid).has('riot')) lines.push('PAZAR KAPALI: isyan yüzünden tezgâhlar kapatılmış, kepenkler inik.');
   lines.push(
-    `İŞ: yerleşimde gündelik iş bulunabilir ("calis" eylemi, saat başı ~${formatMoney(wagePerHour(c))}; yük taşımak, temizlik, ayak işleri).`
+    `İŞ: yerleşimde gündelik iş bulunabilir ("calis" eylemi, saat başı ~${formatMoney(wagePerHour(c, economy, sid))}; yük taşımak, temizlik, ayak işleri).`
   );
   return lines;
 }
 
-function wagePerHour(c: PlayerCharacter): number {
-  return Math.max(4, 7 + Math.max(abilityMod(c.abilities.guc), abilityMod(c.abilities.karizma)));
+/** Gündelik ücret: kişinin gücü/karizması ve yerleşimin hâli (huzursuzluk, kıtlık, şenlik, işçi ihtiyacı) */
+function wagePerHour(c: PlayerCharacter, economy?: WorldEconomyState, sid?: SettlementId | null): number {
+  let w = 7 + Math.max(abilityMod(c.abilities.guc), abilityMod(c.abilities.karizma));
+  const s = economy && sid ? economy.settlements[sid] : undefined;
+  if (s) {
+    if ((s.unrest ?? 0) > 50 || s.crises?.some((x) => x.kind === 'riot')) w *= 0.6;
+    else if ((s.foodDaysCover ?? 30) < 10) w *= 0.8;
+    if (s.festival) w *= 1.3;
+    // Yangından sonra kereste ve yapı işi bol
+    if (s.crises?.some((x) => x.kind === 'fire')) w *= 1.2;
+  }
+  return Math.max(3, Math.round(w));
 }
 
 function haggle(c: PlayerCharacter): { factor: number; log: { text: string; success: boolean } } {
-  const mod = abilityMod(c.abilities.karizma);
+  const mod = abilityMod(c.abilities.karizma) + rollBonus(c);
   const roll = rollDie(20);
   const total = roll + mod;
   const dc = 12;
@@ -110,7 +164,29 @@ function sellerFactor(economy: WorldEconomyState, sid: SettlementId, lm: Landmar
   return t >= 40 ? 0.1 : t >= 15 ? 0.05 : t <= -30 ? -0.15 : 0;
 }
 
-function applyItem(c: PlayerCharacter, item: ItemDef): string {
+function rollHeal([n, d, b]: [number, number, number]): number {
+  let t = b;
+  for (let i = 0; i < n; i++) t += rollDie(d);
+  return t;
+}
+
+function applyItem(c: PlayerCharacter, item: ItemDef, now = 0, sid?: string): string {
+  if (item.lodging) {
+    c.lodging = { sid: sid ?? '', until: now + 24 * 60 };
+    return 'bir gecelik oda tuttun; anahtarı aldın (handa uyursan daha iyi dinlenir, yaraların daha çabuk kapanır)';
+  }
+  if (item.service && item.heal) {
+    const before = c.hp;
+    c.hp = Math.min(c.maxHp, c.hp + rollHeal(item.heal));
+    return `şifacı yaralarını temizleyip sardı (can ${before} → ${c.hp}/${c.maxHp})`;
+  }
+  if (item.ac) {
+    const cur = c.armor ? itemByName(c.armor) : undefined;
+    if (!cur || (cur.ac ?? 0) < item.ac) {
+      c.armor = item.name;
+      return `${item.name} giydin (zırhın artık daha sağlam)`;
+    }
+  }
   if (item.service && item.food) {
     c.needs.aclik = Math.max(0, c.needs.aclik - item.food.aclik);
     c.needs.susuzluk = Math.max(0, c.needs.susuzluk - item.food.susuzluk);
@@ -126,6 +202,7 @@ function applyItem(c: PlayerCharacter, item: ItemDef): string {
     c.clothing += `; sırtında ${item.name}`;
     return `${item.name} omzuna aldın`;
   }
+  if (!canCarry(c)) return `${item.name} için yerin yok (en çok ${carryLimit(c)} eşya taşıyabilirsin; çanta alırsan daha çok)`;
   c.inventory.push(item.name);
   return `${item.name} envanterine girdi`;
 }
@@ -137,15 +214,21 @@ export function resolveBuy(
   want: string,
   count: number,
   bargain: boolean,
-  kisi?: string
+  kisi?: string,
+  now = 0
 ): InstantResult {
   const sid = k.currentSettlement;
   const lm = getPlace(k);
   if (!sid || !lm) return { minutes: 0, text: 'ALIŞVERİŞ (motor): Burada alışveriş yapılacak kimse yok; bir yerleşimin içinde değilsin.' };
   const goods = sellsHere(sid, lm, economy);
-  if (!goods.length) return { minutes: 0, text: 'ALIŞVERİŞ (motor): Bu mekânda bir şey satılmıyor. Pazara ya da başka bir mekâna gitmelisin.' };
+  if (!goods.length) {
+    if (SELLS[lm] && crisesOf(economy, sid).has('riot')) return { minutes: 1, text: 'ALIŞVERİŞ (motor): İsyan yüzünden tezgâhlar kapalı; kimse mal satmıyor.' };
+    return { minutes: 0, text: 'ALIŞVERİŞ (motor): Bu mekânda bir şey satılmıyor. Pazara ya da başka bir mekâna gitmelisin.' };
+  }
   const item = findItem(want, goods);
   if (!item) {
+    const gone = findItem(want, ITEMS.filter((i) => !i.noBuy));
+    if (gone && supplyOf(economy, sid, gone) === 'yok') return { minutes: 1, text: `ALIŞVERİŞ (motor): ${gone.name} kalmamış; ambarlar boş, satıcılar elinde yok diyor.` };
     return { minutes: 1, text: `ALIŞVERİŞ (motor): Burada "${want}" satılmıyor. Satılanlar: ${goods.map((i) => i.name).join(', ')}.` };
   }
   const n = Math.max(1, Math.min(10, Math.round(count || 1)));
@@ -164,13 +247,18 @@ export function resolveBuy(
       } Satıcı vermedi.`,
     };
   }
-  c.money -= total;
+  const stored = !item.service && !item.ac && !item.wear;
+  const fit = stored ? Math.min(n, Math.max(0, carryLimit(c) - c.inventory.length)) : n;
+  if (fit <= 0) return { minutes: 1, text: `ALIŞVERİŞ (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Önce bir şey sat ya da bir sırt çantası al.` };
+  const paid = unit * fit;
+  c.money -= paid;
+  moveStock(economy, sid, item, -fit);
   const done: string[] = [];
-  for (let i = 0; i < n; i++) done.push(applyItem(c, item));
+  for (let i = 0; i < fit; i++) done.push(applyItem(c, item, now, sid));
   return {
     minutes: bargain ? 5 : 2,
     diceLog: h?.log,
-    text: `ALIŞVERİŞ (motor): ${n > 1 ? `${n} × ` : ''}${item.name} için ${formatMoney(total)} ödedin${
+    text: `ALIŞVERİŞ (motor): ${fit > 1 ? `${fit} × ` : ''}${item.name} için ${formatMoney(paid)} ödedin${fit < n ? ` (yalnızca ${fit} tanesini taşıyabildin)` : ''}${
       h ? (h.factor > 0 ? ' (pazarlıkla indirim aldın)' : h.factor < 0 ? ' (pazarlık ters tepti, satıcı fiyatı artırdı)' : ' (pazarlık işe yaramadı)') : ''
     }. ${[...new Set(done)].join('; ')}. Kesende kalan: ${formatMoney(c.money)}.`,
   };
@@ -212,6 +300,7 @@ export function resolveSell(
       continue;
     }
     for (let i = 0; i < n; i++) c.inventory.splice(c.inventory.indexOf(item.name), 1);
+    moveStock(economy, sid, item, n);
     c.money += unit * n;
     gained += unit * n;
     sold.push(`${n > 1 ? `${n} × ` : ''}${item.name} (${formatMoney(unit * n)})`);
@@ -227,11 +316,11 @@ export function resolveSell(
 }
 
 /** Gündelik iş: saat başı ücret, yorgunluk ve açlık */
-export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: number): InstantResult {
+export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: number, economy?: WorldEconomyState): InstantResult {
   if (!k.currentSettlement) return { minutes: 0, text: 'İŞ (motor): Burada iş verecek kimse yok; bir yerleşimde olmalısın.' };
   const m = Math.max(60, Math.min(8 * 60, Math.round((minutes || 240) / 60) * 60));
   const hours = m / 60;
-  const pay = wagePerHour(c) * hours;
+  const pay = wagePerHour(c, economy, k.currentSettlement) * hours;
   c.money += pay;
   c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + hours * 6);
   return {

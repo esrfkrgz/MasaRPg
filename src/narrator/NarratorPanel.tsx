@@ -4,6 +4,7 @@ import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
 import { getEncounter, inferCombatAction, inferTradeAction, type InstantResult, type NarratorAction } from './actions';
 import type { Encounter } from './combat';
+import type { Deed } from './companions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory } from './narrator';
@@ -39,6 +40,10 @@ interface Props {
   onSaveGame?: () => Promise<string>;
   /** Ana menüye dön (kayıt yükle, yeni oyun) */
   onMainMenu?: () => void;
+  /** Anlatıcının bildirdiği oyuncu davranışı (yoldaşlar tepki verir) */
+  onDeeds?: (deeds: Deed[]) => void;
+  /** Anlatıcının çıkardığı kişisel anılar */
+  onMemories?: (ms: { kisi: string; ozet: string; onem: number }[]) => void;
   className?: string;
 }
 
@@ -118,7 +123,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   );
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, className = '' }: Props) {
+export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, className = '' }: Props) {
   const [saveMsg, setSaveMsg] = useState('');
   useNarratorSession();
   const encounter = getEncounter();
@@ -216,6 +221,8 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         thinking: turn.thinking,
         meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
       });
+      if (turn.deeds.length && userText.startsWith('EYLEM:')) onDeeds?.(turn.deeds);
+      if (turn.memories?.length) onMemories?.(turn.memories);
       if (turn.action && onAction(turn.action, true).kind === 'none') {
         // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): motor yalnızca kaydı tutar, anlatıcının süresi geçerli
         onAction(turn.action);

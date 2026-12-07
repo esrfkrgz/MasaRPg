@@ -3,7 +3,10 @@ import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
 import type { PlayerCharacter } from './character';
 import type { Encounter } from './combat';
+import type { ActiveAction } from './actions';
 import type { SessionSnapshot } from './session';
+import type { PartyState } from './party';
+import type { MemoryStore } from './personalMemory';
 
 /**
  * Oyun kaydı: dünya simülasyonu, oyuncunun bildikleri, karakter ve anlatıcı geçmişi.
@@ -16,7 +19,8 @@ import type { SessionSnapshot } from './session';
 export type SaveSlot = 'oto' | 'el';
 
 export interface SaveData {
-  version: 1;
+  /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı */
+  version: 1 | 2;
   savedAt: number;
   minutes: number;
   economy: WorldEconomyState;
@@ -25,6 +29,36 @@ export interface SaveData {
   session: SessionSnapshot;
   encounter: Encounter | null;
   place: { sid: string; id: LandmarkId } | null;
+  /** Yoldaşlar ve ilişkiler (eski kayıtlarda yok) */
+  party?: PartyState;
+  /** Gizli +18 modu açık mı */
+  adult?: boolean;
+  /** Karakter hafızası: kişi başına oyuncuyla ilgili anılar */
+  memories?: MemoryStore;
+  /** Yolda görülüp henüz toplanmamış şeyler (konum → eşyalar) */
+  spotFinds?: Record<string, string[]>;
+  /** Kişiyle son konuşma anları */
+  lastTalk?: Record<string, number>;
+  /** Süren eylem (yürüyüş, dinlenme, uyku): yüklenince kaldığı yerden sürer */
+  action?: ActiveAction | null;
+}
+
+export const SAVE_VERSION = 2;
+
+/**
+ * Eski kayıtları bugünkü biçime getirir. Yeni alanlar eklendikçe buraya bir adım eklenir;
+ * böylece eski bir kayıt yüklenince eksik alanlar güvenli varsayılanlarla dolar.
+ */
+export function migrateSave(d: SaveData): SaveData {
+  if (d.version === 1) {
+    d.spotFinds ??= {};
+    d.lastTalk ??= {};
+    d.character.xp ??= 0;
+    d.character.level ??= 1;
+    d.economy.reputation ??= {};
+    d.version = 2;
+  }
+  return d;
 }
 
 const DB = 'masarpg';
@@ -62,7 +96,7 @@ export async function writeSave(slot: SaveSlot, data: SaveData): Promise<void> {
 export async function readSave(slot: SaveSlot): Promise<SaveData | null> {
   try {
     const d = (await tx('readonly', (s) => s.get(slot))) as SaveData | undefined;
-    return d && d.version === 1 ? d : null;
+    return d && (d.version === 1 || d.version === 2) ? migrateSave(d) : null;
   } catch {
     return null;
   }

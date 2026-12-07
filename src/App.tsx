@@ -9,7 +9,9 @@ import {
   Check,
   Copy,
   Flame,
+  GripVertical,
   Hexagon,
+  PanelRightClose,
   Minus,
   Paintbrush,
   PawPrint,
@@ -94,6 +96,7 @@ import {
   getHexVertices,
   getHexesInRect,
   hexKey,
+  KM_PER_PX,
   hexToCenter,
   parseHexKey,
   pixelToHex,
@@ -102,6 +105,7 @@ import {
 import { NAMED_REGIONS, WALLED_CITIES } from './worldData';
 import {
   PlayerKnowledge,
+  SIGHT_PX,
   applyRegionMap,
   createPlayerKnowledge,
   getZoneCenter,
@@ -124,7 +128,32 @@ import { goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
 import { resolveBuy, resolveSell, resolveWork } from './narrator/trade';
 import { getBootSave, writeSave, type SaveData, type SaveSlot } from './narrator/save';
 import { StartScreen } from './narrator/StartScreen';
-import { getPlaceState, setPlaceState } from './narrator/town';
+import { companionTargetHere, findPersonHere, getPlace, getPlaceState, setPlaceState } from './narrator/town';
+import { addMemory, getMemoryStore, setMemoryStore } from './narrator/personalMemory';
+import { PartyPanel } from './narrator/PartyPanel';
+import { isAdultMode, secretIslandClick, setAdultMode, useAdultMode } from './narrator/adultMode';
+import {
+  approach,
+  respondOffer,
+  buyCaptive,
+  candidatesHere,
+  chatMember,
+  findCompanion,
+  getParty,
+  invite,
+  members as partyMembers,
+  reactToDeeds,
+  setParty,
+  stepParty,
+  takePendingEncounter,
+  talkCandidate,
+  talkMember,
+  type PartyWorld,
+  type Companion,
+} from './narrator/party';
+import { ScenePortraits } from './ScenePortraits';
+import { portraitRace, setSceneSpeaker } from './sceneFocus';
+import { getNpcProfile } from './npcLife';
 import { onSessionChange } from './narrator/session';
 import { narratorSession } from './narrator/session';
 import {
@@ -137,18 +166,37 @@ import {
   resolveDrink,
   resolveEat,
   resolveSearch,
+  sneakRescue,
+  startCampRaid,
+  getSpotFinds,
+  setSpotFinds,
   startWalk,
   walkSummary,
   type ActionCtx,
   type ActiveAction,
   type NarratorAction,
 } from './narrator/actions';
-import { crossingNote, stepNeeds, type Activity, type NeedMods } from './narrator/needs';
+import { crossingNote, stepNeeds, type Activity } from './narrator/needs';
+import {
+  applyDeedsToWorld,
+  bodyMods,
+  resolveCaptiveAction,
+  resolveUseItem,
+  stepCaptivity,
+  stepHealth,
+  syncPartyResidents,
+} from './narrator/playerWorld';
+import { resolveQuestAction, stepPlayerQuests } from './narrator/quests';
+import { resolveGuildAction, stepGuildPlayer } from './narrator/guildPlayer';
+import { findItem, ITEMS } from './narrator/items';
+import { gainXp } from './narrator/character';
+import { getLastTalk, setLastTalk } from './narrator/town';
+import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
 import { beastEncounter, goblinEncounter } from './narrator/combat';
 if (import.meta.env.DEV) {
   // Geliştirici konsolundan karşılaşma denemek için
-  Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession } });
+  Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession, getParty, setSceneSpeaker } });
   // teleport: App içinde eklenir (bilgi katmanına erişmek için)
 }
 
@@ -214,7 +262,11 @@ export default function App() {
   const gameMinutesRef = useRef<number>(bootSave?.minutes ?? INITIAL_GAME_MINUTES);
   const gameSpeedRef = useRef<GameSpeed>(0);
   const economyRef = useRef<WorldEconomyState>(null as unknown as WorldEconomyState);
-  if (!economyRef.current) economyRef.current = bootSave?.economy ?? createInitialWorldEconomy();
+  if (!economyRef.current) {
+    economyRef.current = bootSave?.economy ?? createInitialWorldEconomy();
+    // Kayıttan yüklenince simülasyonda yetişkin olmuş gençler kişi listesine hemen katılsın
+    if (bootSave) syncNotableProfiles(economyRef.current);
+  }
   const fxMemRef = useRef(createFxMemory());
   if (import.meta.env.DEV) Object.assign(window, { __masa: economyRef, __masaTime: gameMinutesRef });
   const waterAnimSecRef = useRef<number>(0);
@@ -279,17 +331,148 @@ export default function App() {
       narratorSession.restore(bootSave.session);
       forceEncounter(bootSave.encounter);
       setPlaceState(bootSave.place);
+      setSpotFinds(bootSave.spotFinds);
+      setLastTalk(bootSave.lastTalk);
     }
+    setParty(bootSave?.party ?? null);
+    setMemoryStore(bootSave?.memories ?? null);
+    setAdultMode(!!bootSave?.adult);
     return true;
   });
   /** Açılış ekranı geçildi mi (oyuncu modunda karakter oluşturma ya da "Devam et") */
   const [gameReady, setGameReady] = useState(false);
   /** Oyuncu modunda henüz akıtılmamış oyun dakikası (anlatıcının söylediği süre ya da yürüyüş) */
   const advanceBudgetRef = useRef(0);
+  /** Saat başı işler için son işlenen oyun saati */
+  const lastHourRef = useRef(-1);
   /** Motorun yürüttüğü süreli eylem (yürüyüş, dinlenme, uyku) */
-  const activeActionRef = useRef<ActiveAction | null>(null);
+  const activeActionRef = useRef<ActiveAction | null>(bootSave?.action ?? null);
   const [timeRunning, setTimeRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const adultMode = useAdultMode();
+
+  // Dünya Olayları paneli: null = yan panelde; değilse ekranda serbest konum (sürüklenebilir, hatırlanır)
+  const EVENTS_POS_KEY = 'masarpg.olaylarKonumu';
+  const [eventsPos, setEventsPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_POS_KEY);
+      const p = raw ? JSON.parse(raw) : null;
+      return p && typeof p.x === 'number' && typeof p.y === 'number' ? p : null;
+    } catch {
+      return null;
+    }
+  });
+  const eventsBoxRef = useRef<HTMLDivElement | null>(null);
+  const sideRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    try {
+      if (eventsPos) localStorage.setItem(EVENTS_POS_KEY, JSON.stringify(eventsPos));
+      else localStorage.removeItem(EVENTS_POS_KEY);
+    } catch {
+      /* depolama kapalıysa konum yalnızca bu oturumda kalır */
+    }
+  }, [eventsPos]);
+  const clampEventsPos = (x: number, y: number) => {
+    const box = eventsBoxRef.current;
+    const w = box?.offsetWidth ?? 380;
+    const maxX = Math.max(0, window.innerWidth - Math.min(w, 120));
+    const maxY = Math.max(0, window.innerHeight - 40);
+    return { x: Math.max(0, Math.min(maxX, x)), y: Math.max(0, Math.min(maxY, y)) };
+  };
+  // Anlatıcı paneli: yan panelde ya da serbest (taşınır, boyutlanır); arka plan opaklığı ayarlanır. Hepsi hatırlanır.
+  const NARRATOR_BOX_KEY = 'masarpg.anlaticiKutusu';
+  type NarratorBox = { floating: boolean; x: number; y: number; w: number; h: number; op: number };
+  const [narratorBox, setNarratorBox] = useState<NarratorBox>(() => {
+    const def: NarratorBox = { floating: false, x: 80, y: 80, w: 420, h: 620, op: 0.92 };
+    try {
+      const raw = localStorage.getItem(NARRATOR_BOX_KEY);
+      const p = raw ? JSON.parse(raw) : null;
+      return p && typeof p === 'object' ? { ...def, ...p } : def;
+    } catch {
+      return def;
+    }
+  });
+  const narratorBoxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(NARRATOR_BOX_KEY, JSON.stringify(narratorBox));
+    } catch {
+      /* depolama kapalıysa yalnızca bu oturumda kalır */
+    }
+  }, [narratorBox]);
+  // Elle boyutlandırma (sağ alt köşe) bitince yeni boyutu kaydet
+  useEffect(() => {
+    const el = narratorBoxRef.current;
+    if (!el || !narratorBox.floating || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const w = Math.round(el.offsetWidth);
+      const h = Math.round(el.offsetHeight);
+      setNarratorBox((b) => (b.floating && (b.w !== w || b.h !== h) ? { ...b, w, h } : b));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [narratorBox.floating, activeCityId]);
+  const startNarratorDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const box = narratorBoxRef.current;
+    if (!box || e.button !== 0) return;
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const dx = e.clientX - rect.left;
+    const dy = e.clientY - rect.top;
+    const startW = narratorBox.floating ? narratorBox.w : Math.round(rect.width);
+    const startH = narratorBox.floating ? narratorBox.h : Math.min(Math.round(rect.height), Math.round(window.innerHeight * 0.75));
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      moved = true;
+      const x = Math.max(0, Math.min(window.innerWidth - 120, ev.clientX - dx));
+      const y = Math.max(0, Math.min(window.innerHeight - 40, ev.clientY - dy));
+      setNarratorBox((b) => ({ ...b, floating: true, x, y, w: b.floating ? b.w : startW, h: b.floating ? b.h : startH }));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const side = sideRef.current?.getBoundingClientRect();
+      if (moved && side && ev.clientX >= side.left) setNarratorBox((b) => ({ ...b, floating: false }));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+  // Anlatıcının kendi başlığından da sürüklenebilsin (düğmeler ve yazı alanları hariç)
+  const handleNarratorPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    const t = e.target as HTMLElement;
+    if (!t.closest('section[aria-label="Anlatıcı"] > header')) return;
+    if (t.closest('button, input, textarea, select, a')) return;
+    startNarratorDrag(e);
+  };
+
+  const startEventsDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const box = eventsBoxRef.current;
+    if (!box) return;
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const dx = e.clientX - rect.left;
+    const dy = e.clientY - rect.top;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      moved = true;
+      setEventsPos(clampEventsPos(ev.clientX - dx, ev.clientY - dy));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      // Yan panelin üstüne bırakılırsa yerine geri takılır
+      const side = sideRef.current?.getBoundingClientRect();
+      if (moved && side && ev.clientX >= side.left) setEventsPos(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
   const [knowledgeVersion, setKnowledgeVersion] = useState(0);
   const knowledgeRef = useRef<PlayerKnowledge | null>(null);
   const fogRef = useRef<{ canvas: HTMLCanvasElement; terrainVersion: number } | null>(null);
@@ -349,6 +532,33 @@ export default function App() {
     if (narrate) narratorSession.requestNarration();
     setKnowledgeVersion((v) => v + 1);
   };
+  /** Partinin dünyadan gördüğü (bağlam, korkular, olaylar için) */
+  const makePartyWorld = (activity: Activity): PartyWorld => {
+    const k = knowledgeRef.current!;
+    const ph = pixelToHex(k.x, k.y);
+    const cell = ph ? hexEnvRef.current.cells.get(hexKey(ph.col, ph.row)) : undefined;
+    const enc = getEncounter();
+    return {
+      k,
+      economy: economyRef.current,
+      character: characterRef.current,
+      minutes: gameMinutesRef.current,
+      forestCover: cell?.forestCover ?? 0,
+      terrain: cell?.terrain ?? 'plains',
+      activity,
+      place: k.currentSettlement ? getPlace(k) : null,
+      distKm: (sid) => {
+        const z = mergedZones.find((zz) => zz.city?.id === sid);
+        if (!z) return Infinity;
+        const c = getZoneCenter(z);
+        return Math.hypot(c.x - k.x, c.y - k.y) * KM_PER_PX;
+      },
+      hostile: !!enc?.hostile,
+      encounterKind: enc?.kind,
+    };
+  };
+  const makePartyWorldRef = useRef(makePartyWorld);
+  makePartyWorldRef.current = makePartyWorld;
   const makeActionCtxRef = useRef(makeActionCtx);
   makeActionCtxRef.current = makeActionCtx;
   const finishActionRef = useRef(finishAction);
@@ -364,12 +574,29 @@ export default function App() {
       return knowledgeRef.current!.currentSettlement;
     };
     (window as unknown as { __masaDev: Record<string, unknown> }).__masaDev.character = () => characterRef.current;
+    // Geliştirme: harita pikselinden ekran konumuna (gizli ada denemesi için)
+    (window as unknown as { __masaDev: Record<string, unknown> }).__masaDev.mapToClient = (x: number, y: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect) return null;
+      const t = computeWorldTransform(rect.width, rect.height);
+      return { x: rect.left + t.offsetX + x * t.scale, y: rect.top + t.offsetY + y * t.scale };
+    };
+    // Geliştirme: birini doğrudan partiye al (yoldaş arayüzünü denemek için)
+    (window as unknown as { __masaDev: Record<string, unknown> }).__masaDev.recruit = (id: string) => {
+      const c = getParty().companions[id];
+      if (!c) return false;
+      knowledgeRef.current!.met.add(id);
+      c.trust = Math.max(c.trust, c.joinTrust + 20);
+      for (let i = 0; i < 20 && c.status !== 'partide'; i++) invite({ companion: c }, characterRef.current, knowledgeRef.current!, gameMinutesRef.current);
+      setKnowledgeVersion((v) => v + 1);
+      return c.status;
+    };
   }
 
   /** Oyunu kaydet: dünya, oyuncunun bildikleri, karakter, anlatıcı geçmişi */
   const saveGame = async (slot: SaveSlot) => {
     const data: SaveData = structuredClone({
-      version: 1 as const,
+      version: 2 as const,
       savedAt: Date.now(),
       minutes: gameMinutesRef.current,
       economy: economyRef.current,
@@ -378,6 +605,12 @@ export default function App() {
       session: narratorSession.snapshot(),
       encounter: getEncounter(),
       place: getPlaceState(),
+      party: getParty(),
+      memories: getMemoryStore(),
+      adult: isAdultMode(),
+      spotFinds: getSpotFinds(),
+      lastTalk: getLastTalk(),
+      action: activeActionRef.current,
     });
     await writeSave(slot, data);
   };
@@ -402,6 +635,18 @@ export default function App() {
     };
   }, [godMode, gameReady]);
 
+  /** Sahne portresi: konuşulan yoldaş/aday */
+  const focusCompanion = (c: Companion, at: number) =>
+    setSceneSpeaker({
+      portraitId: c.residentId ?? c.id,
+      knowId: c.id,
+      name: c.name,
+      subtitle: c.status === 'partide' ? c.role : c.occupation,
+      race: portraitRace(c.race),
+      info: c.look,
+      at,
+    });
+
   /** Anlatıcının istediği eylemi motor uygular */
   const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
     if (dryRun) {
@@ -410,7 +655,26 @@ export default function App() {
     }
     const ctx = makeActionCtx();
     const enc = getEncounter();
-    if (enc?.hostile && (a.tur === 'yuru' || a.tur === 'dinlen' || a.tur === 'uyu' || a.tur === 'ara' || a.tur === 'mekan' || a.tur === 'al' || a.tur === 'sat' || a.tur === 'calis')) {
+    const wctx = { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes };
+    // Esaret: yalnızca kaçmak, konuşmak, dinlenmek, yemek/içmek
+    if (ctx.character.captive && !enc) {
+      if (a.tur === 'kac' || a.tur === 'konus') {
+        const r = resolveCaptiveAction(a.tur, wctx);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      if (a.tur !== 'dinlen' && a.tur !== 'uyu' && a.tur !== 'ye' && a.tur !== 'ic' && a.tur !== 'yoldas') {
+        return { kind: 'error', text: `Bunu yapamazsın: goblin kampında (${ctx.character.captive.campName}) esirsin, ellerin bağlı. Kaçmayı denemek ("kac"), goblinlerle konuşmak ("konus") ya da dinlenmek mümkün.` };
+      }
+    }
+    if (
+      enc?.hostile &&
+      a.tur !== 'saldir' &&
+      a.tur !== 'kac' &&
+      a.tur !== 'saklan' &&
+      a.tur !== 'konus' &&
+      a.tur !== 'yoldas'
+    ) {
       return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
     }
     switch (a.tur) {
@@ -423,28 +687,66 @@ export default function App() {
         // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır.
         // Yerleşimde biriyle konuşuluyorsa motor tanışmayı ve kişinin hafızasını kaydeder.
         if (a.tur === 'konus' && a.kisi) {
-          const id = talkTo(ctx.k, ctx.economy, ctx.character.name, a.kisi, ctx.minutes);
-          if (id && a.tutum && a.tutum !== 'notr') shiftTrust(ctx.economy, id, a.tutum === 'olumlu' ? 3 : -4);
-          if (id) setKnowledgeVersion((v) => v + 1);
+          // Önce partideki yoldaşlar, sonra buradaki gezgin adaylar, sonra yerleşimin sakinleri
+          const member = findCompanion(a.kisi, partyMembers());
+          const cand = member ? undefined : findCompanion(a.kisi, candidatesHere(ctx.k, ctx.k.currentSettlement ? getPlace(ctx.k) : null));
+          if (member) {
+            chatMember(member, a.tutum, ctx.minutes);
+            focusCompanion(member, ctx.minutes);
+          } else if (cand) {
+            talkCandidate(ctx.k, cand, a.tutum, ctx.minutes);
+            focusCompanion(cand, ctx.minutes);
+          } else {
+            const id = talkTo(ctx.k, ctx.economy, ctx.character.name, a.kisi, ctx.minutes);
+            if (id && a.tutum && a.tutum !== 'notr') shiftTrust(ctx.economy, id, a.tutum === 'olumlu' ? 3 : -4);
+            const p = id ? findPersonHere(ctx.k, ctx.economy, id) : null;
+            if (p) {
+              setSceneSpeaker({
+                portraitId: p.id,
+                knowId: p.id,
+                name: p.name,
+                subtitle: p.occupation,
+                race: getNpcProfile(p.id)?.race,
+                info: p.publicImage,
+                at: ctx.minutes,
+              });
+            }
+          }
+          setKnowledgeVersion((v) => v + 1);
         }
         return { kind: 'none' };
       }
       case 'al':
       case 'sat': {
+        // Esir satın almak: buradaki esir adaylardan biri adıyla ya da kimliğiyle anılıyorsa
+        if (a.tur === 'al') {
+          const here = candidatesHere(ctx.k, ctx.k.currentSettlement ? getPlace(ctx.k) : null).filter((c) => c.bound && !c.owned);
+          const captive = (a.kisi && findCompanion(a.kisi, here)) || (here.length && /esir|kole|köle/i.test(a.esya) ? here[0] : undefined) || findCompanion(a.esya, here);
+          if (captive) {
+            const r = buyCaptive(captive, ctx.character, ctx.k, a.pazarlik, ctx.minutes);
+            setKnowledgeVersion((v) => v + 1);
+            return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+          }
+        }
         const fn = a.tur === 'al' ? resolveBuy : resolveSell;
-        const r = fn(ctx.k, ctx.economy, ctx.character, a.esya, a.adet, a.pazarlik, a.kisi);
+        const r = fn(ctx.k, ctx.economy, ctx.character, a.esya, a.adet, a.pazarlik, a.kisi, ctx.minutes);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
       }
-      case 'calis':
-        return { kind: 'instant', result: resolveWork(ctx.k, ctx.character, a.dakika) };
+      case 'calis': {
+        const r = resolveWork(ctx.k, ctx.character, a.dakika, ctx.economy);
+        const xp = gainXp(ctx.character, Math.round(r.minutes / 60) * 2, 'çalışmak');
+        return { kind: 'instant', result: xp.length ? { ...r, text: `${r.text} ${xp.join(' ')}` } : r };
+      }
       case 'mekan': {
+        setSceneSpeaker(null);
         const r = goToPlace(ctx.k, ctx.economy, a.yer);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
       }
       case 'yuru': {
         if (enc && !enc.hostile) clearEncounter();
+        setSceneSpeaker(null);
         // Yerleşim içinde bir mekâna gitmek yürüyüş değildir (model bazen "yuru" der)
         if (ctx.k.currentSettlement) {
           const said = [...narratorSession.get().log].reverse().find((l) => l.kind === 'player')?.text ?? '';
@@ -475,6 +777,95 @@ export default function App() {
         return { kind: 'instant', result: resolveDrink(ctx) };
       case 'ye':
         return { kind: 'instant', result: resolveEat(ctx, a.esya) };
+      case 'davet': {
+        const t = companionTargetHere(ctx.k, ctx.economy, a.kisi);
+        if (!t) {
+          return {
+            kind: 'error',
+            text: `"${a.kisi}" adında biri burada yok; ancak yanında olan biri (buradaki kişiler ya da yakındaki yolcu) partiye çağrılabilir.`,
+          };
+        }
+        focusCompanion(t.companion, ctx.minutes);
+        const r = invite(t, ctx.character, ctx.k, ctx.minutes);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+      }
+      case 'yoldas': {
+        const c = findCompanion(a.kisi, partyMembers());
+        if (!c) {
+          const names = partyMembers().map((m) => `${m.id} = ${m.name}`).join('; ');
+          return { kind: 'error', text: `"${a.kisi}" partinde değil. ${names ? `Partidekiler: ${names}.` : 'Partinde kimse yok.'}` };
+        }
+        focusCompanion(c, ctx.minutes);
+        const r = talkMember(c, a.konu, ctx.character, ctx.minutes, { esya: a.esya, adet: a.adet });
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+      }
+      case 'yaklas': {
+        const c = findCompanion(a.kisi, partyMembers()) ?? companionTargetHere(ctx.k, ctx.economy, a.kisi)?.companion;
+        if (!c) return { kind: 'error', text: `"${a.kisi}" burada değil.` };
+        const act = activeActionRef.current;
+        const cal = getGameCalendar(ctx.minutes);
+        const others = partyMembers().filter((m) => m.id !== c.id).length;
+        // Baş başa: başka yoldaş yoksa, ya da gece kampta (biraz uzaklaşılabilir), ya da handa
+        const priv =
+          others === 0 ||
+          (!ctx.k.currentSettlement && (cal.phase === 'night' || cal.phase === 'dusk' || act?.kind === 'rest')) ||
+          (!!ctx.k.currentSettlement && getPlace(ctx.k) === 'tavern');
+        focusCompanion(c, ctx.minutes);
+        const r = approach(c, a.seviye, ctx.character, { minutes: ctx.minutes, private: priv });
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+      }
+      case 'teklif': {
+        const r = respondOffer(a.cevap, ctx.character, ctx.minutes);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+      }
+      case 'gorev': {
+        const r = resolveQuestAction(a.islem, a.id, ctx.k, ctx.economy, ctx.character, ctx.minutes, a.dakika, Math.random);
+        if (r.encounter) {
+          // Arazide iş görürken tehlike: yakındaki bir yırtıcı ya da goblinler
+          const g = ctx.economy.wildlifeGroups
+            .filter((w) => w.category === 'predator' && w.count > 0)
+            .map((w) => ({ w, d: Math.hypot(w.x - ctx.k.x, w.y - ctx.k.y) }))
+            .sort((x, y) => x.d - y.d)[0];
+          const camp = ctx.economy.goblinCamps
+            .filter((c) => c.population >= 2)
+            .map((c) => ({ c, d: Math.hypot(c.x - ctx.k.x, c.y - ctx.k.y) }))
+            .sort((x, y) => x.d - y.d)[0];
+          const e = camp && (!g || camp.d < g.d) && camp.d * KM_PER_PX < 10 ? goblinEncounter(camp.c) : g && g.d * KM_PER_PX < 10 ? beastEncounter(g.w) : null;
+          if (e) {
+            forceEncounter(e);
+            r.text += ` Tehlike! İşin ortasında ${e.label} karşına çıktı.`;
+          }
+        }
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'lonca': {
+        const r = resolveGuildAction(a.islem, a.id, ctx.k, ctx.economy, ctx.character, ctx.minutes);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'baskin': {
+        const r = startCampRaid(ctx, a.hedef);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'siz': {
+        const r = sneakRescue(ctx, a.hedef);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'kullan': {
+        const r = resolveUseItem(ctx.character, a.esya, (want) => {
+          const own = ITEMS.filter((i) => i.heal && !i.service && ctx.character.inventory.includes(i.name));
+          const it = findItem(want, own) ?? own[0];
+          return it && it.heal ? { name: it.name, heal: it.heal } : null;
+        });
+        return { kind: 'instant', result: r };
+      }
     }
   };
 
@@ -660,7 +1051,7 @@ export default function App() {
 
   const computeWorldTransform = useCallback(
     (viewW: number, viewH: number, targetZoom = zoom, targetPan = pan) => {
-      const fitScale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
+      const fitScale = Math.max(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
       const scale = fitScale * targetZoom;
       const offsetX = (viewW - MAP_WIDTH * scale) / 2 + targetPan.x;
       const offsetY = (viewH - MAP_HEIGHT * scale) / 2 + targetPan.y;
@@ -672,14 +1063,15 @@ export default function App() {
   const clampPan = useCallback(
     (nextPan: { x: number; y: number }, targetZoom: number) => {
       const stage = stageRef.current;
-      if (!stage || targetZoom <= 1) return { x: 0, y: 0 };
+      if (!stage) return { x: 0, y: 0 };
       const viewW = stage.clientWidth;
       const viewH = stage.clientHeight;
-      const fitScale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
+      const fitScale = Math.max(viewW / MAP_WIDTH, viewH / MAP_HEIGHT);
       const scaledW = MAP_WIDTH * fitScale * targetZoom;
       const scaledH = MAP_HEIGHT * fitScale * targetZoom;
-      const maxX = Math.max(0, (scaledW - viewW) / 2 + 80);
-      const maxY = Math.max(0, (scaledH - viewH) / 2 + 80);
+      // Harita alanı her zaman dolu kalsın: kenarın ötesine (siyah boşluğa) kaydırılamaz
+      const maxX = Math.max(0, (scaledW - viewW) / 2);
+      const maxY = Math.max(0, (scaledH - viewH) / 2);
       return {
         x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
         y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
@@ -688,7 +1080,7 @@ export default function App() {
     []
   );
 
-  // Oyuncu modunda açılışta haritayı karaktere yaklaştır (sağdaki anlatıcı paneli hesaba katılır)
+  // Oyuncu modunda açılışta haritayı karaktere yaklaştır (anlatıcı artık sağdaki yan panelde, haritanın üstünde değil)
   const focusedOnceRef = useRef(false);
   useEffect(() => {
     if (focusedOnceRef.current || godMode) return;
@@ -699,8 +1091,8 @@ export default function App() {
     const viewW = stage.clientWidth;
     const viewH = stage.clientHeight;
     const z = 2.4;
-    const scale = Math.min(viewW / MAP_WIDTH, viewH / MAP_HEIGHT) * z;
-    const targetX = viewW > 900 ? (viewW - 420) / 2 : viewW / 2;
+    const scale = Math.max(viewW / MAP_WIDTH, viewH / MAP_HEIGHT) * z;
+    const targetX = viewW / 2;
     const targetY = viewH / 2;
     const p = {
       x: targetX - k.x * scale - (viewW - MAP_WIDTH * scale) / 2,
@@ -1123,24 +1515,32 @@ export default function App() {
           const act = activeActionRef.current;
           const activity: Activity = !act ? 'idle' : act.kind === 'walk' ? 'walk' : act.kind;
           const cal = getGameCalendar(gameMinutesRef.current);
-          const w = economyRef.current.weather;
-          const mods = { aclik: 1, susuzluk: 1, yorgunluk: 1 } satisfies NeedMods;
-          // Soğuk: kar, kış ya da yaz dışı gece daha çok acıktırır ve yorar
-          if (w === 'snow' || cal.season === 'winter' || (cal.phase === 'night' && cal.season !== 'summer')) {
-            mods.aclik *= 1.3;
-            mods.yorgunluk *= 1.15;
+          const ch = characterRef.current;
+          const kn0 = knowledgeRef.current!;
+          const inLodging =
+            !!ch.lodging && ch.lodging.sid === kn0.currentSettlement && getPlace(kn0) === 'tavern' && ch.lodging.until >= gameMinutesRef.current;
+          const env = { activity, cal, weather: economyRef.current.weather, inLodging, indoors: !!kn0.currentSettlement && !ch.captive };
+          const body = bodyMods(ch, env);
+          const crossed = stepNeeds(ch.needs, advance, activity, body.mods, body.recovery);
+          const hn = stepHealth(ch, advance, env, gameMinutesRef.current);
+          if (hn) narratorSession.engineNote(hn);
+          if (body.coldNote && act?.kind === 'sleep' && act.elapsed + advance >= act.limit - 1e-6) narratorSession.engineNote(body.coldNote);
+          // Saat başı: esaret, üstlenilen işler, lonca ilanı, partideki sakinler
+          const hourNow = Math.floor(gameMinutesRef.current / 60);
+          if (hourNow !== lastHourRef.current) {
+            const hrs = lastHourRef.current < 0 ? 1 : Math.min(48, hourNow - lastHourRef.current);
+            lastHourRef.current = hourNow;
+            const wctx = { k: kn0, economy: economyRef.current, zones: mergedZones, character: ch, minutes: gameMinutesRef.current };
+            const cn = stepCaptivity(wctx, hrs);
+            if (cn) {
+              narratorSession.engineNote(cn);
+              setKnowledgeVersion((v) => v + 1);
+            }
+            for (const n of stepPlayerQuests(economyRef.current, ch, gameMinutesRef.current)) narratorSession.engineNote(n);
+            const gn = stepGuildPlayer(kn0, economyRef.current, gameMinutesRef.current);
+            if (gn) narratorSession.engineNote(gn);
+            syncPartyResidents(economyRef.current, gameMinutesRef.current);
           }
-          // Sıcak: yaz günü açık havada daha çok susatır
-          if (cal.season === 'summer' && cal.phase === 'day' && w === 'clear') {
-            mods.susuzluk *= 1.5;
-            mods.yorgunluk *= 1.2;
-          }
-          // Yağmur ve fırtına yorar ama susatmaz
-          if (w === 'rain' || w === 'storm') {
-            mods.yorgunluk *= w === 'storm' ? 1.3 : 1.15;
-            mods.susuzluk *= 0.8;
-          }
-          const crossed = stepNeeds(characterRef.current.needs, advance, activity, mods);
           let stopReason: string | null = null;
           for (const c of crossed) {
             const note = crossingNote(c.id, c.level);
@@ -1159,6 +1559,18 @@ export default function App() {
             }
           }
           if (act && stopReason) finishActionRef.current(stopReason);
+
+          // Parti: yoldaşların kararları, korkuları, ilişkileri ve karşılaşmalar
+          const pr = stepParty(makePartyWorldRef.current(activity), advance);
+          for (const d of pr.dice) narratorSession.addLog('dice', d.text, { success: d.success });
+          for (const n of pr.notes) narratorSession.engineNote(n);
+          const pe = takePendingEncounter();
+          if (pe) forceEncounter(pe);
+          if (pr.interrupt || pe) {
+            advanceBudgetRef.current = 0;
+            if (activeActionRef.current) finishActionRef.current(pr.interrupt ?? 'Durdun.');
+            else narratorSession.requestNarration();
+          }
         }
       }
 
@@ -1373,7 +1785,7 @@ export default function App() {
       if (Math.hypot(dx, dy) > 4) {
         drag.moved = true;
       }
-      if (drag.moved && zoom > 1) {
+      if (drag.moved) {
         setPan(
           clampPan({ x: drag.origPanX + dx, y: drag.origPanY + dy }, zoom)
         );
@@ -1459,6 +1871,10 @@ export default function App() {
       panDragRef.current = null;
       if (!drag.moved && !gridVisible && e) {
         const pt = clientToMapPoint(e.clientX, e.clientY);
+        if (pt && secretIslandClick(pt.x, pt.y)) {
+          // Kayda girmesi için otomatik kayıt bu kayıt satırıyla tetiklenir
+          narratorSession.addLog('engine', '+18 modu açıldı. Ayarlardan kapatabilirsin.');
+        }
         if (pt) {
           const hitZone = findZoneAtPoint(pt.x, pt.y);
           if (godMode) {
@@ -1572,16 +1988,24 @@ export default function App() {
   const hoveredCell = useMemo(() => {
     void economyVersion;
     const economy = economyRef.current;
+    // Oyuncu modunda canlı bilgi (kamp nüfusu, aşaması) yalnızca kamp şu an görüş alanındaysa gösterilir
+    const scoped = (cell: ReturnType<typeof applyLivingWorldToCell>) => {
+      if (godMode || !cell.campHere) return cell;
+      const kn = knowledgeRef.current!;
+      const c = cell.campHere;
+      const seen = kn.knownCamps.has(c.id) && Math.hypot(c.x - kn.x, c.y - kn.y) <= SIGHT_PX;
+      return seen ? cell : { ...cell, campHere: null };
+    };
     if (hoveredKey) {
       if (!godMode && !isHexKnown(knowledgeRef.current!, hoveredKey)) return null;
       const base = hexEnv.cells.get(hoveredKey) ?? null;
-      return base ? applyLivingWorldToCell(base, economy) : null;
+      return base ? scoped(applyLivingWorldToCell(base, economy)) : null;
     }
     if (!gridVisible && hoveredCampId !== null) {
       const camp = economy.goblinCamps.find((c) => c.id === hoveredCampId);
       if (camp) {
         const base = hexEnv.cells.get(hexKey(camp.col, camp.row)) ?? null;
-        return base ? applyLivingWorldToCell(base, economy) : null;
+        return base ? scoped(applyLivingWorldToCell(base, economy)) : null;
       }
     }
     return null;
@@ -1658,456 +2082,617 @@ export default function App() {
       : 'cursor-crosshair'
     : hoveredZone?.city
       ? 'cursor-pointer'
-      : zoom > 1
-        ? 'cursor-grab active:cursor-grabbing'
-        : 'cursor-default';
+      : 'cursor-grab active:cursor-grabbing';
 
   return (
     <KnowledgeContext.Provider value={knowledgeView}>
-    <main className="relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none">
-      {/* Compact floating map toolbar */}
-      <div className="fixed top-3 left-3 z-20 max-w-[calc(100vw-40rem)] flex flex-wrap items-center gap-1.5 rounded-lg bg-[#12161b]/85 backdrop-blur-md border border-white/15 px-2 py-1.5 text-xs text-slate-100 shadow-lg">
-        <button
-          type="button"
-          onClick={() => setGridVisible((v) => !v)}
-          title="Izgarayı aç/kapat (G)"
-          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            gridVisible
-              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
-              : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
-          }`}
-        >
-          <Hexagon className="w-3.5 h-3.5" />
-          <span>Izgara {gridVisible ? 'Açık' : 'Kapalı'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setAtmosphereVisible((v) => !v)}
-          title="Kırsal figür, hayvan ve hava efektlerini aç/kapat"
-          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            atmosphereVisible
-              ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
-              : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
-          }`}
-        >
-          <PawPrint className="w-3.5 h-3.5" />
-          <span>Atmosfer {atmosphereVisible ? 'Açık' : 'Kapalı'}</span>
-        </button>
-
-        {!gridVisible && (
-          <>
-            <div className="h-4 w-px bg-white/15 mx-0.5" />
-            {showCityButton('altinova') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('altinova');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Castle className="w-3.5 h-3.5" />
-              <span>Altınova</span>
-            </button>
-            )}
-            {showCityButton('yesilkoru') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('yesilkoru');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/35 text-emerald-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Trees className="w-3.5 h-3.5" />
-              <span>Yeşilkoru</span>
-            </button>
-            )}
-            {showCityButton('camliyuva') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('camliyuva');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-orange-400/15 hover:bg-orange-400/25 border border-orange-400/35 text-orange-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <PawPrint className="w-3.5 h-3.5" />
-              <span>Çamlıyuva</span>
-            </button>
-            )}
-            {showCityButton('basakbuku') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('basakbuku');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-yellow-300/15 hover:bg-yellow-300/25 border border-yellow-300/35 text-yellow-100 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Wheat className="w-3.5 h-3.5" />
-              <span>Başakbükü</span>
-            </button>
-            )}
-            {showCityButton('sogutcay') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('sogutcay');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Waves className="w-3.5 h-3.5" />
-              <span>Söğütçay</span>
-            </button>
-            )}
-            {showCityButton('goblin-ini') && (
-            <button
-              type="button"
-              onClick={() => {
-                goToCity('goblin-ini');
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/35 text-red-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Flame className="w-3.5 h-3.5" />
-              <span>Goblin İni</span>
-            </button>
-            )}
-            <div className="h-4 w-px bg-white/15 mx-0.5" />
-            <button
-              type="button"
-              onClick={() => setGuildDrawerOpen((v) => !v)}
-              disabled={!godMode && knowledge.currentSettlement !== 'altinova'}
-              title={
-                !godMode && knowledge.currentSettlement !== 'altinova'
-                  ? 'Lonca panosunu okumak için Altınova\'da olmalısın'
-                  : `Altınova Lonca Panosu ve ${economyRef.current.guild.parties.length} Maceracı Partisi`
+    <main
+      className="relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none flex"
+      style={{ ['--side-w' as string]: 'clamp(360px, calc(100vw - 179.17vh), 480px)' }}
+    >
+      {/* Sol: harita alanı. Harita bu alanı her zaman doldurur (siyah şerit kalmaz). */}
+      <div className="relative flex-1 min-w-0 h-full">
+        {/* Dünya haritası tuvali */}
+        <div ref={stageRef} className="w-full h-full">
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={() => finishDrag()}
+            onPointerLeave={() => {
+              setHoveredKey(null);
+              setHoveredZoneId(null);
+              setHoveredCampId(null);
+              setHoveredPartyId(null);
+              if (!boxDragRef.current) {
+                dragModeRef.current = null;
+                lastPointRef.current = null;
+                panDragRef.current = null;
               }
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-                guildDrawerOpen
-                  ? 'bg-amber-400/25 text-amber-100 border border-amber-400/50'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/35'
-              }`}
-            >
-              <Swords className="w-3.5 h-3.5" />
-              <span>Lonca</span>
-              <span className="font-mono tabular-nums text-[10px] text-amber-300">
-                ({economyRef.current.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
-              </span>
-            </button>
-          </>
-        )}
-
-        <div className="h-4 w-px bg-white/15 mx-0.5" />
-
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => applyZoomStep(zoom - 0.35)}
-            aria-label="Uzaklaştır"
-            className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <span className="font-mono tabular-nums text-[11px] text-slate-300 min-w-[40px] text-center">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => applyZoomStep(zoom + 0.35)}
-            aria-label="Yakınlaştır"
-            className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-          {zoom > 1 && (
-            <button
-              type="button"
-              onClick={() => applyZoomStep(1)}
-              aria-label="Yakınlaştırmayı sıfırla"
-              className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          )}
+            }}
+            onWheel={handleWheel}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`block w-full h-full touch-none ${cursorClass}`}
+          />
         </div>
 
-        <div className="h-4 w-px bg-white/15 mx-0.5" />
-        <button
-          type="button"
-          onClick={() => setSettingsOpen((v) => !v)}
-          title="Ayarlar"
-          className={`flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            settingsOpen ? 'bg-white/20 text-white' : 'text-slate-300 hover:bg-white/10'
-          }`}
-        >
-          <Settings className="w-3.5 h-3.5" />
-          {godMode && <span className="text-[10px] text-fuchsia-300">· İzleyici</span>}
-        </button>
+        {/* Haritada parti üstüne gelince üyeler */}
+        {!activeCity && hoveredPartyId && partyHoverPos && (() => {
+          const hp = economyRef.current.guild.parties.find((p) => p.id === hoveredPartyId);
+          return hp?.members?.length ? (
+            <PartyHoverCard party={hp} now={economyRef.current.lastSimMinutes} x={partyHoverPos.x} y={partyHoverPos.y} />
+          ) : null;
+        })()}
 
-        {gridVisible && (
-          <>
-            <div className="h-4 w-px bg-white/15 mx-0.5" />
-
-            <button
-              type="button"
-              onClick={() => setTool('brush')}
-              title="Fırça: Tıkla veya sürükleyerek seç / kaldır (Sağ tık: sil)"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                tool === 'brush'
-                  ? 'bg-white/20 text-white'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <Paintbrush className="w-3.5 h-3.5" />
-              <span>Fırça</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTool('box')}
-              title="Alan: Dikdörtgen çizerek toplu seç (Alt/Sağ tık: toplu kaldır)"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                tool === 'box'
-                  ? 'bg-white/20 text-white'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <SquareDashedMousePointer className="w-3.5 h-3.5" />
-              <span>Alan</span>
-            </button>
-
-            <div className="h-4 w-px bg-white/15 mx-0.5" />
-
-            <span
-              className={`text-[11px] min-w-[54px] text-center whitespace-nowrap ${
-                hoveredZone
-                  ? 'font-medium text-amber-300 px-1'
-                  : 'font-mono tabular-nums text-slate-300'
-              }`}
-            >
-              {hoveredZone ? hoveredZone.name : hoveredKey ?? '--,--'}
-            </span>
-
-            {totalSelectedCount > 0 && (
-              <>
-                <div className="h-4 w-px bg-white/15 mx-0.5" />
-
-                <span className="text-amber-300 font-medium tabular-nums px-1 whitespace-nowrap">
-                  {totalSelectedCount} seçili
-                </span>
-
-                <button
-                  type="button"
-                  onClick={handleCopySelection}
-                  title="Seçili konumları kopyala"
-                  className="flex items-center gap-1 rounded-md bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/35 text-amber-200 px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Kopyalandı</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Kopyala</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleClearSelection}
-                  title="Seçimi temizle"
-                  className="flex items-center justify-center rounded-md p-1 text-slate-300 hover:text-red-300 hover:bg-red-500/15 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-          </>
+        {/* Floating Guild Quest Board & Adventurer Parties Drawer */}
+        {!activeCity && guildDrawerOpen && (godMode || knowledge.currentSettlement === 'altinova') && (
+          <WorldGuildDrawer
+            guild={economyRef.current.guild}
+            currentMinutes={economyRef.current.lastSimMinutes}
+            economyVersion={economyVersion}
+            onClose={() => setGuildDrawerOpen(false)}
+            onOpenAltinovaGuild={() => {
+              setGuildDrawerOpen(false);
+              setInitialLandmarkId('tavern');
+              setActiveCityId('altinova');
+            }}
+            className="absolute top-3 right-3 z-30"
+          />
         )}
+
+        {/* Bottom-right Live Hex & Collective Region Environmental Inspector (Grid open OR hovering a Goblin Camp) */}
+        {!activeCity && (gridVisible || (!hoveredZone && hoveredCell?.campHere)) && (
+          <HexInspectorPanel
+            hoveredCell={hoveredCell}
+            activeCluster={activeCluster}
+            className="absolute bottom-3 right-3 z-20"
+          />
+        )}
+
       </div>
 
-      {/* Top-right World Calendar, Clock & Speed HUD */}
-      {!activeCity && (
-        <TimeHud
-          calendar={calendar}
-          speed={gameSpeed}
-          weatherId={economyRef.current.weather}
-          weatherLabel={WEATHER_META[economyRef.current.weather].shortLabel}
-          onChangeSpeed={setGameSpeed}
-          showSpeed={godMode}
-          className="fixed top-3 right-3 z-20"
-        />
-      )}
+      {/* Sağ: kalıcı yan panel. Menü, anlatıcı ve diğer paneller burada durur, haritanın üstüne binmez.
+          Şehir ekranı da yalnızca bu sütunun soluna açılır; yan panel orada da yerinde kalır.
+          Not: bu sütunda z-index, transform ya da backdrop-filter olmamalı; serbest bırakılan
+          paneller "fixed" ile buradan çıkıp haritanın/şehrin üstünde durur. */}
+      <aside
+        ref={sideRef}
+        className="h-full shrink-0 flex flex-col gap-2 p-2 border-l border-white/10 bg-[#0b1014] overflow-y-auto"
+        style={{ width: 'var(--side-w)' }}
+      >
+        {/* Takvim, saat ve hız */}
+        {!activeCity && (
+          <TimeHud
+            calendar={calendar}
+            speed={gameSpeed}
+            weatherId={economyRef.current.weather}
+            weatherLabel={WEATHER_META[economyRef.current.weather].shortLabel}
+            onChangeSpeed={setGameSpeed}
+            showSpeed={godMode}
+            className="shrink-0 w-full flex-wrap"
+          />
+        )}
 
-      {/* Bottom-left Collapsible World Events Chronicle */}
-      {!activeCity && (
-        <WorldEventsPanel
-          key={godMode ? 'izleyici' : 'oyuncu'}
-          events={godMode ? economyRef.current.events : knowledge.journal}
-          economyVersion={economyVersion + knowledgeVersion * 100000}
-          onSelectSettlement={(id) => goToCity(id)}
-          className="fixed bottom-3 left-3 z-20"
-        />
-      )}
+        {/* Menü (yan panelin üstünde) */}
+        <div className="shrink-0 flex flex-wrap items-center gap-1.5 rounded-lg bg-[#12161b] border border-white/15 px-2 py-1.5 text-xs text-slate-100 shadow-lg">
+          <button
+            type="button"
+            onClick={() => setGridVisible((v) => !v)}
+            title="Izgarayı aç/kapat (G)"
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              gridVisible
+                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
+            }`}
+          >
+            <Hexagon className="w-3.5 h-3.5" />
+            <span>Izgara {gridVisible ? 'Açık' : 'Kapalı'}</span>
+          </button>
 
-      {/* Haritada parti üstüne gelince üyeler */}
-      {!activeCity && hoveredPartyId && partyHoverPos && (() => {
-        const hp = economyRef.current.guild.parties.find((p) => p.id === hoveredPartyId);
-        return hp?.members?.length ? (
-          <PartyHoverCard party={hp} now={economyRef.current.lastSimMinutes} x={partyHoverPos.x} y={partyHoverPos.y} />
-        ) : null;
-      })()}
+          <button
+            type="button"
+            onClick={() => setAtmosphereVisible((v) => !v)}
+            title="Kırsal figür, hayvan ve hava efektlerini aç/kapat"
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              atmosphereVisible
+                ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-400/40'
+                : 'bg-white/5 text-slate-200 border border-transparent hover:bg-white/10'
+            }`}
+          >
+            <PawPrint className="w-3.5 h-3.5" />
+            <span>Atmosfer {atmosphereVisible ? 'Açık' : 'Kapalı'}</span>
+          </button>
 
-      {/* Floating Guild Quest Board & Adventurer Parties Drawer */}
-      {!activeCity && guildDrawerOpen && (godMode || knowledge.currentSettlement === 'altinova') && (
-        <WorldGuildDrawer
-          guild={economyRef.current.guild}
-          currentMinutes={economyRef.current.lastSimMinutes}
-          economyVersion={economyVersion}
-          onClose={() => setGuildDrawerOpen(false)}
-          onOpenAltinovaGuild={() => {
-            setGuildDrawerOpen(false);
-            setInitialLandmarkId('tavern');
-            setActiveCityId('altinova');
-          }}
-          className="fixed top-16 left-3 z-30"
-        />
-      )}
-
-      {/* Bottom-right Live Hex & Collective Region Environmental Inspector (Grid open OR hovering a Goblin Camp) */}
-      {!activeCity && (gridVisible || (!hoveredZone && hoveredCell?.campHere)) && (
-        <HexInspectorPanel
-          hoveredCell={hoveredCell}
-          activeCluster={activeCluster}
-          className="fixed bottom-3 right-3 z-20"
-        />
-      )}
-
-      {/* Ayarlar: her şeyi göster (izleyici modu) */}
-      {settingsOpen && (
-        <div className="fixed top-[5.5rem] left-3 z-40 w-[320px] rounded-lg border border-white/15 bg-[#12161b]/95 backdrop-blur-md p-3 text-xs text-slate-200 shadow-xl space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-100">Ayarlar</span>
-            <button type="button" onClick={() => setSettingsOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-              Kapat
-            </button>
-          </div>
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={godMode}
-              onChange={(e) => setGodMode(e.target.checked)}
-              className="mt-0.5 accent-fuchsia-400"
-            />
-            <span>
-              <span className="font-medium text-slate-100">Her şeyi göster (izleyici modu)</span>
-              <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
-                Kapalıyken yalnızca karakterinin bildikleri görünür: haritada sis, girmediğin şehirler kapalı,
-                tanışmadığın kişilerin portresi gizli, yalnızca tanık olduğun olaylar ve duyduğun söylentiler.
-              </span>
-            </span>
-          </label>
-          {!godMode && (
-            <div className="pt-2 border-t border-white/10 space-y-1.5">
-              <div className="text-[11px] text-slate-400">Deneme</div>
+          {!gridVisible && (
+            <>
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+              {showCityButton('altinova') && (
               <button
                 type="button"
                 onClick={() => {
-                  applyRegionMap(knowledge, mergedZones, economyRef.current);
-                  setKnowledgeVersion((v) => v + 1);
+                  goToCity('altinova');
                 }}
-                disabled={knowledge.charted.size > 0}
-                className="w-full rounded-md border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-left text-amber-100 hover:bg-amber-400/20 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="flex items-center gap-1.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                {knowledge.charted.size > 0 ? 'Bölge haritası sende' : 'Bölge haritası edin'}
-                <span className="block text-[10px] text-amber-200/60">
-                  Arazinin sisi kalkar; kamplar ve canlılar yine gizli kalır.
+                <Castle className="w-3.5 h-3.5" />
+                <span>Altınova</span>
+              </button>
+              )}
+              {showCityButton('yesilkoru') && (
+              <button
+                type="button"
+                onClick={() => {
+                  goToCity('yesilkoru');
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/35 text-emerald-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trees className="w-3.5 h-3.5" />
+                <span>Yeşilkoru</span>
+              </button>
+              )}
+              {showCityButton('camliyuva') && (
+              <button
+                type="button"
+                onClick={() => {
+                  goToCity('camliyuva');
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-orange-400/15 hover:bg-orange-400/25 border border-orange-400/35 text-orange-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <PawPrint className="w-3.5 h-3.5" />
+                <span>Çamlıyuva</span>
+              </button>
+              )}
+              {showCityButton('basakbuku') && (
+              <button
+                type="button"
+                onClick={() => {
+                  goToCity('basakbuku');
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-yellow-300/15 hover:bg-yellow-300/25 border border-yellow-300/35 text-yellow-100 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Wheat className="w-3.5 h-3.5" />
+                <span>Başakbükü</span>
+              </button>
+              )}
+              {showCityButton('sogutcay') && (
+              <button
+                type="button"
+                onClick={() => {
+                  goToCity('sogutcay');
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/35 text-sky-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Waves className="w-3.5 h-3.5" />
+                <span>Söğütçay</span>
+              </button>
+              )}
+              {showCityButton('goblin-ini') && (
+              <button
+                type="button"
+                onClick={() => {
+                  goToCity('goblin-ini');
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-red-500/15 hover:bg-red-500/25 border border-red-400/35 text-red-200 px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>Goblin İni</span>
+              </button>
+              )}
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => setGuildDrawerOpen((v) => !v)}
+                disabled={!godMode && knowledge.currentSettlement !== 'altinova'}
+                title={
+                  !godMode && knowledge.currentSettlement !== 'altinova'
+                    ? 'Lonca panosunu okumak için Altınova\'da olmalısın'
+                    : `Altınova Lonca Panosu ve ${economyRef.current.guild.parties.length} Maceracı Partisi`
+                }
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  guildDrawerOpen
+                    ? 'bg-amber-400/25 text-amber-100 border border-amber-400/50'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/35'
+                }`}
+              >
+                <Swords className="w-3.5 h-3.5" />
+                <span>Lonca</span>
+                <span className="font-mono tabular-nums text-[10px] text-amber-300">
+                  ({economyRef.current.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
                 </span>
               </button>
+            </>
+          )}
+
+          <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => applyZoomStep(zoom - 0.35)}
+              aria-label="Uzaklaştır"
+              className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono tabular-nums text-[11px] text-slate-300 min-w-[40px] text-center">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => applyZoomStep(zoom + 0.35)}
+              aria-label="Yakınlaştır"
+              className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            {zoom > 1 && (
+              <button
+                type="button"
+                onClick={() => applyZoomStep(1)}
+                aria-label="Yakınlaştırmayı sıfırla"
+                className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="h-4 w-px bg-white/15 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            title="Ayarlar"
+            className={`flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              settingsOpen ? 'bg-white/20 text-white' : 'text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            {godMode && <span className="text-[10px] text-fuchsia-300">· İzleyici</span>}
+          </button>
+
+          {gridVisible && (
+            <>
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+              <button
+                type="button"
+                onClick={() => setTool('brush')}
+                title="Fırça: Tıkla veya sürükleyerek seç / kaldır (Sağ tık: sil)"
+                className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  tool === 'brush'
+                    ? 'bg-white/20 text-white'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Paintbrush className="w-3.5 h-3.5" />
+                <span>Fırça</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTool('box')}
+                title="Alan: Dikdörtgen çizerek toplu seç (Alt/Sağ tık: toplu kaldır)"
+                className={`flex items-center gap-1 rounded-md px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  tool === 'box'
+                    ? 'bg-white/20 text-white'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <SquareDashedMousePointer className="w-3.5 h-3.5" />
+                <span>Alan</span>
+              </button>
+
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+              <span
+                className={`text-[11px] min-w-[54px] text-center whitespace-nowrap ${
+                  hoveredZone
+                    ? 'font-medium text-amber-300 px-1'
+                    : 'font-mono tabular-nums text-slate-300'
+                }`}
+              >
+                {hoveredZone ? hoveredZone.name : hoveredKey ?? '--,--'}
+              </span>
+
+              {totalSelectedCount > 0 && (
+                <>
+                  <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+                  <span className="text-amber-300 font-medium tabular-nums px-1 whitespace-nowrap">
+                    {totalSelectedCount} seçili
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={handleCopySelection}
+                    title="Seçili konumları kopyala"
+                    className="flex items-center gap-1 rounded-md bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/35 text-amber-200 px-2 py-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Kopyalandı</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Kopyala</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    title="Seçimi temizle"
+                    className="flex items-center justify-center rounded-md p-1 text-slate-300 hover:text-red-300 hover:bg-red-500/15 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Ayarlar: her şeyi göster (izleyici modu) */}
+        {settingsOpen && (
+          <div className="shrink-0 rounded-lg border border-white/15 bg-[#12161b] p-3 text-xs text-slate-200 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-100">Ayarlar</span>
+              <button type="button" onClick={() => setSettingsOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                Kapat
+              </button>
             </div>
-          )}
-        </div>
-      )}
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={godMode}
+                onChange={(e) => setGodMode(e.target.checked)}
+                className="mt-0.5 accent-fuchsia-400"
+              />
+              <span>
+                <span className="font-medium text-slate-100">Her şeyi göster (izleyici modu)</span>
+                <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
+                  Kapalıyken yalnızca karakterinin bildikleri görünür: haritada sis, girmediğin şehirler kapalı,
+                  tanışmadığın kişilerin portresi gizli, yalnızca tanık olduğun olaylar ve duyduğun söylentiler.
+                </span>
+              </span>
+            </label>
+            {adultMode && (
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={adultMode}
+                  onChange={(e) => {
+                    setAdultMode(e.target.checked);
+                    if (!e.target.checked) narratorSession.addLog('engine', '+18 modu kapatıldı.');
+                  }}
+                  className="mt-0.5 accent-rose-400"
+                />
+                <span>
+                  <span className="font-medium text-rose-200">+18 modu</span>
+                  <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
+                    Yetişkinler arası açık sahneler, femboy karakterler ve sert şiddet. Kapatınca gizlenir; yeniden açmak için gizli yolu kullan.
+                  </span>
+                </span>
+              </label>
+            )}
+            {!godMode && (
+              <div className="pt-2 border-t border-white/10 space-y-1.5">
+                <div className="text-[11px] text-slate-400">Deneme</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyRegionMap(knowledge, mergedZones, economyRef.current);
+                    setKnowledgeVersion((v) => v + 1);
+                  }}
+                  disabled={knowledge.charted.size > 0}
+                  className="w-full rounded-md border border-amber-400/35 bg-amber-400/10 px-2.5 py-1.5 text-left text-amber-100 hover:bg-amber-400/20 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  {knowledge.charted.size > 0 ? 'Bölge haritası sende' : 'Bölge haritası edin'}
+                  <span className="block text-[10px] text-amber-200/60">
+                    Arazinin sisi kalkar; kamplar ve canlılar yine gizli kalır.
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-      {/* Oyuncunun konumu ve yürüyüşü */}
-      {!activeCity && !gridVisible && (
-        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[min(92vw,520px)] rounded-lg border border-white/15 bg-[#12161b]/85 backdrop-blur-md px-3 py-1.5 text-[11px] text-slate-200 shadow-lg flex items-center gap-2.5">
-          <span className="font-semibold text-amber-200">Sen</span>
-          <span className="text-slate-300 truncate">
-            {(() => {
-              const z = mergedZones.find((zz) => zz.id === knowledge.currentZoneId);
-              const ph = pixelToHex(knowledge.x, knowledge.y);
-              const cellHere = ph ? hexEnv.cells.get(hexKey(ph.col, ph.row)) : undefined;
-              const here = z && isZoneKnown(knowledge, z) ? z.name : cellHere ? cellHere.terrainLabel : 'Açık arazi';
-              const act = activeActionRef.current;
-              if (!godMode && act) {
-                if (act.kind === 'walk') return `${here} · ${act.dirLabel} yönüne yürüyorsun · ${fmtDuration(act.elapsed)} · ${act.rolls} olay zarı`;
-                return `${here} · ${act.kind === 'sleep' ? 'uyuyorsun' : 'dinleniyorsun'} · ${fmtDuration(act.elapsed)} / ${fmtDuration(act.limit)}`;
-              }
-              if (!knowledge.travel) return `${here} · beklemede`;
-              const mins = travelMinutesLeft(knowledge.travel);
-              const h = Math.floor(mins / 60);
-              const m = Math.round(mins % 60);
-              return `${here} → ${knowledge.travel.destLabel} · ${h > 0 ? `${h} sa ` : ''}${m} dk yol`;
-            })()}
-          </span>
-          {!godMode && activeActionRef.current && (
-            <button
-              type="button"
-              onClick={() => finishAction('Kendin durdun.', false)}
-              className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
-            >
-              Dur
-            </button>
-          )}
-          {knowledge.travel && godMode && (
-            <button
-              type="button"
-              onClick={() => {
-                stopTravel(knowledge);
-                setKnowledgeVersion((v) => v + 1);
-              }}
-              className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
-            >
-              Dur
-            </button>
-          )}
-          {knowledge.travel && godMode && gameSpeed === 0 && (
-            <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
-          )}
-          {!godMode && !activeActionRef.current && (
-            <span className="text-slate-500 hidden sm:inline">Ne yapacağını anlatıcıya yaz (ör. “güneye yürüyorum”)</span>
-          )}
-        </div>
-      )}
+        {/* Oyuncunun konumu ve yürüyüşü */}
+        {!activeCity && !gridVisible && (
+          <div className="shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-3 py-1.5 text-[11px] text-slate-200 shadow-lg flex items-center gap-2.5">
+            <span className="font-semibold text-amber-200">Sen</span>
+            <span className="text-slate-300 truncate min-w-0 flex-1">
+              {(() => {
+                const z = mergedZones.find((zz) => zz.id === knowledge.currentZoneId);
+                const ph = pixelToHex(knowledge.x, knowledge.y);
+                const cellHere = ph ? hexEnv.cells.get(hexKey(ph.col, ph.row)) : undefined;
+                const here = z && isZoneKnown(knowledge, z) ? z.name : cellHere ? cellHere.terrainLabel : 'Açık arazi';
+                const act = activeActionRef.current;
+                if (!godMode && act) {
+                  if (act.kind === 'walk') return `${here} · ${act.dirLabel} yönüne yürüyorsun · ${fmtDuration(act.elapsed)} · ${act.rolls} olay zarı`;
+                  return `${here} · ${act.kind === 'sleep' ? 'uyuyorsun' : 'dinleniyorsun'} · ${fmtDuration(act.elapsed)} / ${fmtDuration(act.limit)}`;
+                }
+                if (!knowledge.travel) return `${here} · beklemede`;
+                const mins = travelMinutesLeft(knowledge.travel);
+                const h = Math.floor(mins / 60);
+                const m = Math.round(mins % 60);
+                return `${here} → ${knowledge.travel.destLabel} · ${h > 0 ? `${h} sa ` : ''}${m} dk yol`;
+              })()}
+            </span>
+            {!godMode && activeActionRef.current && (
+              <button
+                type="button"
+                onClick={() => finishAction('Kendin durdun.', false)}
+                className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
+              >
+                Dur
+              </button>
+            )}
+            {knowledge.travel && godMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopTravel(knowledge);
+                  setKnowledgeVersion((v) => v + 1);
+                }}
+                className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
+              >
+                Dur
+              </button>
+            )}
+            {knowledge.travel && godMode && gameSpeed === 0 && (
+              <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
+            )}
+            {!godMode && !activeActionRef.current && (
+              <span className="text-slate-500 hidden">Ne yapacağını anlatıcıya yaz (ör. “güneye yürüyorum”)</span>
+            )}
+          </div>
+        )}
 
-      {/* Full-viewport World Map Canvas */}
-      <div ref={stageRef} className="w-full h-full">
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishDrag}
-          onPointerCancel={() => finishDrag()}
-          onPointerLeave={() => {
-            setHoveredKey(null);
-            setHoveredZoneId(null);
-            setHoveredCampId(null);
-            setHoveredPartyId(null);
-            if (!boxDragRef.current) {
-              dragModeRef.current = null;
-              lastPointRef.current = null;
-              panDragRef.current = null;
+        {/* Parti: yoldaşlar (yalnızca oyuncu modunda) */}
+        {!godMode && gameReady && <PartyPanel />}
+
+        {/* Anlatıcı: oyuncu modunda eylemler buradan yazılır */}
+        {!godMode && gameReady && (() => {
+          const nb = narratorBox;
+          const floatNarr = nb.floating;
+          const nx = Math.max(0, Math.min(nb.x, window.innerWidth - 120));
+          const ny = Math.max(0, Math.min(nb.y, window.innerHeight - 40));
+          const opVar = { ['--anl-op' as string]: String(nb.op) };
+          return (
+          <div
+            ref={narratorBoxRef}
+            onPointerDown={handleNarratorPointerDown}
+            className={
+              floatNarr
+                ? 'fixed z-40 flex flex-col min-w-[300px] min-h-[220px] max-w-[96vw] max-h-[96vh] resize overflow-hidden'
+                : 'flex-1 min-h-0 flex flex-col'
             }
-          }}
-          onWheel={handleWheel}
-          onContextMenu={(e) => e.preventDefault()}
-          className={`block w-full h-full touch-none ${cursorClass}`}
-        />
-      </div>
+            style={floatNarr ? { ...opVar, left: nx, top: ny, width: nb.w, height: nb.h } : opVar}
+          >
+            {(
+              <div className="shrink-0 flex items-center gap-2 px-1 pb-1 text-[10px] text-slate-400">
+                <span
+                  onPointerDown={startNarratorDrag}
+                  title="Sürükleyerek taşı"
+                  className="flex items-center gap-1 rounded px-1 py-0.5 cursor-move touch-none hover:text-slate-200 hover:bg-white/10"
+                >
+                  <GripVertical className="w-3.5 h-3.5" /> Taşı
+                </span>
+                <label className="flex items-center gap-1.5 min-w-0" title="Arka plan opaklığı">
+                  <span className="whitespace-nowrap">Opaklık</span>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1}
+                    step={0.05}
+                    value={nb.op}
+                    onChange={(e) => setNarratorBox((b) => ({ ...b, op: Number(e.target.value) }))}
+                    className="w-20 accent-amber-400 cursor-pointer"
+                  />
+                  <span className="font-mono tabular-nums w-8">{Math.round(nb.op * 100)}%</span>
+                </label>
+                {floatNarr && (
+                  <button
+                    type="button"
+                    onClick={() => setNarratorBox((b) => ({ ...b, floating: false }))}
+                    title="Yan panele geri tak"
+                    className="ml-auto flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <PanelRightClose className="w-3.5 h-3.5" /> Yerine tak
+                  </button>
+                )}
+                {floatNarr && <span className="text-slate-500" title="Sağ alt köşeden boyutlandır">↘</span>}
+              </div>
+            )}
+          {/* Sahne: konuştuğun kişinin portresi ve karşına çıkanlar */}
+          <ScenePortraits now={displayedMinutes} />
+          <NarratorPanel
+            onSaveGame={async () => {
+              await saveGame('el');
+              await saveGame('oto');
+              return 'Kaydedildi.';
+            }}
+            onMainMenu={() => {
+              void saveGame('oto').finally(() => location.reload());
+            }}
+            character={characterRef.current}
+            timeRunning={timeRunning}
+            onAdvance={(m) => {
+              advanceBudgetRef.current += m;
+            }}
+            onAction={handleNarratorAction}
+            onDeeds={(deeds) => {
+              for (const n of reactToDeeds(deeds, gameMinutesRef.current, characterRef.current)) narratorSession.engineNote(n);
+              for (const n of applyDeedsToWorld(deeds, {
+                k: knowledgeRef.current!,
+                economy: economyRef.current,
+                zones: mergedZones,
+                character: characterRef.current,
+                minutes: gameMinutesRef.current,
+              }))
+                narratorSession.engineNote(n);
+            }}
+            onMemories={(ms) => {
+              const k = knowledgeRef.current!;
+              for (const m of ms) {
+                // Yalnızca şu an yanındaki ya da burada bulunan biri hatırlayabilir
+                const c = findCompanion(m.kisi, partyMembers());
+                const key =
+                  (c ? (c.residentId ?? c.id) : null) ??
+                  findPersonHere(k, economyRef.current, m.kisi)?.id ??
+                  companionTargetHere(k, economyRef.current, m.kisi)?.companion?.id ??
+                  null;
+                if (key) addMemory(key, m.ozet, gameMinutesRef.current, m.onem);
+              }
+            }}
+            encounter={getEncounter()}
+            now={displayedMinutes}
+            getBrief={() =>
+              buildPlayerBrief({
+                k: knowledgeRef.current!,
+                economy: economyRef.current,
+                env: hexEnvRef.current,
+                zones: mergedZones,
+                character: characterRef.current,
+                minutes: gameMinutesRef.current,
+                encounter: getEncounter(),
+              })
+            }
+            className={`bg-[rgba(18,22,27,var(--anl-op))]! ${nb.op < 0.9 ? 'backdrop-blur-none!' : ''} flex-1 min-h-0 w-full!`}
+          />
+          </div>
+          );
+        })()}
 
-      {/* Anlatıcı: oyuncu modunda eylemler buradan yazılır */}
+        {/* Dünya olayları (yan panelin altında) */}
+        {/* Başlığından sürüklenip haritanın istenen yerine bırakılabilir; yan panele bırakınca geri takılır */}
+        {(
+          <div
+            ref={eventsBoxRef}
+            className={eventsPos ? 'fixed z-40' : 'shrink-0'}
+            style={eventsPos ? (() => { const p = clampEventsPos(eventsPos.x, eventsPos.y); return { left: p.x, top: p.y }; })() : undefined}
+          >
+            <WorldEventsPanel
+              key={godMode ? 'izleyici' : 'oyuncu'}
+              events={godMode ? economyRef.current.events : knowledge.journal}
+              economyVersion={economyVersion + knowledgeVersion * 100000}
+              onSelectSettlement={(id) => goToCity(id)}
+              className={eventsPos ? '' : 'w-full! max-w-none!'}
+              onDragStart={startEventsDrag}
+              floating={!!eventsPos}
+              onDock={() => setEventsPos(null)}
+            />
+          </div>
+        )}
+
+      </aside>
+
+      {/* Karakter oluşturma / devam ekranı */}
       {!godMode && !gameReady && (
         <StartScreen
           onContinue={() => setGameReady(true)}
@@ -2115,39 +2700,6 @@ export default function App() {
             characterRef.current = c;
             setGameReady(true);
           }}
-        />
-      )}
-
-      {!godMode && gameReady && (
-        <NarratorPanel
-          onSaveGame={async () => {
-            await saveGame('el');
-            await saveGame('oto');
-            return 'Kaydedildi.';
-          }}
-          onMainMenu={() => {
-            void saveGame('oto').finally(() => location.reload());
-          }}
-          character={characterRef.current}
-          timeRunning={timeRunning}
-          onAdvance={(m) => {
-            advanceBudgetRef.current += m;
-          }}
-          onAction={handleNarratorAction}
-          encounter={getEncounter()}
-          now={displayedMinutes}
-          getBrief={() =>
-            buildPlayerBrief({
-              k: knowledgeRef.current!,
-              economy: economyRef.current,
-              env: hexEnvRef.current,
-              zones: mergedZones,
-              character: characterRef.current,
-              minutes: gameMinutesRef.current,
-              encounter: getEncounter(),
-            })
-          }
-          className={activeCity ? 'fixed left-3 bottom-3 z-40 max-h-[62vh]' : 'fixed right-3 top-14 bottom-14 z-30'}
         />
       )}
 

@@ -36,7 +36,14 @@ export type RumorTopic =
   | 'fish'
   | 'adventurer_death'
   | 'party_feat'
-  | 'party_split';
+  | 'party_split'
+  // Oyuncunun yaptıkları (actor: dışarıdan görünüşü)
+  | 'stranger_good'
+  | 'stranger_bad'
+  | 'stranger_goblins'
+  | 'stranger_beast'
+  | 'stranger_rescue'
+  | 'stranger_quest';
 
 export interface RumorHeard {
   /** Bu yerleşimde duyulduğu oyun dakikası */
@@ -57,6 +64,10 @@ export interface Rumor {
   subjectId?: string;
   /** Olayın yeri, insan diliyle */
   place?: string;
+  /** Söylentinin öznesi (oyuncunun eylemlerinde: görünüşü ya da adı) */
+  actor?: string;
+  /** Söylentinin ayrıntısı (ör. yapılan iyilik) */
+  what?: string;
   heard: Partial<Record<SettlementId, RumorHeard>>;
 }
 
@@ -67,6 +78,8 @@ export interface RumorInput {
   truthCount?: number;
   subjectId?: string;
   place?: string;
+  actor?: string;
+  what?: string;
   lifeDays?: number;
 }
 
@@ -116,6 +129,8 @@ export function addRumor(state: WorldEconomyState, input: RumorInput): Rumor {
     if (same) {
       same.truthCount = input.truthCount ?? same.truthCount;
       same.place = input.place ?? same.place;
+      same.actor = input.actor ?? same.actor;
+      same.what = input.what ?? same.what;
       same.expiresAt = input.at + life;
       // Yeni gelişme: haber kaynağından yeniden yayılır
       same.heard = { [origin]: { at: input.at, hops: 0 } };
@@ -132,6 +147,8 @@ export function addRumor(state: WorldEconomyState, input: RumorInput): Rumor {
     truthCount: input.truthCount,
     subjectId: input.subjectId,
     place: input.place,
+    actor: input.actor,
+    what: input.what,
     heard: { [origin]: { at: input.at, hops: 0 } },
   };
   rumors.unshift(rumor);
@@ -272,6 +289,30 @@ function rumorText(r: Rumor, hops: number, n: number | undefined): string {
         : `${place} dağılmış; üyeleri handa yeni parti arıyor.`;
     case 'refugees':
       return `${place} köylüleri evlerini bırakıp şehre kaçıyormuş.`;
+    case 'stranger_good': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} diye biri dolaşıyormuş; yoksula yardım eden, sözünü tutan biriymiş.` : `${locative(place)} ${who} ${r.what ?? 'birine yardım etmiş'}.`;
+    }
+    case 'stranger_bad': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} diye birinden uzak durmak gerekiyormuş; elinden kaza çıkarmış.` : `${locative(place)} ${who} ${r.what ?? 'sorun çıkarmış'}; dikkatli olmak lazım.`;
+    }
+    case 'stranger_goblins': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} tek başına ${many} goblini kılıçtan geçirmiş!` : `${place} tarafında ${who} ${many} goblin öldürmüş.`;
+    }
+    case 'stranger_beast': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} çıplak elle koca bir yırtıcıyı yere sermiş!` : `${place} tarafında ${who} ${r.what ?? 'bir yırtıcıyı öldürmüş'}.`;
+    }
+    case 'stranger_rescue': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} goblin kampına dalıp ${many} esiri kurtarmış; kahraman diyorlar.` : `${who} ${place} kampından ${many} esiri kurtarıp getirmiş.`;
+    }
+    case 'stranger_quest': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `${who} diye biri iş bitiriciymiş; ne iş verseniz yaparmış.` : `${locative(place)} ${who} ${r.what ?? 'birinin derdine çare olmuş'}.`;
+    }
   }
 }
 

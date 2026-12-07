@@ -40,6 +40,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
   const base = useMemo(() => createStartingCharacter(), []);
   const [name, setName] = useState(base.name);
   const [appearance, setAppearance] = useState(base.appearance);
+  const [gender, setGender] = useState<'erkek' | 'kadın'>('erkek');
   const [pastLife, setPastLife] = useState('');
   const [ab, setAb] = useState<Record<AbilityId, number>>({ ...base.abilities });
   const spent = ABILITY_IDS.reduce((s, id) => s + COST[ab[id]], 0);
@@ -56,6 +57,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
     const c = createStartingCharacter();
     c.name = name.trim() || base.name;
     c.appearance = appearance.trim() || base.appearance;
+    c.gender = gender;
     c.abilities = { ...ab };
     c.maxHp = 10 + abilityMod(ab.dayaniklilik);
     c.hp = c.maxHp;
@@ -137,6 +139,22 @@ export function StartScreen({ onStart, onContinue }: Props) {
                 ))}
               </span>
             </label>
+            <div className="flex items-center gap-2">
+              <span className="text-slate-400">Cinsiyetin</span>
+              {(['erkek', 'kadın'] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setGender(g)}
+                  className={`rounded border px-2 py-0.5 capitalize cursor-pointer ${
+                    gender === g ? 'border-amber-300/60 bg-amber-400/15 text-amber-100' : 'border-white/15 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {g}
+                </button>
+              ))}
+              <span className="text-[10px] text-slate-500">(yoldaşların romantik ilgisini etkiler)</span>
+            </div>
             <label className="block">
               <span className="text-slate-400">Görünüşün</span>
               <textarea

@@ -208,7 +208,7 @@ const HOW_TEXT: Record<string, string> = {
 function stepSuccession(state: WorldEconomyState, now: number, cal: GameCalendarState, ctx: PoliticsContext) {
   for (const c of SETTLEMENT_CONTENT) {
     const rec = state.rulers?.[c.id];
-    if (!rec || !isAway(state, rec.id)) continue;
+    if (!rec || !isAway(state, rec.id) || state.withPlayer?.[rec.id]) continue;
     const next = chooseSuccessor(state, c.id, rec.id, cal.year, ctx.rand);
     if (!next) continue;
     const oldAddress = rec.address;

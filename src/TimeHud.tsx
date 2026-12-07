@@ -56,7 +56,7 @@ export function TimeHud({
       className={`flex items-center gap-2 rounded-lg bg-[#12161b]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 text-xs text-slate-100 shadow-lg ${className}`}
     >
       {/* Calendar & Clock Metadata (unboxed text with typographic separators, tabular numerals) */}
-      <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
         <PhaseIcon className={`w-3.5 h-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
         <span className="font-mono tabular-nums font-medium text-slate-100">
           {calendar.year}. Yıl

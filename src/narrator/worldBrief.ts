@@ -8,6 +8,9 @@ import { describeCharacter, type PlayerCharacter } from './character';
 import { describeEncounter, type Encounter } from './combat';
 import { describeTown } from './town';
 import { describeMarket } from './trade';
+import { describeParty } from './party';
+import { describeBoard, describePlayerQuests } from './quests';
+import { describeGuild } from './guildPlayer';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -123,6 +126,12 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     .filter((c) => k.knownCamps.has(c.id) && Math.hypot(c.x - k.x, c.y - k.y) <= SIGHT_PX)
     .map((c) => `${c.name} (${directionLabel(c.x - k.x, c.y - k.y)}, ~${fmtKm(km(Math.hypot(c.x - k.x, c.y - k.y)))})`);
   if (camps.length) lines.push(`GÖRÜLEN GOBLİN KAMPLARI: ${camps.join('; ')}.`);
+  const raidable = economy.goblinCamps.filter((c) => k.knownCamps.has(c.id) && Math.hypot(c.x - k.x, c.y - k.y) * KM_PER_PX <= 1.5);
+  if (raidable.length && !character.captive) {
+    lines.push(
+      `KAMPA YAKINSIN: ${raidable.map((c) => `${c.name} (nöbetçiler ve çadırlar seçiliyor${c.captives > 0 ? ', kafeslerde esirler var' : ''})`).join('; ')}. Saldırmak için "baskin" (tur), esirleri gizlice kurtarmak için "siz" eylemi.`
+    );
+  }
 
   // Bilinen yerleşimler (yön ve kuş uçuşu mesafe)
   const known = zones
@@ -138,6 +147,11 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
 
   for (const l of describeTown(k, economy, minutes)) lines.push(l);
   if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
+  for (const l of describeBoard(k, economy)) lines.push(l);
+  for (const l of describeGuild(k, economy)) lines.push(l);
+  for (const l of describePlayerQuests(economy, minutes)) lines.push(l);
+
+  for (const l of describeParty(k, character, minutes)) lines.push(l);
 
   if (encounter) lines.push(describeEncounter(encounter));
 

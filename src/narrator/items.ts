@@ -7,7 +7,7 @@ import type { GoodId } from '../economySimulation';
  * `price` normal zamandaki bakır fiyatıdır; yerleşimin o malın fiyat endeksi (`good`) ile çarpılır.
  */
 
-export type ItemKind = 'yiyecek' | 'icecek' | 'giysi' | 'silah' | 'alet' | 'doga';
+export type ItemKind = 'yiyecek' | 'icecek' | 'giysi' | 'silah' | 'alet' | 'doga' | 'zirh' | 'sifa' | 'konak';
 
 export interface ItemDef {
   name: string;
@@ -26,6 +26,12 @@ export interface ItemDef {
   noBuy?: boolean;
   /** Yerinde tüketilen hizmet (sıcak yemek, bira): envantere girmez */
   service?: boolean;
+  /** Zırh: zırh sınıfına katkı */
+  ac?: number;
+  /** Kullanılınca iyileştirir: [zar adedi, zar yüzü, sabit] */
+  heal?: [number, number, number];
+  /** Handa bir gecelik oda (hizmet) */
+  lodging?: boolean;
 }
 
 export const ITEMS: ItemDef[] = [
@@ -59,7 +65,23 @@ export const ITEMS: ItemDef[] = [
   // Silah
   { name: 'bir av bıçağı', keys: ['bicak', 'hancer'], kind: 'silah', good: 'demir', price: 180, dmg: [1, 4] },
   { name: 'bir mızrak', keys: ['mizrak'], kind: 'silah', good: 'demir', price: 250, dmg: [1, 6] },
-  { name: 'bir kısa kılıç', keys: ['kilic'], kind: 'silah', good: 'demir', price: 800, dmg: [1, 6] },
+  { name: 'bir kısa kılıç', keys: ['kilic'], kind: 'silah', good: 'demir', price: 800, dmg: [1, 8] },
+  { name: 'bir savaş baltası', keys: ['balta'], kind: 'silah', good: 'demir', price: 450, dmg: [1, 8] },
+
+  // Zırh (satın alınınca giyilir; en iyisi geçerli)
+  { name: 'kalın deri bir yelek', keys: ['deri zirh', 'yelek', 'zirh'], kind: 'zirh', good: 'ozel', price: 300, ac: 2 },
+  { name: 'pullu bir zırh yeleği', keys: ['pullu', 'zincir', 'demir zirh'], kind: 'zirh', good: 'demir', price: 1200, ac: 4 },
+
+  // Şifa (şifahane, pazar)
+  { name: 'temiz sargı bezi', keys: ['sargi', 'bez', 'bandaj'], kind: 'sifa', good: 'ozel', price: 15, heal: [1, 4, 1] },
+  { name: 'bir kavanoz şifalı merhem', keys: ['merhem', 'ilac', 'iksir'], kind: 'sifa', good: 'ozel', price: 60, heal: [2, 4, 2] },
+  { name: 'şifacı bakımı', keys: ['bakim', 'tedavi', 'sifaci', 'pansuman', 'yara'], kind: 'sifa', good: 'ozel', price: 40, heal: [3, 6, 3], service: true },
+
+  // Han
+  { name: 'handa bir gecelik oda', keys: ['oda', 'yatak', 'konak', 'gecelik'], kind: 'konak', good: 'odun', price: 20, service: true, lodging: true },
+
+  // Lonca için (pazarda satılmaz)
+  { name: 'bir demet şifalı ot', keys: ['sifali ot', 'ot demeti', 'demet'], kind: 'doga', good: 'ozel', price: 12, noBuy: true },
 ];
 
 export const EMPTY_WATERSKIN = 'deri bir su tulumu (boş)';

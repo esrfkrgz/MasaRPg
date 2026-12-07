@@ -485,10 +485,28 @@ export interface WorldEconomyState {
   npcTravel?: Record<string, NpcTrip>;
   /** Oyuncunun her yerleşimdeki ünü (-100..100) */
   reputation?: Partial<Record<SettlementId, number>>;
+  /** Oyuncunun partisinde yolculuk eden sakinler (id → katılma anı): simülasyonda "yolda" sayılır */
+  withPlayer?: Record<string, number>;
+  /** Oyuncunun loncadaki kaydı (narrator/guildPlayer.ts) */
+  playerGuild?: PlayerGuildState;
   /** Yerleşimin büyüme/gerileme eğilimi: art arda iyi ve kötü gün sayıları */
   /** Yaşayan doğa: küçük av, balık, efsane hayvanlar, orman yangını (bkz. natureLife.ts) */
   nature?: NatureState;
   settlementTrend?: Partial<Record<SettlementId, { good: number; bad: number }>>;
+}
+
+/** Oyuncunun Maceracılar Loncası kaydı */
+export interface PlayerGuildState {
+  registered: boolean;
+  rank: 'C' | 'B' | 'A';
+  completed: number;
+  /** Oyuncunun üstlendiği lonca ilanı */
+  activeQuestId?: number;
+  /** İlan için yapılanlar: hedefe varıldı, ot toplandı, yırtıcı öldürüldü */
+  reachedTarget?: boolean;
+  herbs?: number;
+  slain?: number;
+  takenAt?: number;
 }
 
 interface SettlementEconomyConfig {
@@ -1050,7 +1068,7 @@ function formatCargoTimestamp(minutes: number): string {
   return `${cal.year}. Yıl · ${cal.day}. Gün · ${cal.formattedTime}`;
 }
 
-function pushWorldEvent(
+export function pushWorldEvent(
   state: WorldEconomyState,
   kind: WorldEventKind,
   atMinutes: number,
@@ -2747,6 +2765,45 @@ function onCampDestroyed(state: WorldEconomyState, camp: GoblinCampState, at: nu
     subjectId: `cleared:${camp.id}`,
     place: camp.regionLabel,
   });
+}
+
+/** Oyuncu (ya da partisi) bir kampı dağıttı: kamp kalkar, esirler evine döner, haber yayılır. */
+export function destroyGoblinCampByPlayer(state: WorldEconomyState, campId: number, label: string): string | null {
+  const idx = state.goblinCamps.findIndex((c) => c.id === campId);
+  if (idx === -1) return null;
+  const [removed] = state.goblinCamps.splice(idx, 1);
+  const lair = state.settlements['goblin-ini'];
+  lair.aggression = clamp(lair.aggression + 5, 0, 100);
+  const note = returnRescuedCaptives(state, removed, state.lastSimMinutes, label);
+  pushWorldEvent(
+    state,
+    'civic',
+    state.lastSimMinutes,
+    `${removed.name} kampı dağıtıldı`,
+    `${label} ${removed.regionLabel} çevresindeki ${removed.name} kampını dağıttı.${note ? ` ${note}` : ''}`,
+    removed.nearestCityId
+  );
+  return note;
+}
+
+/** Kamptan birkaç esir kurtarıldı: evlerine döner. Kurtarılan sayıyı döndürür. */
+export function rescueCampCaptives(state: WorldEconomyState, campId: number, n: number, label: string): number {
+  const camp = state.goblinCamps.find((c) => c.id === campId);
+  if (!camp || camp.captives <= 0 || n <= 0) return 0;
+  const k = Math.min(camp.captives, Math.round(n));
+  camp.captives -= k;
+  const hub = state.settlements[camp.nearestCityId];
+  hub.population = Math.min(hub.maxPopulation + 12, hub.population + k);
+  hub.happiness = clamp(hub.happiness + k * 1.4, 18, 97);
+  pushWorldEvent(
+    state,
+    'civic',
+    state.lastSimMinutes,
+    `${SETTLEMENT_NAMES[camp.nearestCityId]} kurtarılan esirlerini karşıladı`,
+    `${label} ${camp.name} kampından ${k} esiri kurtardı; evlerine döndüler.`,
+    camp.nearestCityId
+  );
+  return k;
 }
 
 function pickFreeCampName(state: WorldEconomyState, extraTaken: readonly GoblinCampState[], seed: number): string {

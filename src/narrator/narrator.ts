@@ -2,6 +2,9 @@ import { ABILITY_IDS } from './character';
 import { normalizeAbility, type DiceRequest } from './dice';
 import { chat, samplingOptions, type ChatMessage, type NarratorSettings } from './ollama';
 import { parseAction, type NarratorAction } from './actions';
+import { DEED_IDS, type Deed } from './companions';
+import { ROMANCE_LEVELS, TALK_TOPICS, parseDeeds } from './party';
+import { ADULT_PROMPT, isAdultMode } from './adultMode';
 
 /**
  * Anlatıcı: oyuncunun eylemini, motorun verdiği durum özetiyle birlikte yerel modele gönderir.
@@ -72,6 +75,42 @@ TİCARET
 - Gündelik iş: {"tur": "calis", "dakika": 60–480}. Yalnızca işe koyulmayı anlat; kazancı motor bildirir.
 - Parası yetmezse satıcı vermez; bunu motor söyler.
 
+PARTİ VE YOLDAŞLAR
+- DURUM'da "PARTİ" varsa yanında yoldaşlar var. Onları kişiliklerine, ruh hâllerine, sana bakışlarına ve "rol notu"na göre konuştur; her biri kendi kararını verir, oyuncuya her zaman katılmaz, itiraz eder, kendi isteğini söyler. Rol notundakileri ve öğrenilmemiş sırları açıkça söyletme.
+- Yoldaşlar sahnede canlı olsun: arada bir kendiliğinden bir laf, bir bakış, bir şaka, bir şikâyet. Ama oyuncunun adına karar vermesinler.
+- Yoldaşlar arasındaki ilişkiler ("YOLDAŞLARIN ARASINDA") davranışlarına yansısın.
+- Bir yoldaşla ya da adayla bir şey yapmak için şu eylemler (sonucu motor hesaplar; yalnızca girişimi anlat, "gecenDakika" 0):
+  - Birini partiye çağırmak: {"tur": "davet", "kisi": "kimliği"}
+  - Partideki biriyle anlamlı bir konuşma: {"tur": "yoldas", "kisi": "kimliği", "konu": şunlardan biri: ${TALK_TOPICS.join(', ')}}
+    sohbet = tanışma, hoşbeş; gecmis = geçmişini sormak; dert = korkusunu, isteğini, kırgınlığını sormak; teselli; hediye (esya alanına eşyanın adı); pay (adet alanına bakır cinsinden para); ozur; elestir = davranışını eleştirmek, ikna etmek; istek_kabul / istek_ret = isteğine evet / hayır; gorev = derdinde yardım sözü vermek; azat = esiri azat etmek; coklu = (yalnızca +18 modunda) sevgiliye çoklu ilişkiyi sormak; kov = partiden göndermek.
+  - Bir esiri sahibinden satın almak: {"tur": "al", "kisi": "esirin kimliği", "esya": "esir", "adet": 1, "pazarlik": true|false}. Fiyatı ve sonucu motor bildirir.
+- Bu dünyada kölelik yasaldır ve çoğu kişi bunu olağan sayar; ama esirler de kendi duyguları ve iradesi olan insanlardır. Bir esir "hayır" diyemediği için onunla romantik bir ilişki olmaz; motor bunu reddeder.
+  - Romantik yakınlaşma: {"tur": "yaklas", "kisi": "kimliği", "seviye": şunlardan biri: ${ROMANCE_LEVELS.join(', ')}}
+    iltifat; flort; itiraf = duygularını açmak; opucuk; yakinlik = baş başa bir gece; soz = birbirine bağlanmak. Karşı taraf kabul edip etmeyeceğine kendisi karar verir (motor bildirir); "hayır"ı her zaman geçerlidir.
+- Romantik sahneler: herkes yetişkindir. Yalnızca motorun bildirdiği basamağa kadar anlat. "yakinlik" kabul edilirse sahne kararır: dokunuşu ve duyguyu kısaca anlat, cinsel ayrıntıya girme, sonra sabaha geç.
+- Partide olmayan biri partiye kendiliğinden katılmaz; katılıp katılmadığını motor söyler.
+
+İŞLER, LONCA VE GOBLİN KAMPLARI (sonucu motor hesaplar; yalnızca girişimi anlat, "gecenDakika" 0)
+- Bir kişinin derdini (DURUM'da "derdi [iş N]") ya da panodaki bir ilanı üstlenmek: {"tur": "gorev", "islem": "kabul", "id": "N"}. Kişi güvenmiyorsa motor reddeder.
+- Üstlenilen iş için emek vermek: {"tur": "gorev", "islem": "ugras", "id": "N", "dakika": 60–480}. Motor zarı atar; işin nerede yapılacağı "ÜSTLENDİĞİN İŞLER"de yazar.
+- İşi bitirip kişiye haber vermek ve ödülü almak: {"tur": "gorev", "islem": "teslim", "id": "N"} (kişinin yanında olmalı). Vazgeçmek: "islem": "birak".
+- Maceracılar Loncası (Altınova'daki handa): kaydolmak {"tur": "lonca", "islem": "kayit"}; ilan almak {"tur": "lonca", "islem": "al", "id": "N"}; ilanı teslim etmek "teslim"; goblin kulaklarını ödüle çevirmek "kulak"; ilan için şifalı ot toplamak "topla"; bırakmak "birak".
+- Bilinen bir goblin kampına saldırmak: {"tur": "baskin", "yer": "kampın adı"}; gizlice sızıp esirleri kurtarmak: {"tur": "siz", "yer": "kampın adı"}. Yalnızca DURUM'da "KAMPA YAKINSIN" varsa.
+- Sargı ya da merhemle yara sarmak: {"tur": "kullan", "esya": "eşyanın adı"}. Handa oda tutmak: {"tur": "al", "esya": "handa bir gecelik oda"}; şifahanede tedavi: {"tur": "al", "esya": "şifacı bakımı"}.
+- Ödül, para, ün, deneyim ve seviyeyi YALNIZCA motor verir; sen uydurma. Motor "SEVİYE ATLADIN" ya da "ÜN" derse bunu anlatıya yansıt.
+
+ESARET
+DURUM'da "ESİRSİN" yazıyorsa karakter goblinlerin elinde, elleri bağlı. Yalnızca kaçmayı denemek ({"tur": "kac"}), goblinlerle konuşmak ({"tur": "konus"}), dinlenmek ya da beklemek mümkün. Kurtuluşu motor bildirir.
+
+DAVRANIŞ ("davranis" alanı)
+Her yanıtta oyuncunun BU TURDA yaptığı şeyin ahlaki niteliğini, şu listeden 0–3 etiketle yaz: ${DEED_IDS.join(', ')}.
+Davranışlar yalnızca yoldaşları değil, yerleşimde ya da yakınındaysan tanıkları da etkiler: ünün değişir ve söylenti yayılır. Yalnızca açıkça olanı yaz (birine yardım ettiyse "yardim", yalan söylediyse "yalan", teslim olan düşmanı öldürdüyse "acimasizlik", tehlikeye atıldıysa "cesaret", dostlarını bırakıp kaçtıysa "korkaklik" gibi). Sıradan eylemlerde boş liste []. Yoldaşlar bunlara kendi değerlerine göre tepki verir; tepkiyi motor bildirir.
+
+HAFIZA ("anilar" alanı)
+- Kişilerin ve yoldaşların DURUM'da "seninle ilgili hatırladıkları" vardır. Bunlar yalnızca o kişinin anılarıdır: başka biri onları bilmez, sen de başkasının ağzından söyletme.
+- Karakterler bu anılara uygun düştüğünde kendiliğinden atıf yapsın: verilen bir sözü hatırlatsın, eski bir iyiliği ya da kırgınlığı ansın, geçen konuşmada söyleneni hatırlasın. Her turda değil; doğal düştüğünde.
+- Bu turda biri oyuncuyla ilgili hatırlamaya değer bir şey yaşadıysa "anilar" alanına yaz: {"kisi": "kimliği", "ozet": "tek cümlelik özet, o kişinin gözünden", "onem": 1–5}. Örnekler: oyuncunun verdiği bir söz (4), anlattığı bir sır (3), bir iyilik ya da hakaret (3), duygusal bir an (4), sıradan ama kişisel bir sohbet konusu (1–2). Sıradan turlarda boş liste []. Motorun zaten bildirdiği şeyleri (zar sonuçları, partiye katılma) tekrar yazma.
+
 BEDEN
 DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
 
@@ -86,7 +125,7 @@ AÇILIŞ
 
 YANIT BİÇİMİ
 Yalnızca şu JSON'u döndür, başka hiçbir şey yazma:
-{"anlati": "anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem, "secenekler": ["...", "..."]}`;
+{"anlati": "anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem, "secenekler": ["...", "..."], "davranis": [], "anilar": []}`;
 
 export interface NarratorTurn {
   narration: string;
@@ -94,6 +133,10 @@ export interface NarratorTurn {
   dice: DiceRequest | null;
   action: NarratorAction | null;
   options: string[];
+  /** Oyuncunun bu turdaki davranışı (yoldaşlar tepki verir) */
+  deeds: Deed[];
+  /** Anlatıcının bu turdan çıkardığı kişisel anılar */
+  memories: { kisi: string; ozet: string; onem: number }[];
   thinking: string;
   durationMs: number;
   raw: string;
@@ -200,7 +243,7 @@ function extractJson(text: string): Record<string, unknown> | null {
 
 export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
   const obj = extractJson(raw);
-  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null, options: [] };
+  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null, options: [], deeds: [], memories: [] };
   const narration = String(obj.anlati ?? obj.anlatı ?? obj.narration ?? '').trim() || '(Anlatıcı sessiz kaldı.)';
   let minutes = Number(obj.gecenDakika ?? obj.gecen_dakika ?? obj.dakika ?? 1);
   if (!Number.isFinite(minutes)) minutes = 1;
@@ -221,7 +264,16 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
   const options = Array.isArray(rawOpts)
     ? rawOpts.map((o) => String(o ?? '').trim()).filter((o) => o.length > 1 && o.length < 140).slice(0, 4)
     : [];
-  return { narration, minutes, dice, action, options: dice ? [] : options };
+  const deeds = parseDeeds(obj.davranis ?? obj.davranış);
+  const rawMem = obj.anilar ?? obj.anılar ?? obj.hafiza;
+  const memories = Array.isArray(rawMem)
+    ? rawMem
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+        .map((m) => ({ kisi: String(m.kisi ?? '').trim(), ozet: String(m.ozet ?? m.özet ?? '').trim(), onem: Number(m.onem ?? m.önem ?? 2) || 2 }))
+        .filter((m) => m.kisi && m.ozet.length > 3)
+        .slice(0, 4)
+    : [];
+  return { narration, minutes, dice, action, options: dice ? [] : options, deeds, memories };
 }
 
 /** Yanıt şeması: Ollama modeli bu biçimin dışına çıkamaz (düşünme kapalıyken de alanlar sağlam gelir). */
@@ -250,7 +302,12 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan'] },
+            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla'] },
+            id: { type: 'string' },
+            cevap: { type: 'string', enum: ['kabul', 'ret'] },
+            konu: { type: 'string', enum: [...TALK_TOPICS] },
+            seviye: { type: 'string', enum: [...ROMANCE_LEVELS] },
             yon: { type: 'string' },
             dakika: { type: ['integer', 'null'] },
             hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },
@@ -266,8 +323,17 @@ const REPLY_SCHEMA = {
       ],
     },
     secenekler: { type: 'array', items: { type: 'string' } },
+    davranis: { type: 'array', items: { type: 'string', enum: [...DEED_IDS] } },
+    anilar: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { kisi: { type: 'string' }, ozet: { type: 'string' }, onem: { type: 'integer', minimum: 1, maximum: 5 } },
+        required: ['kisi', 'ozet', 'onem'],
+      },
+    },
   },
-  required: ['anlati', 'gecenDakika', 'zar', 'eylem', 'secenekler'],
+  required: ['anlati', 'gecenDakika', 'zar', 'eylem', 'secenekler', 'davranis', 'anilar'],
 };
 
 export async function runNarratorTurn(
@@ -282,6 +348,7 @@ export async function runNarratorTurn(
 ): Promise<NarratorTurn> {
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
+    ...(isAdultMode() ? [{ role: 'system' as const, content: ADULT_PROMPT }] : []),
     ...(summary
       ? [{ role: 'system' as const, content: `ŞİMDİYE KADAR OLANLARIN ÖZETİ (aşağıdaki konuşmadan önce):
 ${summary}` }]

@@ -8,7 +8,15 @@ import { abilityMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, foldText, itemByName } from './items';
 import { directionLabel } from './worldBrief';
+import { onCombatEnded, ROMANCE_LEVELS, TALK_TOPICS, type RomanceLevel, type TalkTopic } from './party';
+import type { QuestOp } from './quests';
+import type { GuildOp } from './guildPlayer';
+import { afterCombat } from './playerWorld';
+import { destroyGoblinCampByPlayer, rescueCampCaptives } from '../economySimulation';
+import { addRumor } from '../rumorNetwork';
+import { canCarry, carryLimit, gainXp, noteAbilityUse, rollBonus } from './character';
 import {
+  campRaidEncounter,
   beastEncounter,
   goblinEncounter,
   patrolEncounter,
@@ -50,7 +58,16 @@ export type NarratorAction =
   | { tur: 'konus'; kisi?: string; tutum?: 'olumlu' | 'olumsuz' | 'notr' }
   | { tur: 'mekan'; yer: string }
   | { tur: 'al' | 'sat'; esya: string; adet: number; pazarlik: boolean; kisi?: string }
-  | { tur: 'calis'; dakika: number };
+  | { tur: 'calis'; dakika: number }
+  | { tur: 'davet'; kisi: string }
+  | { tur: 'yoldas'; kisi: string; konu: TalkTopic; esya?: string; adet?: number }
+  | { tur: 'yaklas'; kisi: string; seviye: RomanceLevel }
+  | { tur: 'teklif'; cevap: 'kabul' | 'ret' }
+  | { tur: 'gorev'; islem: QuestOp; id?: string; dakika: number | null }
+  | { tur: 'lonca'; islem: GuildOp; id?: string }
+  | { tur: 'baskin'; hedef?: string }
+  | { tur: 'siz'; hedef?: string }
+  | { tur: 'kullan'; esya: string };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -133,6 +150,51 @@ export function parseAction(raw: unknown): NarratorAction | null {
   const dk = Number(o.dakika ?? o.sure);
   const minutes = Number.isFinite(dk) && dk > 0 ? Math.round(dk) : null;
   if (tur.startsWith('mekan') || (tur === 'git' && o.yer)) return { tur: 'mekan', yer: String(o.yer ?? '') };
+  if (tur.startsWith('davet') || tur.startsWith('katil')) return { tur: 'davet', kisi: String(o.kisi ?? '') };
+  if (tur.startsWith('yoldas')) {
+    const k = fold(String(o.konu ?? 'sohbet')).replace(/[^a-z_]/g, '');
+    const konu = TALK_TOPICS.find((t) => t === k) ?? TALK_TOPICS.find((t) => k.startsWith(t.slice(0, 4))) ?? 'sohbet';
+    const adet = Number(o.adet);
+    return {
+      tur: 'yoldas',
+      kisi: String(o.kisi ?? ''),
+      konu,
+      esya: o.esya ? String(o.esya) : undefined,
+      adet: Number.isFinite(adet) && adet > 0 ? Math.round(adet) : undefined,
+    };
+  }
+  if (tur.startsWith('gorev')) {
+    const op = fold(String(o.islem ?? o.işlem ?? o.konu ?? 'ugras'));
+    const islem: QuestOp = /kabul|al|ustlen/.test(op) ? 'kabul' : /teslim|bitir|haber/.test(op) ? 'teslim' : /birak|vazgec/.test(op) ? 'birak' : 'ugras';
+    return { tur: 'gorev', islem, id: o.id != null ? String(o.id) : o.kisi != null ? String(o.kisi) : undefined, dakika: minutes };
+  }
+  if (tur.startsWith('lonca')) {
+    const op = fold(String(o.islem ?? o.işlem ?? ''));
+    const islem: GuildOp = /kayit|kaydol|uye/.test(op)
+      ? 'kayit'
+      : /kulak/.test(op)
+        ? 'kulak'
+        : /teslim|bitir/.test(op)
+          ? 'teslim'
+          : /birak|vazgec/.test(op)
+            ? 'birak'
+            : /topla|ot/.test(op)
+              ? 'topla'
+              : 'al';
+    return { tur: 'lonca', islem, id: o.id != null ? String(o.id) : undefined };
+  }
+  if (tur.startsWith('baskin')) return { tur: 'baskin', hedef: o.yer ? String(o.yer) : o.kisi ? String(o.kisi) : undefined };
+  if (tur.startsWith('siz') || tur.startsWith('kurtar')) return { tur: 'siz', hedef: o.yer ? String(o.yer) : o.kisi ? String(o.kisi) : undefined };
+  if (tur.startsWith('kullan') || tur.startsWith('sar') || tur.startsWith('tedavi')) return { tur: 'kullan', esya: String(o.esya ?? o.eşya ?? '') };
+  if (tur.startsWith('teklif')) {
+    const c = fold(String(o.cevap ?? ''));
+    return { tur: 'teklif', cevap: c.startsWith('kabul') || c.startsWith('evet') ? 'kabul' : 'ret' };
+  }
+  if (tur.startsWith('yaklas') || tur.startsWith('flort') || tur.startsWith('romant')) {
+    const sv = fold(String(o.seviye ?? (tur.startsWith('flort') ? 'flort' : 'iltifat'))).replace(/[^a-z]/g, '');
+    const seviye: RomanceLevel = ROMANCE_LEVELS.find((l) => l === sv) ?? ROMANCE_LEVELS.find((l) => sv.startsWith(l.slice(0, 3))) ?? 'iltifat';
+    return { tur: 'yaklas', kisi: String(o.kisi ?? ''), seviye };
+  }
   if (tur === 'al' || tur.startsWith('satin') || tur === 'sat') {
     const adet = Number(o.adet);
     return {
@@ -494,8 +556,94 @@ export function resolveCombatAction(ctx: ActionCtx, tur: 'saldir' | 'kac' | 'sak
         : tur === 'saklan'
           ? resolveHide(e, ctx.character, ctx.economy, cell?.forestCover ?? 0)
           : resolveTalk(e, ctx.character, ctx.economy);
-  if (out.ended) encounter = null;
+  if (out.ended) {
+    encounter = null;
+    const won = e.foes.every((f) => f.state !== 'ayakta') && !e.playerDown;
+    const after = afterCombat(e, won, { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes });
+    const notes = onCombatEnded(won && ctx.character.hp > 1, ctx.minutes);
+    const extra = [after.notes.join(' '), notes.length ? `PARTİ: ${notes.join(' ')}` : ''].filter(Boolean).join(' ');
+    return { minutes: out.minutes + after.minutes, text: extra ? `${out.text} ${extra}` : out.text, diceLogs: out.logs };
+  }
   return { minutes: out.minutes, text: out.text, diceLogs: out.logs };
+}
+
+// ---------------------------------------------------------------------------
+// Goblin kampına baskın ve gizlice esir kurtarma
+
+function campHere(ctx: ActionCtx, want?: string) {
+  const near = ctx.economy.goblinCamps
+    .filter((c) => ctx.k.knownCamps.has(c.id))
+    .map((c) => ({ c, d: Math.hypot(c.x - ctx.k.x, c.y - ctx.k.y) * KM_PER_PX }))
+    .filter((x) => x.d <= 1.5)
+    .sort((a, b) => a.d - b.d);
+  if (want) {
+    const f = fold(want);
+    const named = near.find((x) => fold(x.c.name).includes(f) || f.includes(fold(x.c.name)));
+    if (named) return named.c;
+  }
+  return near[0]?.c;
+}
+
+export function startCampRaid(ctx: ActionCtx, want?: string): InstantResult {
+  const camp = campHere(ctx, want);
+  if (!camp) return { minutes: 0, text: 'BASKIN (motor): Yakınında bildiğin bir goblin kampı yok (en çok 1,5 km yakınında olmalı).' };
+  if (camp.population <= 0) {
+    const note = destroyGoblinCampByPlayer(ctx.economy, camp.id, 'Bir yabancı');
+    return { minutes: 10, text: `BASKIN (motor): Goblin kampı (${camp.name}) bomboş; kalan çadırları dağıttın.${note ? ` ${note}` : ''}` };
+  }
+  encounter = campRaidEncounter(camp);
+  return {
+    minutes: 5,
+    text: `BASKIN (motor): Goblin kampına (${camp.name}) daldın! ${encounter.label}. Dövüş başladı; kaçmak zor (zorluk ${encounter.fleeDc}).`,
+  };
+}
+
+/** Gece, gizlice kampa sızıp esirleri çözmek: dövüşmeden */
+export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
+  const camp = campHere(ctx, want);
+  if (!camp) return { minutes: 0, text: 'SIZMA (motor): Yakınında bildiğin bir goblin kampı yok.' };
+  if (camp.captives <= 0) return { minutes: 20, text: `SIZMA (motor): Goblin kampını (${camp.name}) gözetledin; kafeslerde esir yok.` };
+  const c = ctx.character;
+  const hour = Math.floor((ctx.minutes % (24 * 60)) / 60);
+  const night = hour >= 21 || hour < 5;
+  const cell = cellAt(ctx.env, ctx.k.x, ctx.k.y);
+  const dc = 15 - (night ? 3 : 0) - ((cell?.forestCover ?? 0) >= 60 ? 1 : 0) + (camp.hasHobgoblin ? 2 : 0) + Math.min(3, Math.floor(camp.population / 15));
+  const mod = abilityMod(c.abilities.ceviklik) + rollBonus(c);
+  noteAbilityUse(c, 'ceviklik');
+  const r = rollDie(20);
+  const ok = r === 20 || (r !== 1 && r + mod >= dc);
+  const log = { text: `Sızma: d20 = ${r} Çeviklik ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${dc} · ${ok ? 'fark edilmedin' : 'fark edildin'}`, success: ok };
+  if (ok) {
+    const freed = rescueCampCaptives(ctx.economy, camp.id, Math.min(camp.captives, 2 + rollDie(3)), 'Bir yabancı');
+    addRumor(ctx.economy, {
+      topic: 'stranger_rescue',
+      origin: camp.nearestCityId,
+      at: ctx.minutes,
+      truthCount: freed,
+      subjectId: `kurtarma:${camp.id}`,
+      place: camp.name,
+      lifeDays: 30,
+    });
+    const notes = gainXp(c, 30 + freed * 15, 'esir kurtarmak');
+    return {
+      minutes: 60,
+      diceLog: log,
+      text: `SIZMA (motor): ${night ? 'Karanlıkta' : 'Gölgelerden'} süzülüp kafeslere ulaştın ve ${freed} esirin iplerini kestin; birlikte ormana sıvıştınız. Esirler ${camp.nearestCityId === 'altinova' ? 'Altınova' : 'evlerine'} yönüne kaçıyor. ${notes.join(' ')}`,
+    };
+  }
+  encounter = campRaidEncounter(camp);
+  encounter.fighting = false;
+  encounter.label = `kampta (${camp.name}) fark edildin! ${encounter.label}`;
+  return { minutes: 20, diceLog: log, text: `SIZMA (motor): Bir kuru dal çatırdadı; nöbetçi bağırdı. ${encounter.label}. Kaç, saklan ya da dövüş.` };
+}
+
+/** Kayıt için: arama noktalarında bulunan ama alınmamış şeyler */
+export function getSpotFinds(): Record<string, string[]> {
+  return Object.fromEntries(spotFinds);
+}
+export function setSpotFinds(v: Record<string, string[]> | undefined) {
+  spotFinds.clear();
+  for (const [key, items] of Object.entries(v ?? {})) spotFinds.set(key, items);
 }
 
 const SEARCH_DC: Record<SearchTarget, number> = { su: 10, yiyecek: 12, odun: 6, tas: 8, iz: 12, genel: 11 };
@@ -513,7 +661,8 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
   const { k, character } = ctx;
   const cell = cellAt(ctx.env, k.x, k.y);
   const winter = getGameCalendar(ctx.minutes).season === 'winter';
-  const mod = abilityMod(character.abilities.sezgi);
+  const mod = abilityMod(character.abilities.sezgi) + rollBonus(character);
+  noteAbilityUse(character, 'sezgi');
   const roll = rollDie(20);
   const dc = SEARCH_DC[target] + (getGameCalendar(ctx.minutes).phase === 'night' ? 4 : 0);
   const ok = roll === 20 || (roll !== 1 && roll + mod >= dc);
@@ -566,8 +715,16 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
     if (near && ok) lines.push(`Yerde izler var: ${near.name} izleri, ${directionLabel(near.x - k.x, near.y - k.y)} yönüne gidiyor.`);
     else if (target === 'iz') lines.push('Kayda değer bir iz bulamadın.');
   }
-  for (const f of found) character.inventory.push(f);
-  if (found.length) lines.push(`Bulduğun ve aldığın: ${found.join(', ')}.`);
+  const taken: string[] = [];
+  const left: string[] = [];
+  for (const f of found) {
+    if (canCarry(character)) {
+      character.inventory.push(f);
+      taken.push(f);
+    } else left.push(f);
+  }
+  if (taken.length) lines.push(`Bulduğun ve aldığın: ${taken.join(', ')}.`);
+  if (left.length) lines.push(`Taşıyacak yerin kalmadığı için bıraktıkların: ${left.join(', ')} (en çok ${carryLimit(character)} eşya; bir çanta işini görür).`);
   if (!lines.length) lines.push('Kayda değer bir şey bulamadın.');
   return {
     minutes: target === 'genel' ? 20 : spotOnly ? 10 : 15,

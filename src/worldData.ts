@@ -14,7 +14,8 @@ export type LandmarkId =
   | 'harbor'
   | 'tannery'
   | 'hunters'
-  | 'grove';
+  | 'grove'
+  | 'slavemarket';
 
 export interface CityLandmark {
   id: LandmarkId;
@@ -531,6 +532,29 @@ export const WALLED_CITIES: WalledCity[] = [
           'Doğu kervanbaşları Lordun Konağı\'yla yapılan anlaşmaları burada, kendi çadırlarında görüşmeyi tercih eder.',
           'Kapılar gece kapandığından geç kalan kervanlar meydanda kamp kurar; geceleri buradaki çadırlarda kumar ve kaçak alışveriş eksik olmaz.',
           'Kervan muhafızlığı arayan maceracılar sabah erkenden burada iş sorar.',
+        ],
+      },
+      {
+        id: 'slavemarket',
+        name: 'Zincir Avlusu',
+        shortLabel: 'Esir Pazarı',
+        subtitle: 'Doğu Sur Dibi · Esir Pazarı',
+        description:
+          'Doğu surunun dibinde, yüksek taş duvarlarla çevrili bir avlu. Ortada tahta bir satış kürsüsü, kenarlarda demir halkalı direkler ve gölgelik altında bekleyen zincirli esirler. Kölelik Altınova\'da yasaldır; alım satım lordun kâtibine kaydedilir ve vergisi alınır. Tellalın sesi pazar yerine kadar duyulur.',
+        imageUrl: CITY_DETAIL_2K_IMG,
+        detailU: 0.72,
+        detailV: 0.6,
+        detailRadius: 70,
+        highlights: [
+          { label: 'Satış', value: 'Haftada İki Mezat' },
+          { label: 'Kayıt', value: 'Lordun Kâtibi · Satış Vergisi' },
+          { label: 'Esirler', value: 'Borçlular · Savaş Esirleri · Goblinlerden Alınanlar' },
+          { label: 'Konum', value: 'Doğu Sur Dibi' },
+        ],
+        details: [
+          'Esirlerin çoğu borcunu ödeyemeyen yoksullar ya da doğu kervanlarının getirdiği yabancılardır; bir kısmı goblinlerin kaçırıp kervancılara sattığı insanlar ve hayvan-soylulardır.',
+          'Kanuna göre azat edilen esir özgür sayılır; azat belgesi lordun kâtibinden bir gümüşe alınır.',
+          'Halkın çoğu bunu olağan sayar; Şifahane\'nin rahibeleri ise mezat günleri kapıda dua eder.',
         ],
       },
     ],

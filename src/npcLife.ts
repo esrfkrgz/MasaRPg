@@ -75,7 +75,7 @@ export const QUEST_KIND_LABEL: Record<QuestKind, string> = {
   karanlık: 'Karanlık iş',
 };
 
-export type QuestStatus = 'açık' | 'süresi doldu' | 'geri çekildi';
+export type QuestStatus = 'açık' | 'süresi doldu' | 'geri çekildi' | 'oyuncuda' | 'tamamlandı' | 'başarısız';
 
 export interface NpcQuest {
   id: number;
@@ -96,6 +96,10 @@ export interface NpcQuest {
   dark: boolean;
   /** Kişi bu işi ancak oyuncuya bu kadar güveniyorsa açar (-100..100). */
   minTrust: number;
+  /** Oyuncu üstlendiyse: ne zaman, ne kadar ilerledi, kaç adım gerekiyor */
+  takenAt?: number;
+  progress?: number;
+  need?: number;
 }
 
 export interface ActiveConcern {
@@ -831,8 +835,8 @@ export function stepNpcLife(state: WorldEconomyState, now: number, cal: GameCale
 
   // 4. Eski kapalı görevleri temizle
   if (state.npcQuests!.length > 120) {
-    const open = state.npcQuests!.filter((q) => q.status === 'açık');
-    const closed = state.npcQuests!.filter((q) => q.status !== 'açık').slice(0, 60);
+    const open = state.npcQuests!.filter((q) => q.status === 'açık' || q.status === 'oyuncuda');
+    const closed = state.npcQuests!.filter((q) => q.status !== 'açık' && q.status !== 'oyuncuda').slice(0, 60);
     state.npcQuests = [...open, ...closed];
   }
 }
@@ -849,6 +853,59 @@ export function getOpenQuests(
   return (state.npcQuests ?? []).filter(
     (q) => q.status === 'açık' && q.settlementId === settlementId && (landmarkId === undefined || q.landmarkId === landmarkId)
   );
+}
+
+/**
+ * Oyuncu bir işi bitirdi: kişinin derdi çözülür (kendi çözmüş gibi, ama daha mutlu), kişi bunu
+ * hatırlar ve herkes duyar. Dönen not anlatıcıya gider.
+ */
+export function resolveQuestByPlayer(state: WorldEconomyState, q: NpcQuest, now: number, rand: () => number, playerLabel: string): string {
+  q.status = 'tamamlandı';
+  const n = state.npcs?.[q.giverId];
+  const p = getNpcProfile(q.giverId);
+  if (!n || !p) return '';
+  const ci = n.concerns.findIndex((c) => c.questId === q.id);
+  const c = ci >= 0 ? n.concerns[ci] : undefined;
+  const def = c ? CONCERN_BY_KEY.get(c.key) : undefined;
+  if (ci >= 0) n.concerns.splice(ci, 1);
+  if (def) n.cooldownUntil[def.key] = now + def.cooldownDays * DAY;
+  n.mood = clamp(n.mood + 12, 0, 100);
+  if (def?.source === 'hedef') n.goal = clamp(n.goal + 8, 0, 100);
+  const target = c?.vars.hedefId;
+  if (c && target && def?.key === 'kavga') addRel(state, p.id, target, 8);
+  if (c && target && def?.key === 'alacak') {
+    const tn = state.npcs![target];
+    if (tn) {
+      tn.wealth = clamp(tn.wealth - 8, 0, 100);
+      remember(tn, now, `${p.short} borcunu bir yabancı aracılığıyla tahsil ettirdi.`, 2, true);
+    }
+    addRel(state, p.id, target, -6);
+  }
+  if (c && target && def?.key === 'gizli_mektup') {
+    advanceCourtship(state, p, { id: target, name: c.vars.ad }, now, {
+      rand,
+      push: () => {},
+      remember,
+      profiles: getNpcProfiles(),
+      newName: (pp, female) => freshNameFor(pp, female, rand),
+      content: (id) => getSettlementContent(id)!,
+    });
+  }
+  const note = def?.solvedNote && c ? fill(def.solvedNote, p, c.vars) : `${q.title} işi çözüldü.`;
+  remember(n, now, `${playerLabel} derdine çare oldu: ${q.title}.`, 3, true);
+  return note;
+}
+
+/** Oyuncu üstlendiği işi bıraktı ya da süresinde bitiremedi: iş yeniden açılmaz, kişi kırılır. */
+export function failQuestByPlayer(state: WorldEconomyState, q: NpcQuest, now: number, playerLabel: string, abandoned: boolean) {
+  q.status = 'başarısız';
+  const n = state.npcs?.[q.giverId];
+  if (!n) return;
+  const ci = n.concerns.findIndex((c) => c.questId === q.id);
+  // Dert sürüyor: kişi yeniden kendi başının çaresine bakar (yeni bir iş açabilir)
+  if (ci >= 0) n.concerns[ci].questId = undefined;
+  n.mood = clamp(n.mood - 5, 0, 100);
+  remember(n, now, abandoned ? `${playerLabel} söz verdiği işi yarıda bıraktı (${q.title}).` : `${playerLabel} üstlendiği işi zamanında bitiremedi (${q.title}).`, 3, true);
 }
 
 export function moodLabel(mood: number): { label: string; color: string } {

@@ -22,6 +22,8 @@ export const ABILITY_IDS = Object.keys(ABILITY_LABEL) as AbilityId[];
 export interface PlayerCharacter {
   name: string;
   race: string;
+  /** Romantik ilişkilerde karşı tarafın yönelimi için (eski kayıtlarda yoksa erkek sayılır) */
+  gender?: 'erkek' | 'kadın';
   role: string;
   /** Görünüş (boy, ten, yapı) */
   appearance: string;
@@ -38,6 +40,86 @@ export interface PlayerCharacter {
   money: number;
   /** Karakterin oyuna başlarken bildiği şeyler (anlatıcıya bu kadarı söylenir). */
   background: string[];
+  /** Deneyim puanı ve seviye (eski kayıtlarda yok: 0 / 1) */
+  xp?: number;
+  level?: number;
+  /** Hangi yetenek ne kadar kullanıldı (seviye atlayınca en çok kullanılan gelişir) */
+  abilityUse?: Partial<Record<AbilityId, number>>;
+  /** Kesirli iyileşme birikimi (can tam sayıdır) */
+  healAcc?: number;
+  /** Açlık/susuzluktan can kaybı birikimi */
+  starveAcc?: number;
+  /** Giyilen zırh (eşya adı) */
+  armor?: string;
+  /** Handa tutulan oda: o hanın mekânında uyumak daha dinlendirir ve iyileştirir */
+  lodging?: { sid: string; until: number };
+  /** Kesilen goblin kulakları (lonca ödül verir) */
+  goblinEars?: number;
+  /** Goblinlere esir düştüyse */
+  captive?: { campId: number; campName: string; since: number; x: number; y: number; attempts: number };
+}
+
+// ---------------------------------------------------------------------------
+// Gelişim: deneyim, seviye, beceri bonusu
+
+/** Seviye n için gereken toplam deneyim: 100, 300, 600, 1000, 1500 ... */
+export function xpForLevel(level: number): number {
+  return (100 * level * (level - 1)) / 2;
+}
+
+export function levelOf(c: PlayerCharacter): number {
+  return c.level ?? 1;
+}
+
+/** Ustalık: her iki seviyede +1 (zar, saldırı, pazarlık) */
+export function proficiency(c: PlayerCharacter): number {
+  return Math.floor((levelOf(c) - 1) / 2);
+}
+
+/** Bedensel ihtiyaçların zarlara cezası (en kötü ihtiyaca göre) */
+export function needPenalty(c: PlayerCharacter): number {
+  const worst = Math.max(c.needs.aclik, c.needs.susuzluk, c.needs.uyku, c.needs.yorgunluk);
+  return worst >= 85 ? -2 : worst >= 70 ? -1 : 0;
+}
+
+/** Tüm atışlara eklenen genel değiştirici: ustalık + ihtiyaç cezası */
+export function rollBonus(c: PlayerCharacter): number {
+  return proficiency(c) + needPenalty(c);
+}
+
+export function noteAbilityUse(c: PlayerCharacter, id: AbilityId | null | undefined) {
+  if (!id) return;
+  if (!c.abilityUse) c.abilityUse = {};
+  c.abilityUse[id] = (c.abilityUse[id] ?? 0) + 1;
+}
+
+/**
+ * Deneyim ver; seviye atlanırsa can artar ve en çok kullanılan yetenek gelişir.
+ * Dönen satırlar anlatıcıya motor notu olarak gider.
+ */
+export function gainXp(c: PlayerCharacter, amount: number, reason: string): string[] {
+  const notes: string[] = [];
+  if (amount <= 0) return notes;
+  c.xp = (c.xp ?? 0) + Math.round(amount);
+  c.level = c.level ?? 1;
+  while (c.xp >= xpForLevel(c.level + 1)) {
+    c.level++;
+    const gain = Math.max(2, Math.ceil(5 / 2 + 1) + abilityMod(c.abilities.dayaniklilik));
+    c.maxHp += gain;
+    c.hp = Math.min(c.maxHp, c.hp + gain);
+    const parts = [`SEVİYE ATLADIN: artık ${c.level}. seviyesin (${reason}). Canın ${gain} arttı (${c.hp}/${c.maxHp}).`];
+    if (c.level % 2 === 1) parts.push(`Ustalığın arttı: bütün atışlarına +${proficiency(c)}.`);
+    if (c.level >= 3) {
+      const used = Object.entries(c.abilityUse ?? {}).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))[0]?.[0] as AbilityId | undefined;
+      if (used && c.abilities[used] < 18) {
+        c.abilities[used]++;
+        parts.push(`En çok kullandığın ${ABILITY_LABEL[used]} gelişti (${c.abilities[used]}).`);
+        c.abilityUse = {};
+      }
+    }
+    notes.push(parts.join(' '));
+  }
+  return notes;
 }
 
 export function abilityMod(score: number): number {
@@ -52,6 +134,7 @@ export function createStartingCharacter(): PlayerCharacter {
   return {
     name: 'Kaelen Ashford',
     race: 'insan',
+    gender: 'erkek',
     role: 'başka bir diyardan gelmiş yabancı',
     appearance: '185 cm boyunda, esmer, güçlü ve karizmatik bir yapı',
     clothing: 'basit bir pantolon ve gömlek; ayakkabı ya da başka bir şey yok',
@@ -73,13 +156,25 @@ export function createStartingCharacter(): PlayerCharacter {
 export function describeCharacter(c: PlayerCharacter): string {
   const ab = ABILITY_IDS.map((id) => `${ABILITY_LABEL[id]} ${c.abilities[id]} (${formatMod(abilityMod(c.abilities[id]))})`).join(', ');
   return [
-    `Ad: ${c.name} · ${c.race}, ${c.role}`,
+    `Ad: ${c.name} · ${c.race}${c.gender ? ` ${c.gender}` : ''}, ${c.role}`,
     `Görünüş: ${c.appearance}`,
     `Giysiler: ${c.clothing}`,
-    `Can: ${c.hp}/${c.maxHp}${c.barefoot ? ' · yalın ayak' : ''}`,
+    `Seviye: ${levelOf(c)} (deneyim ${c.xp ?? 0}/${xpForLevel(levelOf(c) + 1)})${proficiency(c) ? ` · ustalık +${proficiency(c)}` : ''}${needPenalty(c) ? ` · açlık/yorgunluk yüzünden atışlarda ${needPenalty(c)}` : ''}`,
+    `Can: ${c.hp}/${c.maxHp}${c.barefoot ? ' · yalın ayak' : ''}${c.armor ? ` · zırh: ${c.armor}` : ''}`,
+    ...(c.captive ? [`DURUM: Goblin kampında (${c.captive.campName}) goblinlere ESİRSİN. Elin kolun bağlı; yalnızca kaçmayı denemek ("kac"), goblinlerle konuşmak ("konus"), dinlenmek ya da beklemek mümkün.`] : []),
+    ...(c.lodging && c.lodging.until > 0 ? [`Han odası: tutulu (o handa uyursan daha iyi dinlenirsin)`] : []),
     `Beden: ${describeNeeds(c.needs)}`,
     `Yetenekler: ${ab}`,
-    `Envanter: ${c.inventory.length ? c.inventory.join(', ') : 'boş, hiçbir eşyan yok'}`,
-    `Kese: ${formatMoney(c.money ?? 0)}`,
+    `Envanter (${c.inventory.length}/${carryLimit(c)}): ${c.inventory.length ? c.inventory.join(', ') : 'boş, hiçbir eşyan yok'}`,
+    `Kese: ${formatMoney(c.money ?? 0)}${c.goblinEars ? ` · ${c.goblinEars} goblin kulağı (lonca ödülü için)` : ''}`,
   ].join('\n');
+}
+
+/** Taşıma sınırı: çanta yoksa elde ve ceplerde 8 eşya, sırt çantasıyla 20 */
+export function carryLimit(c: PlayerCharacter): number {
+  return c.inventory.some((i) => /sırt çantası/.test(i)) ? 20 : 8;
+}
+
+export function canCarry(c: PlayerCharacter, n = 1): boolean {
+  return c.inventory.length + n <= carryLimit(c);
 }

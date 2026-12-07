@@ -18,5 +18,5 @@ export function hasArrived(state: WorldEconomyState, id: string): boolean {
 }
 
 export function isAway(state: WorldEconomyState, id: string): boolean {
-  return Boolean(state.npcFlags?.[id]?.inactive) || !hasArrived(state, id);
+  return Boolean(state.npcFlags?.[id]?.inactive) || !hasArrived(state, id) || Boolean(state.withPlayer?.[id]);
 }

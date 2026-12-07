@@ -1,14 +1,19 @@
+import { isAdultMode } from './adultMode';
+import { addMemory, memoryLine } from './personalMemory';
+import { adultPersonNote } from './adultContent';
 import type { SettlementId, WorldEconomyState } from '../economySimulation';
-import { getLeaderFamily } from '../leaderFamilies';
+import { getLeaderFamily, rulerAddress } from '../leaderFamilies';
 import { getNotablesAt } from '../notables';
 import { getNpcProfile, getOpenQuests, moodLabel, rememberNpc, type NpcState } from '../npcLife';
 import { isAway } from '../npcPresence';
 import { meetPerson, type PlayerKnowledge } from '../playerKnowledge';
 import { getResidentsAt } from '../residents';
 import { getSettlementRumors } from '../rumorNetwork';
-import { getSettlementName, getVisitors } from '../settlementPolitics';
+import { getPublicTensions, getReputation, getSettlementName, getVisitors, reputationLabel } from '../settlementPolitics';
 import { WALLED_CITIES, type CityLandmark, type LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
+import { candidateLine, candidatesHere, findCompanion, getParty, isInParty, residentCompanion, type InviteTarget } from './party';
+import { RESIDENTS } from '../residents';
 
 /**
  * Yerleşimde dolaşmak ve kişilerle konuşmak.
@@ -38,6 +43,15 @@ function placesOf(sid: SettlementId): CityLandmark[] {
 function entryPlace(sid: SettlementId): LandmarkId | null {
   const ls = placesOf(sid);
   return (ls.find((l) => l.id === 'walls') ?? ls.find((l) => l.id === 'streets') ?? ls[0])?.id ?? null;
+}
+
+/** Kayıt için: kişiyle son konuşma anları */
+export function getLastTalk(): Record<string, number> {
+  return Object.fromEntries(lastTalk);
+}
+export function setLastTalk(v: Record<string, number> | undefined) {
+  lastTalk.clear();
+  for (const [id, at] of Object.entries(v ?? {})) lastTalk.set(id, at);
 }
 
 export function getPlaceState(): { sid: SettlementId; id: LandmarkId } | null {
@@ -81,7 +95,7 @@ export function peopleHere(economy: WorldEconomyState, sid: SettlementId, lm: La
   const out: PersonHere[] = [];
   const traveling = (id: string) => {
     const t = economy.npcTravel?.[id];
-    return !!t && t.to !== sid;
+    return (!!t && t.to !== sid) || isInParty(`sk_${id}`);
   };
   for (const r of getResidentsAt(sid, lm)) {
     if (isAway(economy, r.id) || traveling(r.id)) continue;
@@ -181,9 +195,11 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
       .join('; ')}.`
   );
 
+  for (const l of describeCityState(economy, sid)) lines.push(l);
+
   const people = peopleHere(economy, sid, lm);
   if (people.length === 0) {
-    lines.push('BURADAKİ KİŞİLER: adı bilinen kimse yok; yalnızca gelip geçen halk.');
+    lines.push('BURADAKİ KİŞİLER: adı bilinen başka kimse yok; yalnızca gelip geçen halk.');
   } else {
     lines.push('BURADAKİ KİŞİLER (konuşmak için "konus" eylemi, "kisi" alanına kimliği yaz):');
     for (const p of people) {
@@ -208,19 +224,35 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
         for (const q of quests) {
           if (q.where === 'pano') continue;
           parts.push(
-            n.trust >= q.minTrust
-              ? `derdi: ${q.title}: ${q.text} (ödül ${q.rewardGold} altın${q.rewardNote ? `, ${q.rewardNote}` : ''})`
+            n.trust + getReputation(economy, sid) * 0.5 >= q.minTrust
+              ? `derdi [iş ${q.id}]: ${q.title}: ${q.text} (ödül ${q.rewardGold} altın${q.rewardNote ? `, ${q.rewardNote}` : ''}; oyuncu üstlenmek isterse "gorev" kabul)`
               : `bir derdi var ama sana henüz açmaz`
           );
         }
+        const mine = (economy.npcQuests ?? []).filter((q) => q.status === 'oyuncuda' && q.giverId === p.id);
+        for (const q of mine) parts.push(`senin üstlendiğin işi bekliyor: ${q.title}`);
         if (!quests.length && n.concerns.length) parts.push('bir şeye canı sıkkın, ama yabancıya hemen açmaz');
         const pub = n.memory.filter((m) => m.public).slice(0, 2);
         for (const m of pub) parts.push(`herkesin bildiği: ${m.text}`);
       }
+      if (known) {
+        const mem = memoryLine(p.id, now, 5);
+        if (mem) parts.push(mem);
+      }
       if (p.goal) parts.push(`istediği (rol için, oyuncuya doğrudan söyleme): ${p.goal}`);
       if (p.offers?.length) parts.push(`sunabilecekleri: ${p.offers.join(', ')}`);
+      if (isAdultMode()) {
+        const note = adultPersonNote(p.id, getNpcProfile(p.id)?.female ?? false, p.age);
+        if (note) parts.push(`+18 rol notu: ${note}`);
+      }
       lines.push(`- [${p.id}] ${parts.join('; ')}.`);
     }
+  }
+
+  const cands = candidatesHere(k, lm);
+  if (cands.length) {
+    lines.push('BURADAKİ GEZGİNLER (yol arkadaşı olabilecek kişiler; konuşmak için "konus", "kisi" alanına kimliği yaz):');
+    for (const c of cands) lines.push(candidateLine(k, c));
   }
 
   const rumors = getSettlementRumors(economy, sid, now, 4);
@@ -228,6 +260,41 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
     lines.push('ŞEHİRDE KONUŞULANLAR (kişiler bunları anlatabilir; sayılar abartılı olabilir):');
     for (const r of rumors) lines.push(`- ${r.text} (${r.reliability.toLocaleLowerCase('tr')})`);
   }
+  return lines;
+}
+
+const CRISIS_TEXT: Record<string, string> = {
+  plague: 'salgın var: şifahane dolu, sokaklarda öksürük, insanlar birbirinden uzak duruyor',
+  fire: 'yakın zamanda büyük bir yangın çıkmış: is kokusu, kararmış duvarlar, evini kaybedenler',
+  crime_wave: 'hırsızlık dalgası: geceleri kapılar sürgülü, muhafızlar yabancılara şüpheyle bakıyor',
+  riot: 'halk ayaklanmış: sokaklarda öfkeli kalabalıklar, muhafızlarla çatışma; pazar kapalı',
+  black_market: 'karaborsa: tüccarlar malı saklıyor, kıt mallar el altından pahalıya satılıyor',
+};
+
+/** Yerleşimin şu anki hâli: gözle görülen ve herkesin konuştuğu şeyler (anlatıcı için) */
+export function describeCityState(economy: WorldEconomyState, sid: SettlementId): string[] {
+  const s = economy.settlements[sid];
+  if (!s) return [];
+  const parts: string[] = [];
+  for (const c of s.crises ?? []) if (CRISIS_TEXT[c.kind]) parts.push(CRISIS_TEXT[c.kind]);
+  if (s.festival) parts.push(`${s.festival.name} şenliği sürüyor: müzik, süslü sokaklar, kalabalık`);
+  const unrest = s.unrest ?? 0;
+  if (unrest > 60 && !s.crises?.some((c) => c.kind === 'riot')) parts.push('halk çok huzursuz, her köşede öfkeli konuşmalar');
+  else if (unrest > 35) parts.push('halk arasında homurtu var');
+  if ((s.foodDaysCover ?? 30) < 8) parts.push('ambarlar boşalıyor; fırınların önünde kuyruk var');
+  else if ((s.priceIndex?.tahil ?? 1) > 1.5) parts.push('ekmek pahalı');
+  if (!parts.length && s.happiness > 80) parts.push('ortalık sakin, insanlar keyifli');
+  const lines: string[] = [];
+  lines.push(`ŞEHRİN HÂLİ: ${parts.length ? parts.join('; ') : 'sıradan bir gün'}. Yöneten: ${rulerAddress(sid, economy)}.`);
+  const tensions = getPublicTensions(economy, sid).slice(0, 3);
+  if (tensions.length) lines.push(`HERKESİN BİLDİĞİ GERİLİMLER: ${tensions.map((t) => t.text).join(' ')}`);
+  const rep = getReputation(economy, sid);
+  const rl = reputationLabel(rep).label;
+  lines.push(
+    `SENİN BURADAKİ ÜNÜN: ${rl}${
+      rep >= 30 ? ' (insanlar seni tanıyor, güler yüz gösteriyor, işlerini sana açmaya daha istekli)' : rep <= -30 ? ' (insanlar senden çekiniyor, kapılar yüzüne kapanabilir, muhafızlar gözünü senden ayırmıyor)' : rep <= -10 ? ' (bazıları sana şüpheyle bakıyor)' : ' (çoğu kişi seni tanımıyor)'
+    }.`
+  );
   return lines;
 }
 
@@ -310,6 +377,7 @@ export function talkTo(k: PlayerKnowledge, economy: WorldEconomyState, playerNam
     const last = lastTalk.get(p.id) ?? -Infinity;
     if (first) {
       rememberNpc(n, now, `${playerName} adında bir yabancıyla tanıştı.`, 1, false);
+      addMemory(p.id, `${playerName} adında bir yabancıyla tanıştı (${cityOf(sid)?.landmarks.find((l) => l.id === lm)?.name ?? cityOf(sid)?.name ?? sid}).`, now, 1, 'olay');
       n.trust = Math.min(100, n.trust + 2);
     } else if (now - last > DAY / 2) {
       rememberNpc(n, now, `${playerName} ile yine konuştu.`, 1, false);
@@ -318,6 +386,63 @@ export function talkTo(k: PlayerKnowledge, economy: WorldEconomyState, playerNam
   }
   lastTalk.set(p.id, now);
   return p.id;
+}
+
+/** Bulunulan mekânda adı ya da kimliği verilen kişi */
+export function findPersonHere(k: PlayerKnowledge, economy: WorldEconomyState, who: string): PersonHere | null {
+  const sid = k.currentSettlement;
+  const lm = getPlace(k);
+  if (!sid || !lm || !who) return null;
+  const w = fold(who);
+  const people = peopleHere(economy, sid, lm);
+  return (
+    people.find((x) => x.id === who || `sk_${x.id}` === who) ??
+    people.find((x) => fold(x.name).includes(w) || w.includes(fold(x.name.split(' ').slice(-1)[0]))) ??
+    people.find((x) => fold(x.occupation).includes(w)) ??
+    null
+  );
+}
+
+/**
+ * Davet ya da yakınlaşma için hedef: buradaki bir gezgin aday ya da bir sakin.
+ * Sakinin yoldaş kaydı ilk seferde mizacından türetilir; güveni sakinin kendi güvenidir.
+ */
+export function companionTargetHere(k: PlayerKnowledge, economy: WorldEconomyState, who: string): InviteTarget | null {
+  const lm = k.currentSettlement ? getPlace(k) : null;
+  const cand = findCompanion(who, candidatesHere(k, lm));
+  if (cand) return { companion: cand };
+  const p = findPersonHere(k, economy, who);
+  if (!p || !k.currentSettlement || !lm) return null;
+  const n = npcState(economy, p.id);
+  const party = getParty();
+  let c = party.companions[`sk_${p.id}`];
+  if (!c) {
+    const r = RESIDENTS.find((x) => x.id === p.id);
+    const married = !!n?.kin.some((x) => x.alive && (x.rel === 'karısı' || x.rel === 'kocası'));
+    c = residentCompanion(
+      {
+        id: p.id,
+        name: p.name,
+        occupation: p.occupation,
+        age: p.age,
+        traits: p.traits,
+        publicImage: p.publicImage,
+        goal: p.goal ?? '',
+        settlementId: r?.settlementId ?? getNpcProfile(p.id)?.settlementId ?? k.currentSettlement,
+        landmarkId: r?.landmarkId ?? lm,
+        kin: p.kin,
+        disposition: r?.disposition,
+      },
+      married
+    );
+    party.companions[c.id] = c;
+  }
+  if (n) {
+    c.trust = Math.max(c.trust, n.trust);
+    c.affection = Math.max(c.affection, Math.round(n.trust * 0.6));
+  }
+  if (k.met.has(p.id)) meetPerson(k, c.id);
+  return { companion: c, npcTrust: n?.trust ?? 0, ruling: p.kind === 'yönetici' };
 }
 
 /** Konuşmanın sonunda anlatıcı kişinin oyuncuya bakışının değiştiğini söylerse */

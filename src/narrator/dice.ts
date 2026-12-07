@@ -1,4 +1,4 @@
-import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type AbilityId, type PlayerCharacter } from './character';
+import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, noteAbilityUse, rollBonus, type AbilityId, type PlayerCharacter } from './character';
 
 /** Anlatıcının istediği zar atışı. Atışı her zaman motor yapar. */
 export interface DiceRequest {
@@ -53,15 +53,29 @@ export function normalizeAbility(raw: unknown): AbilityId | null {
   return null;
 }
 
+/** Eşyaların zara katkısı: ip tırmanmada, çakmak takımı ateş yakmada işe yarar */
+function gearBonus(req: DiceRequest, c: PlayerCharacter): number {
+  const r = req.reason.toLocaleLowerCase('tr');
+  let b = 0;
+  if (/tırman|iple|kuyu|uçurum|sarp|in(meye|mek)/.test(r) && c.inventory.some((i) => /ip$/.test(i))) b += 2;
+  if (/ateş|kamp|ısın/.test(r) && c.inventory.some((i) => /çakmak takımı/.test(i))) b += 2;
+  return b;
+}
+
+export function rollMod(req: DiceRequest, c: PlayerCharacter): number {
+  return (req.ability ? abilityMod(c.abilities[req.ability]) : 0) + rollBonus(c) + gearBonus(req, c);
+}
+
 export function describeRequest(req: DiceRequest, c: PlayerCharacter): string {
-  const mod = req.ability ? abilityMod(c.abilities[req.ability]) : 0;
+  const mod = rollMod(req, c);
   const ab = req.ability ? ` ${ABILITY_LABEL[req.ability]} ${formatMod(mod)}` : '';
   return `d20${ab} · zorluk ${req.dc}`;
 }
 
 export function resolveRoll(req: DiceRequest, c: PlayerCharacter): DiceResult {
   const roll = rollDie(20);
-  const mod = req.ability ? abilityMod(c.abilities[req.ability]) : 0;
+  const mod = rollMod(req, c);
+  noteAbilityUse(c, req.ability);
   const total = roll + mod;
   const natural = roll === 20 ? 'kritik' : roll === 1 ? 'felaket' : null;
   const success = natural === 'kritik' ? true : natural === 'felaket' ? false : total >= req.dc;

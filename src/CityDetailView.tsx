@@ -206,8 +206,8 @@ export function CityDetailView({
     (canvasW: number, canvasH: number, targetZoom = zoom, targetPan = pan) => {
       const imgW = city.detailView.width;
       const imgH = city.detailView.height;
-      // Cover-friendly framing at zoom=1 so the 2K city fills the stage crisply with minimal letterboxing
-      const fitScale = Math.min(canvasW / imgW, canvasH / imgH);
+      // Kapla: şehir görseli alanı her zaman doldurur (siyah şerit yok); taşan kısım sürüklenerek görülür
+      const fitScale = Math.max(canvasW / imgW, canvasH / imgH);
       const scale = fitScale * targetZoom;
       const offsetX = (canvasW - imgW * scale) / 2 + targetPan.x;
       const offsetY = (canvasH - imgH * scale) / 2 + targetPan.y;
@@ -219,17 +219,17 @@ export function CityDetailView({
   const clampPan = useCallback(
     (nextPan: { x: number; y: number }, targetZoom: number) => {
       const stage = stageRef.current;
-      if (!stage || targetZoom <= 1) return { x: 0, y: 0 };
+      if (!stage) return { x: 0, y: 0 };
       const viewW = stage.clientWidth;
       const viewH = stage.clientHeight;
-      const fitScale = Math.min(
+      const fitScale = Math.max(
         viewW / city.detailView.width,
         viewH / city.detailView.height
       );
       const scaledW = city.detailView.width * fitScale * targetZoom;
       const scaledH = city.detailView.height * fitScale * targetZoom;
-      const maxX = Math.max(0, (scaledW - viewW) / 2 + 60);
-      const maxY = Math.max(0, (scaledH - viewH) / 2 + 60);
+      const maxX = Math.max(0, (scaledW - viewW) / 2);
+      const maxY = Math.max(0, (scaledH - viewH) / 2);
       return {
         x: Math.max(-maxX, Math.min(maxX, nextPan.x)),
         y: Math.max(-maxY, Math.min(maxY, nextPan.y)),
@@ -490,7 +490,7 @@ export function CityDetailView({
       if (Math.hypot(dx, dy) > 4) {
         drag.moved = true;
       }
-      if (drag.moved && zoom > 1) {
+      if (drag.moved) {
         setPan(
           clampPan({ x: drag.origPanX + dx, y: drag.origPanY + dy }, zoom)
         );
@@ -554,7 +554,7 @@ export function CityDetailView({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col lg:flex-row bg-[#0d1317] text-slate-100">
+    <div className="fixed inset-y-0 left-0 right-[var(--side-w,0px)] z-30 flex flex-col lg:flex-row bg-[#0d1317] text-slate-100">
       {/* Left/Main 2K Panoramic City Stage */}
       <div
         ref={stageRef}
@@ -573,9 +573,7 @@ export function CityDetailView({
           className={`block w-full h-full touch-none ${
             hoveredId
               ? 'cursor-pointer'
-              : zoom > 1
-                ? 'cursor-grab active:cursor-grabbing'
-                : 'cursor-default'
+              : 'cursor-grab active:cursor-grabbing'
           }`}
         />
 

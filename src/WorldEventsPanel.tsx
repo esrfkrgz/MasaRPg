@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, ScrollText } from 'lucide-react';
+import { ChevronDown, ChevronUp, GripVertical, PanelRightClose, ScrollText } from 'lucide-react';
 import {
   SettlementId,
   WorldEvent,
@@ -13,6 +13,12 @@ interface WorldEventsPanelProps {
   economyVersion: number;
   onSelectSettlement?: (id: SettlementId) => void;
   className?: string;
+  /** Başlıktan sürükleme başlatır (verilmezse panel taşınamaz) */
+  onDragStart?: (e: React.PointerEvent<HTMLElement>) => void;
+  /** Panel haritanın üstünde serbest duruyorsa true */
+  floating?: boolean;
+  /** Serbest paneli yan panele geri takar */
+  onDock?: () => void;
 }
 
 const KIND_META: Record<
@@ -54,7 +60,40 @@ export function WorldEventsPanel({
   economyVersion,
   onSelectSettlement,
   className = '',
+  onDragStart,
+  floating = false,
+  onDock,
 }: WorldEventsPanelProps) {
+  // Başlıktaki düğmelere basınca sürükleme başlamasın
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (!onDragStart || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    onDragStart(e);
+  };
+  const grip = onDragStart ? (
+    <span
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        onDragStart(e);
+      }}
+      title="Sürükleyerek taşı"
+      className="flex items-center text-slate-500 hover:text-slate-200 cursor-move touch-none shrink-0"
+    >
+      <GripVertical className="w-3.5 h-3.5" />
+    </span>
+  ) : null;
+  const dockButton = floating && onDock ? (
+    <button
+      type="button"
+      onClick={onDock}
+      title="Yan panele geri tak"
+      aria-label="Yan panele geri tak"
+      className="flex items-center justify-center rounded-md p-1 text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+    >
+      <PanelRightClose className="w-3.5 h-3.5" />
+    </button>
+  ) : null;
   const [open, setOpen] = useState(true);
   const [filter, setFilter] = useState<EventFilter>('all');
   const [seenEventId, setSeenEventId] = useState<number>(
@@ -126,7 +165,8 @@ export function WorldEventsPanel({
 
   if (!open) {
     return (
-      <div className={className}>
+      <div className={`flex items-center gap-1 ${className}`}>
+        {grip}
         <button
           type="button"
           onClick={() => {
@@ -149,6 +189,7 @@ export function WorldEventsPanel({
           </span>
           <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
         </button>
+        {dockButton}
       </div>
     );
   }
@@ -159,8 +200,12 @@ export function WorldEventsPanel({
       className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className}`}
     >
       {/* Header Row */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 shrink-0">
+      <div
+        onPointerDown={handleHeaderPointerDown}
+        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 shrink-0 ${onDragStart ? 'cursor-move touch-none' : ''}`}
+      >
         <div className="flex items-center gap-2 min-w-0">
+          {grip}
           <ScrollText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <h2 className="text-xs font-semibold tracking-wide text-slate-100 whitespace-nowrap">
             Dünya Olayları
@@ -173,6 +218,8 @@ export function WorldEventsPanel({
           </span>
         </div>
 
+        <div className="flex items-center gap-0.5 shrink-0">
+        {dockButton}
         <button
           type="button"
           onClick={() => setOpen(false)}
@@ -183,6 +230,7 @@ export function WorldEventsPanel({
           <span>Gizle</span>
           <ChevronDown className="w-3.5 h-3.5" />
         </button>
+        </div>
       </div>
 
       {/* Category Filter Tabs */}
