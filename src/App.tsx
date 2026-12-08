@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Castle,
   Check,
+  Compass,
   Copy,
   Flame,
   Hexagon,
@@ -1411,7 +1412,20 @@ export default function App() {
       }
       drawFogOfWar(ctx, fogRef.current.canvas, waterSec);
     }
-    drawPlayerAvatar(ctx, kn, waterSec, lighting.lanternIntensity);
+    const chNow = characterRef.current;
+    const actNow = activeActionRef.current;
+    drawPlayerAvatar(ctx, kn, waterSec, lighting.lanternIntensity, {
+      name: chNow?.name,
+      race: chNow?.race,
+      gender: chNow?.gender,
+      armor: chNow?.armor,
+      barefoot: chNow?.barefoot,
+      captive: !!chNow?.captive,
+      activity: actNow ? (actNow.kind === 'walk' ? 'walk' : actNow.kind) : kn.travel ? 'walk' : 'idle',
+      headingX: actNow?.kind === 'walk' ? actNow.dx : undefined,
+      headingY: actNow?.kind === 'walk' ? actNow.dy : undefined,
+      partyCount: partyMembers().length,
+    });
 
     const getLiveZoneSubtitle = (zone: MergedMapZone): string | undefined => {
       const zoneSummary = hexEnvRef.current.zoneSummaries.get(zone.id);
@@ -2697,7 +2711,10 @@ export default function App() {
         {/* Oyuncunun konumu ve yürüyüşü */}
         {!activeCity && !gridVisible && (
           <div className="shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-3 py-1.5 text-[11px] text-slate-200 shadow-lg flex items-center gap-2.5">
-            <span className="font-semibold text-amber-200">Sen</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200 shrink-0">
+              <Compass className="w-3.5 h-3.5 text-amber-400" />
+              {characterRef.current.name}
+            </span>
             <span className="text-slate-300 truncate min-w-0 flex-1">
               {(() => {
                 const z = mergedZones.find((zz) => zz.id === knowledge.currentZoneId);
