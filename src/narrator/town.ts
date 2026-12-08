@@ -15,6 +15,7 @@ import { WALLED_CITIES, type CityLandmark, type LandmarkId } from '../worldData'
 import type { InstantResult } from './actions';
 import { candidateLine, candidatesHere, findCompanion, getParty, isInParty, residentCompanion, type InviteTarget } from './party';
 import { RESIDENTS } from '../residents';
+import { resolveFootstepSurface, soundEngine } from '../soundEngine';
 
 /**
  * Yerleşimde dolaşmak ve kişilerle konuşmak.
@@ -362,6 +363,10 @@ export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: 
   }
   if (target.id === cur) return { minutes: 0, text: `MEKÂN: Zaten ${target.name} içindesin.` };
   place = { sid, id: target.id };
+  const destSurface = resolveFootstepSurface({ settlementId: sid, landmarkId: target.id, weather: economy.weather });
+  soundEngine.playFootstep('cobble', { volume: 0.42 });
+  window.setTimeout(() => soundEngine.playFootstep('cobble', { volume: 0.45 }), 240);
+  window.setTimeout(() => soundEngine.playFootstep(destSurface, { volume: 0.48 }), 480);
   const pop = cityOf(sid)?.population ?? 2000;
   const minutes = pop > 8000 ? 15 : pop > 3000 ? 10 : 5;
   const people = peopleHere(economy, sid, target.id);

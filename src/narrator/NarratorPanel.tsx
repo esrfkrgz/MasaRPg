@@ -22,6 +22,7 @@ import {
   type NarratorSettings,
 } from './ollama';
 import { narratorSession, useNarratorSession, type LogEntry } from './session';
+import { soundEngine } from '../soundEngine';
 
 interface Props {
   character: PlayerCharacter;
@@ -277,8 +278,14 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           narratorSession.requestNarration();
         } else if (out.kind === 'instant') {
           const r = out.result;
-          if (r.diceLog) narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
-          for (const d of r.diceLogs ?? []) narratorSession.addLog('dice', d.text, { success: d.success });
+          if (r.diceLog) {
+            soundEngine.playSfx('dice', 0.8);
+            narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
+          }
+          if (r.diceLogs?.length) {
+            if (!r.diceLog) soundEngine.playSfx('dice', 0.75);
+            for (const d of r.diceLogs) narratorSession.addLog('dice', d.text, { success: d.success });
+          }
           if (r.minutes > 0) {
             narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
             onAdvance(r.minutes);
@@ -360,6 +367,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const roll = () => {
     const req = s.pendingDice;
     if (!req || s.busy) return;
+    soundEngine.playSfx('dice');
     const r = resolveRoll(req, character, now);
     const ab = r.request.ability ? ` ${r.request.skill ? SKILLS[r.request.skill].label : ABILITY_LABEL[r.request.ability]} ${r.mod >= 0 ? '+' : ''}${r.mod}` : '';
     narratorSession.addLog(

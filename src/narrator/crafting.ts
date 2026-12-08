@@ -20,6 +20,7 @@ import {
   SKILLS,
   type SkillId,
 } from './skills';
+import { soundEngine } from '../soundEngine';
 
 /**
  * Zanaat: tarifler, mevsimlik malzemeler, adlı (usta işi) eşyalar ve yemeklerin geçici etkileri.
@@ -136,6 +137,15 @@ export function resolveCraft(ctx: ActionCtx, want: string): InstantResult {
     label: r.label,
     words: ['oldu', 'olmadı'],
   });
+  soundEngine.playSfx(
+    r.skill === 'demirci'
+      ? 'blacksmith_forge'
+      : r.skill === 'deri' || r.skill === 'tuzak'
+        ? 'craft_leather'
+        : r.skill === 'sifa'
+          ? 'heal'
+          : 'craft_cook'
+  );
   const notes = [...disc, ...chk.notes];
   if (!chk.ok) {
     return { minutes: r.minutes, diceLog: chk.log, text: `ÜRETİM (motor): ${r.label} denedin ama olmadı; malzemeler heba oldu. ${notes.join(' ')}`.trim() };
@@ -199,6 +209,8 @@ export function resolveHunt(ctx: ActionCtx): InstantResult {
     crisis: 'keskin_goz',
   });
   const notes = [...chk.notes];
+  soundEngine.playSfx(bow ? 'bow_shot' : spear ? 'sword_swing' : 'search_rustle', 0.9);
+  if (chk.ok && bow) window.setTimeout(() => soundEngine.playSfx('arrow_hit', 0.8), 160);
   // Avcılık hep biraz öğrenir (yaklaşmak, yüzmek)
   if (skill !== 'avcilik') notes.push(...addSkillXp(c, 'avcilik', chk.ok ? 0.8 : 0.4, ctx.minutes));
   const mins = 120 + Math.round(prey.d * KM_PER_PX * 20);
@@ -232,6 +244,7 @@ function smallGame(ctx: ActionCtx): InstantResult {
     extra: (c.prog?.pet ? 1 : 0) + (c.inventory.some((i) => itemByName(i)?.ranged) ? 1 : 0),
     words: ['yakaladın', 'kaçırdın'],
   });
+  soundEngine.playSfx(c.inventory.some((i) => itemByName(i)?.ranged) ? 'bow_shot' : 'search_rustle', 0.75);
   if (!chk.ok) {
     return { minutes: 120, diceLog: chk.log, text: `AV (motor): Yakında büyük av sürüsü yok; iki saat tavşan ve keklik kovaladın ama hiçbirini yakalayamadın. ${chk.notes.join(' ')}`.trim() };
   }

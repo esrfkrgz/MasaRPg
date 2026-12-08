@@ -4,6 +4,7 @@ import { rollDie } from './dice';
 import { isNamedItem, itemByName } from './items';
 import { combatAllies, companionDied, fearFor, members, type Companion } from './party';
 import { addSkillXp, hasPerk, innateActive, isFeared, raceTraits, skillCheck, skillLevel, skillBonus, type SkillId } from './skills';
+import { soundEngine } from '../soundEngine';
 
 /**
  * Karşılaşmalar ve basit dövüş. Karşılaşmalar yalnızca simülasyonda gerçekten var olan
@@ -290,7 +291,17 @@ function playerStrike(e: Encounter, c: PlayerCharacter, target: Foe, w: Weapon, 
     advantage: ambushAdv,
     crisis: c.hp <= c.maxHp * 0.3 ? 'dev_gucu' : w.ranged ? 'keskin_goz' : undefined,
   });
+  if (w.ranged) {
+    soundEngine.playSfx('bow_shot');
+  } else if (chk.ok) {
+    soundEngine.playSfx(w.skill === 'kilic' || w.skill === 'mizrak' ? 'sword_hit' : 'blunt_hit');
+  } else {
+    soundEngine.playSfx('sword_swing');
+  }
   if (chk.ok) {
+    if (w.ranged) {
+      window.setTimeout(() => soundEngine.playSfx('arrow_hit'), 150);
+    }
     let d = rollDice(w.dmg) * (chk.natural === 'kritik' ? 2 : 1) + abilityMod(c.abilities.guc) + (w.named ? 1 : 0);
     if (ambushAdv) d += rollDice(w.dmg);
     if (innateActive(c, 'dev_gucu') && !w.ranged) d += 2;
@@ -353,11 +364,16 @@ function foesAttack(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs'
     const hit = r === 20 || (r !== 1 && r + f.atk >= ac);
     if (shield || e.taunt) lines.push(...addSkillXp(c, 'kalkan', hit ? 0.3 : 0.5, e.round * 1 + (c.prog?.lastDaily ?? 0)));
     if (hit) {
+      soundEngine.playSfx(e.kind === 'beast' ? 'beast_bite' : 'sword_hit', 0.85);
       const d = Math.max(1, rollDice(f.dmg) * (r === 20 ? 2 : 1));
       c.hp = Math.max(0, c.hp - d);
       logs.push({ text: `${f.name} saldırdı: d20 = ${r} +${f.atk} → ${r + f.atk} / ${ac} · isabet, ${d} hasar (canın ${c.hp})`, success: false });
       lines.push(`${f.name} sana vurdu (${d} hasar${r === 20 ? ', kritik' : ''}).`);
     } else {
+      soundEngine.playSfx(
+        e.kind === 'beast' ? 'beast_growl' : shield || e.taunt ? 'shield_block' : 'sword_parry',
+        0.8
+      );
       logs.push({ text: `${f.name} saldırdı: d20 = ${r} +${f.atk} → ${r + f.atk} / ${ac} · ıskaladı`, success: true });
       lines.push(`${f.name} saldırdı ama ıskaladı.`);
     }
@@ -393,6 +409,7 @@ function alliesAct(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs']
       if (hurt) {
         const v = rollDie(4) + 2 + (comboActive(c, 'sifa_zinciri') ? 2 : 0);
         hurt.heal(v);
+        soundEngine.playSfx('heal', 0.85);
         logs.push({ text: `${a.name} şifa verdi: ${hurt.n} +${v} can`, success: true });
         lines.push(`${a.name} ${hurt.n === 'seni' ? 'senin' : `${hurt.n}'in`} yarasını sardı (+${v} can).`);
         continue;
@@ -401,6 +418,8 @@ function alliesAct(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs']
     const t = alive(e)[rollDie(alive(e).length) - 1];
     const r = rollDie(20);
     const hit = r === 20 || (r !== 1 && r + a.atk >= t.ac);
+    const allyRanged = /okçu|avcı/.test(a.role);
+    soundEngine.playSfx(allyRanged ? 'bow_shot' : hit ? 'sword_hit' : 'sword_swing', 0.65);
     if (hit) {
       const d = Math.max(1, rollDice(a.dmg) * (r === 20 ? 2 : 1));
       t.hp = Math.max(0, t.hp - d);
@@ -539,6 +558,7 @@ export function resolveFlee(e: Encounter, c: PlayerCharacter, economy: WorldEcon
   logs.push(chk.log);
   lines.push(...chk.notes);
   if (ok) {
+    soundEngine.playSfx('flee');
     lines.push(`Koşarak uzaklaştın ve peşindekileri ardında bıraktın${combatAllies().length ? '; yoldaşların da peşinden geldi' : ''}.`);
     c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + 10);
     finish(e, economy);

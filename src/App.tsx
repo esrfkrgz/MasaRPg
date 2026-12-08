@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Castle,
   Check,
@@ -22,6 +22,8 @@ import {
   Swords,
   Trash2,
   Trees,
+  Volume2,
+  VolumeX,
   Waves,
   Wheat,
 } from 'lucide-react';
@@ -70,8 +72,14 @@ import { resolveCraft, resolveHunt } from './narrator/crafting';
 import { stepProgress, applyAbility } from './narrator/progressStep';
 import { resolveSagaAction } from './narrator/questEngine';
 import { payBounty, prog } from './narrator/skills';
-import { setStealth } from './narrator/trails';
+import { isStealth, setStealth } from './narrator/trails';
 import { MovementPanel } from './narrator/MovementPanel';
+import {
+  landmarkToAmbientScene,
+  resolveFootstepSurface,
+  soundEngine,
+  wildernessToAmbientScene,
+} from './soundEngine';
 import { PartyHoverCard } from './PartyMembersView';
 import { drawRuralWorkers } from './livingAtmosphereRender';
 import { drawSettlementSignals, drawTravelers, drawWildfire, drawWildlifeAnimals } from './mapFx';
@@ -362,6 +370,16 @@ export default function App() {
   const [timeRunning, setTimeRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const adultMode = useAdultMode();
+  const soundSettings = useSyncExternalStore(
+    (cb) => soundEngine.subscribe(cb),
+    () => soundEngine.getSettings()
+  );
+  const gameReadyRef = useRef(gameReady);
+  useEffect(() => {
+    gameReadyRef.current = gameReady;
+  }, [gameReady]);
+  const footstepCooldownRef = useRef(0);
+  const ambientSyncMsRef = useRef(0);
 
   // Dünya Olayları paneli: null = yan panelde; değilse ekranda serbest konum (sürüklenebilir, hatırlanır)
   const EVENTS_POS_KEY = 'masarpg.olaylarKonumu';
@@ -1829,6 +1847,7 @@ export default function App() {
             for (const n of ps.notes) narratorSession.engineNote(n);
             if (ps.encounter) {
               forceEncounter(ps.encounter);
+              soundEngine.playSfx(ps.encounter.kind === 'beast' ? 'beast_growl' : 'combat_alert');
               advanceBudgetRef.current = 0;
               if (activeActionRef.current) finishActionRef.current(`Tehlike! ${ps.encounter.label}.`);
               else narratorSession.requestNarration();
@@ -1841,10 +1860,34 @@ export default function App() {
             else if (act?.kind === 'sleep' && c.level >= 90 && (c.id === 'aclik' || c.id === 'susuzluk')) stopReason = stopReason ?? `${note} Uyandın.`;
             else narratorSession.engineNote(note);
           }
+          const isWalkingNow = (act?.kind === 'walk' && !stopReason) || (!act && !!kn0.travel);
+          if (isWalkingNow) {
+            const phWalk = pixelToHex(kn0.x, kn0.y);
+            const cellWalk = phWalk ? hexEnvRef.current.cells.get(hexKey(phWalk.col, phWalk.row)) : undefined;
+            const stealth = isStealth(ch);
+            const surface = resolveFootstepSurface({
+              settlementId: kn0.currentSettlement,
+              landmarkId: kn0.currentSettlement ? getPlace(kn0) : null,
+              terrain: cellWalk?.terrain,
+              forestCover: cellWalk?.forestCover,
+              weather: economyRef.current.weather,
+              season: cal.season,
+            });
+            footstepCooldownRef.current -= dt;
+            if (footstepCooldownRef.current <= 0) {
+              soundEngine.playFootstep(surface, { stealth, barefoot: ch.barefoot });
+              footstepCooldownRef.current = stealth ? 0.78 : surface === 'mud' || surface === 'snow' ? 0.64 : 0.56;
+            }
+          } else {
+            footstepCooldownRef.current = 0.05;
+          }
           if (act && !stopReason) {
             if (act.kind === 'walk') {
               const out = advanceWalk(makeActionCtxRef.current(), act, advance);
-              if (out.diceLog) narratorSession.addLog('dice', out.diceLog, { success: !out.diceLog.includes(': 1') });
+              if (out.diceLog) {
+                soundEngine.playSfx('dice', 0.55);
+                narratorSession.addLog('dice', out.diceLog, { success: !out.diceLog.includes(': 1') });
+              }
               if (out.stop) stopReason = out.stop;
             } else {
               act.elapsed += advance;
@@ -1855,10 +1898,14 @@ export default function App() {
 
           // Parti: yoldaşların kararları, korkuları, ilişkileri ve karşılaşmalar
           const pr = stepParty(makePartyWorldRef.current(activity), advance);
+          if (pr.dice.length) soundEngine.playSfx('dice', 0.55);
           for (const d of pr.dice) narratorSession.addLog('dice', d.text, { success: d.success });
           for (const n of pr.notes) narratorSession.engineNote(n);
           const pe = takePendingEncounter();
-          if (pe) forceEncounter(pe);
+          if (pe) {
+            forceEncounter(pe);
+            soundEngine.playSfx(pe.kind === 'beast' ? 'beast_growl' : 'combat_alert');
+          }
           if (pr.interrupt || pe) {
             advanceBudgetRef.current = 0;
             if (activeActionRef.current) finishActionRef.current(pr.interrupt ?? 'Durdun.');
@@ -1898,6 +1945,48 @@ export default function App() {
       }
 
       if (!activeCityIdRef.current) {
+        if (now - ambientSyncMsRef.current >= 250) {
+          ambientSyncMsRef.current = now;
+          const calNow = getGameCalendar(gameMinutesRef.current);
+          if (!gameReadyRef.current) {
+            soundEngine.setAmbient({
+              scene: 'silent',
+              weather: economyRef.current.weather,
+              night: calNow.phase === 'night',
+              season: calNow.season,
+              intensity: 0,
+            });
+          } else if (godModeRef.current) {
+            soundEngine.setAmbient({
+              scene: 'plains',
+              weather: economyRef.current.weather,
+              night: calNow.phase === 'night',
+              season: calNow.season,
+              intensity: 0.35,
+            });
+          } else if (kn) {
+            const actNow = activeActionRef.current;
+            const resting = actNow?.kind === 'rest' || actNow?.kind === 'sleep';
+            const phAmb = pixelToHex(kn.x, kn.y);
+            const cellAmb = phAmb ? hexEnvRef.current.cells.get(hexKey(phAmb.col, phAmb.row)) : undefined;
+            const sidAmb = kn.currentSettlement as SettlementId | null;
+            const scene = sidAmb
+              ? landmarkToAmbientScene(sidAmb, getPlace(kn))
+              : wildernessToAmbientScene({
+                  terrain: cellAmb?.terrain,
+                  forestCover: cellAmb?.forestCover,
+                  resting,
+                });
+            soundEngine.setAmbient({
+              scene,
+              weather: economyRef.current.weather,
+              night: calNow.phase === 'night',
+              season: calNow.season,
+              festival: !!(sidAmb && economyRef.current.settlements[sidAmb]?.festival),
+              intensity: 1,
+            });
+          }
+        }
         drawWorldMapRef.current(
           waterAnimSecRef.current,
           trafficAnimSecRef.current,
@@ -2566,6 +2655,39 @@ export default function App() {
                 </label>
               ))}
             </div>
+            <div className="space-y-2 border-t border-white/10 pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-100">Ses</span>
+                <label className="flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={!soundSettings.muted}
+                    onChange={(e) => soundEngine.updateSettings({ muted: !e.target.checked })}
+                    className="accent-amber-400"
+                  />
+                  <span>{soundSettings.muted ? 'Sessiz' : 'Açık'}</span>
+                </label>
+              </div>
+              {([
+                ['Genel ses', soundSettings.volume, (v: number) => soundEngine.updateSettings({ volume: v })],
+                ['Ortam sesleri', soundSettings.ambientVolume, (v: number) => soundEngine.updateSettings({ ambientVolume: v })],
+                ['Yürüme ve efektler', soundSettings.sfxVolume, (v: number) => soundEngine.updateSettings({ sfxVolume: v })],
+              ] as const).map(([label, val, set]) => (
+                <label key={label} className="flex items-center gap-2">
+                  <span className="w-36 shrink-0">{label}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={val}
+                    onChange={(e) => set(Number(e.target.value))}
+                    className="flex-1 accent-amber-400 cursor-pointer"
+                  />
+                  <span className="font-mono tabular-nums w-9 text-right">{Math.round(val * 100)}%</span>
+                </label>
+              ))}
+            </div>
             {adultMode && (
               <label className="flex items-start gap-2.5 cursor-pointer">
                 <input
@@ -2778,6 +2900,17 @@ export default function App() {
           </div>
 
           <div className="h-4 w-px bg-white/15 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => soundEngine.updateSettings({ muted: !soundSettings.muted })}
+            title={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
+            aria-label={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
+            className={`flex items-center rounded-md p-1 transition-colors cursor-pointer shrink-0 ${
+              soundSettings.muted ? 'text-rose-300 hover:bg-white/10' : 'text-amber-300 hover:bg-white/10'
+            }`}
+          >
+            {soundSettings.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
           <button
             type="button"
             onClick={() => setSettingsOpen((v) => !v)}

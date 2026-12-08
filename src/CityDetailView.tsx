@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
   Compass,
@@ -7,8 +7,11 @@ import {
   RotateCcw,
   Snowflake,
   Sun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { LandmarkId, WalledCity } from './worldData';
+import { landmarkToAmbientScene, soundEngine } from './soundEngine';
 import {
   GameCalendarState,
   GameSpeed,
@@ -100,6 +103,19 @@ export function CityDetailView({
   onClose,
 }: CityDetailViewProps) {
   const [selectedId, setSelectedId] = useState<LandmarkId>(initialLandmarkId);
+  const soundSettings = useSyncExternalStore(
+    (cb) => soundEngine.subscribe(cb),
+    () => soundEngine.getSettings()
+  );
+  const selectLandmark = useCallback(
+    (id: LandmarkId) => {
+      setSelectedId((prev) => {
+        if (prev !== id) soundEngine.playSfx('door_place');
+        return id;
+      });
+    },
+    []
+  );
   const [season, setSeason] = useState<'warm' | 'winter'>(
     calendar.isWinter ? 'winter' : 'warm'
   );
@@ -193,6 +209,17 @@ export function CityDetailView({
   useEffect(() => {
     setImgError(false);
   }, [activeLandmark.imageUrl]);
+
+  useEffect(() => {
+    soundEngine.setAmbient({
+      scene: landmarkToAmbientScene(city.id, selectedId),
+      weather: economyState.weather,
+      night: calendar.phase === 'night',
+      season: calendar.season,
+      festival: !!sim?.festival,
+      intensity: 1,
+    });
+  }, [city.id, selectedId, economyState.weather, calendar.phase, calendar.season, sim?.festival]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -510,7 +537,7 @@ export function CityDetailView({
       const pt = screenToDetailImage(e.clientX, e.clientY);
       if (pt) {
         const hit = findHitLandmark(pt.x, pt.y);
-        setSelectedId(hit ?? 'overview');
+        selectLandmark(hit ?? 'overview');
       }
     }
   };
@@ -619,6 +646,18 @@ export function CityDetailView({
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => soundEngine.updateSettings({ muted: !soundSettings.muted })}
+            aria-label={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
+            title={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
+            className={`flex items-center justify-center rounded-lg bg-[#12161b]/90 hover:bg-[#1a2028] backdrop-blur-md border border-white/15 p-2 transition-colors cursor-pointer ${
+              soundSettings.muted ? 'text-rose-300' : 'text-amber-300'
+            }`}
+          >
+            {soundSettings.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
         </div>
 
         {/* Top-right Live Time & Speed Controls inside City Detail View */}
@@ -688,7 +727,7 @@ export function CityDetailView({
                 <button
                   key={lm.id}
                   type="button"
-                  onClick={() => setSelectedId(lm.id)}
+                  onClick={() => selectLandmark(lm.id)}
                   className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap truncate ${
                     active
                       ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'

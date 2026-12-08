@@ -7,6 +7,7 @@ import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, type ItemDef, type ItemKind } from './items';
 import { getPlace, peopleHere } from './town';
 import { addSkillXp, healWounds, priceFactor, skillCheck } from './skills';
+import { soundEngine } from '../soundEngine';
 
 /**
  * Ticaret: alım, satım ve gündelik iş.
@@ -251,6 +252,7 @@ export function resolveBuy(
   moveStock(economy, sid, item, -fit);
   const done: string[] = [];
   for (let i = 0; i < fit; i++) done.push(applyItem(c, item, now, sid));
+  soundEngine.playSfx('coins');
   return {
     minutes: bargain ? 5 : 2,
     diceLog: h?.log,
@@ -304,7 +306,10 @@ export function resolveSell(
     sold.push(`${n > 1 ? `${n} × ` : ''}${item.name} (${formatMoney(unit * n)})`);
   }
   const parts: string[] = [];
-  if (sold.length) parts.push(`Sattıkların: ${sold.join(', ')}; toplam ${formatMoney(gained)} aldın${h ? (h.factor > 0 ? ' (pazarlıkla iyi fiyat aldın)' : h.factor < 0 ? ' (pazarlık ters tepti, daha az verdi)' : ' (pazarlık işe yaramadı)') : ''}.`);
+  if (sold.length) {
+    soundEngine.playSfx('coins');
+    parts.push(`Sattıkların: ${sold.join(', ')}; toplam ${formatMoney(gained)} aldın${h ? (h.factor > 0 ? ' (pazarlıkla iyi fiyat aldın)' : h.factor < 0 ? ' (pazarlık ters tepti, daha az verdi)' : ' (pazarlık işe yaramadı)') : ''}.`);
+  }
   if (refused.length) parts.push(`Kimse şunlar için para vermek istemedi: ${refused.join(', ')}.`);
   return {
     minutes: bargain ? 5 : 2,
@@ -325,6 +330,10 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   const lm = getPlace(k);
   const craft = lm === 'tavern' ? 'asci' : lm === 'tannery' ? 'deri' : lm === 'infirmary' || lm === 'grove' ? 'sifa' : lm === 'hunters' ? 'avcilik' : lm === 'market' || lm === 'caravanyard' ? 'pazarlik' : null;
   const learned = craft ? addSkillXp(c, craft, hours * 0.4, k.lastMinutes ?? 0, 3) : [];
+  soundEngine.playSfx('coins', 0.9);
+  if (lm === 'streets' && (k.currentSettlement === 'altinova' || k.currentSettlement === 'yesilkoru')) {
+    window.setTimeout(() => soundEngine.playSfx('blacksmith_forge', 0.75), 180);
+  }
   return {
     minutes: m,
     text: `İŞ (motor): ${hours} saat gündelik işte çalıştın (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'}) ve ${formatMoney(pay)} kazandın. Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,

@@ -18,6 +18,7 @@ import { DEED_LABEL, type Deed } from './companions';
 import { rollDie } from './dice';
 import { formatMoney } from './items';
 import type { NeedMods } from './needs';
+import { soundEngine } from '../soundEngine';
 import { setPlaceState } from './town';
 import { getParty } from './party';
 import { getNpcProfile, rememberNpc } from '../npcLife';
@@ -640,6 +641,7 @@ export function resolveUseItem(c: PlayerCharacter, want: string, findHeal: (want
   for (let i = 0; i < n; i++) t += rollDie(d);
   const before = c.hp;
   c.hp = Math.min(c.maxHp, c.hp + Math.max(1, t));
+  soundEngine.playSfx('heal');
   return { minutes: 10, text: `KULLANMA (motor): ${item.name} ile yaralarını sardın (can ${before} → ${c.hp}/${c.maxHp}).`, diceLogs: [] };
 }
 

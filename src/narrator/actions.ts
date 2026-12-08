@@ -22,6 +22,7 @@ import { afterCombat } from './playerWorld';
 import { destroyGoblinCampByPlayer, rescueCampCaptives } from '../economySimulation';
 import { addRumor } from '../rumorNetwork';
 import { canCarry, carryLimit, gainXp, noteAbilityUse, rollBonus } from './character';
+import { soundEngine } from '../soundEngine';
 import {
   campRaidEncounter,
   beastEncounter,
@@ -614,6 +615,7 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   const threat = rollDie(100);
   if (campNear && threat <= Math.round(goblinP * 100)) {
     encounter = goblinEncounter(campNear.camp);
+    soundEngine.playSfx('combat_alert');
     return {
       stop: `Tehlike! ${encounter.label} karşına çıktı (${fmtDist(30 / KM_PER_PX)} kadar ötede). Seni henüz tam fark etmediler.`,
       diceLog: `Tehlike zarı: d100 = ${threat} ≤ ${Math.round(goblinP * 100)} · goblinler`,
@@ -641,6 +643,7 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
       const enc = beastEncounter(g);
       if (enc) {
         encounter = enc;
+        soundEngine.playSfx('beast_growl');
         return {
           stop: `Tehlike! ${enc.label}: ${directionLabel(g.x - k.x, g.y - k.y)} yönünde, ${fmtDist(d)} ötede. Aç ya da saldırgan görünüyor.`,
           diceLog: null,
@@ -714,6 +717,8 @@ export function finishCombatOut(ctx: ActionCtx, e: Encounter, out: { minutes: nu
   if (out.ended) {
     encounter = null;
     const won = e.foes.every((f) => f.state !== 'ayakta') && !e.playerDown;
+    if (e.playerDown) soundEngine.playSfx('defeat', 0.9);
+    else if (e.foes.some((f) => f.state === 'öldü' || f.state === 'kaçtı') && won) soundEngine.playSfx('victory', 0.85);
     const after = afterCombat(e, won, { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes });
     const notes = onCombatEnded(won && ctx.character.hp > 1, ctx.minutes);
     // Ağır yenilgi kalıcı iz bırakır
@@ -756,6 +761,7 @@ export function startCampRaid(ctx: ActionCtx, want?: string): InstantResult {
     return { minutes: 10, text: `BASKIN (motor): Goblin kampı (${camp.name}) bomboş; kalan çadırları dağıttın.${note ? ` ${note}` : ''}` };
   }
   encounter = campRaidEncounter(camp);
+  soundEngine.playSfx('combat_alert');
   return {
     minutes: 5,
     text: `BASKIN (motor): Goblin kampına (${camp.name}) daldın! ${encounter.label}. Dövüş başladı; kaçmak zor (zorluk ${encounter.fleeDc}).`,
@@ -796,6 +802,7 @@ export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
   encounter = campRaidEncounter(camp);
   encounter.fighting = false;
   encounter.label = `kampta (${camp.name}) fark edildin! ${encounter.label}`;
+  soundEngine.playSfx('combat_alert');
   return { minutes: 20, diceLog: log, text: `SIZMA (motor): Bir kuru dal çatırdadı; nöbetçi bağırdı. ${encounter.label}. Kaç, saklan ya da dövüş. ${chk.notes.join(' ')}`.trim() };
 }
 
@@ -831,6 +838,7 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
   const scent = target === 'iz' && members().some((m) => raceTraits(m.race).includes('koku_izi')) ? 1 : 0;
   const extra = scent + (character.prog?.pet ? 1 : 0) + (target === 'su' && hasPerk(character, 'yol_bilen') ? 2 : 0);
   const chk = skillCheck(character, skill, 'sezgi', dc, ctx.minutes, { label: `Arama (${target})`, extra, words: ['Başarı', 'Başarısızlık'], crisis: 'keskin_goz' });
+  soundEngine.playSfx('search_rustle', 0.85);
   const ok = chk.ok;
   const diceLog = chk.log;
   const found: string[] = [];
@@ -909,11 +917,13 @@ export function resolveDrink(ctx: ActionCtx): InstantResult {
     if (i >= 0) {
       inv[i] = EMPTY_WATERSKIN;
       ctx.character.needs.susuzluk = Math.max(0, ctx.character.needs.susuzluk - 60);
+      soundEngine.playSfx('drink');
       return { minutes: 2, text: 'İÇME (motor): Su tulumundan içtin; tulum boşaldı. Susuzluğun büyük ölçüde geçti.' };
     }
     if (ctx.k.currentSettlement) {
       ctx.character.needs.susuzluk = 0;
       for (let j = 0; j < inv.length; j++) if (inv[j] === EMPTY_WATERSKIN) inv[j] = FULL;
+      soundEngine.playSfx('drink');
       return { minutes: 5, text: 'İÇME (motor): Yerleşimin çeşmesinden ya da kuyusundan doyasıya içtin. Susuzluğun geçti.' };
     }
     return { minutes: 1, text: 'İÇME (motor): Yakında içilecek su yok.' };
@@ -921,6 +931,7 @@ export function resolveDrink(ctx: ActionCtx): InstantResult {
   ctx.character.needs.susuzluk = 0;
   let refilled = 0;
   for (let i = 0; i < inv.length; i++) if (inv[i] === EMPTY_WATERSKIN) { inv[i] = FULL; refilled++; }
+  soundEngine.playSfx('drink');
   if (refilled) {
     return { minutes: 7, text: `İÇME (motor): Suya eğilip doyasıya içtin ve su tulumunu doldurdun. Susuzluğun geçti.` };
   }
@@ -947,6 +958,7 @@ export function resolveEat(ctx: ActionCtx, want: string): InstantResult {
   n.aclik = Math.max(0, n.aclik - food.aclik);
   n.susuzluk = Math.max(0, n.susuzluk - food.susuzluk);
   const extra = [applyFoodBuff(ctx.character, item, ctx.minutes), rawMeatNote(item)].filter(Boolean).join(' ');
+  soundEngine.playSfx('eat');
   return { minutes: 5, text: `YEME (motor): ${item} yedin. Açlığın biraz azaldı.${extra ? ` ${extra}` : ''}` };
 }
 
