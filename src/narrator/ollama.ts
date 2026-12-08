@@ -37,7 +37,10 @@ export function saveModelName(name: string) {
 export async function listModels(): Promise<string[]> {
   const res = await fetch(`${BASE}/api/tags`);
   if (!res.ok) throw new Error(`Ollama yanıt vermedi (${res.status})`);
-  const data = (await res.json()) as { models?: { name: string }[] };
+  const data = (await res.json()) as { models?: { name: string }[]; offline?: boolean };
+  if (data.offline) {
+    throw new Error('Ollama çevrimdışı');
+  }
   return (data.models ?? []).map((m) => m.name);
 }
 
