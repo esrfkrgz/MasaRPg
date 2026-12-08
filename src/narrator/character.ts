@@ -63,6 +63,8 @@ export interface PlayerCharacter {
   storage?: import('./property').StorageBox[];
   /** Satın alınan evler */
   houses?: import('./property').House[];
+  /** Beceriler, yetenekler, unvanlar, yaralar, fraksiyonlar, serüvenler (skills.ts) */
+  prog?: import('./skills').PlayerProgress;
 }
 
 // ---------------------------------------------------------------------------

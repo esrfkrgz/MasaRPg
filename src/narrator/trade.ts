@@ -6,6 +6,7 @@ import { abilityMod, canCarry, carryLimit, groupInventory, rollBonus, type Playe
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, type ItemDef, type ItemKind } from './items';
 import { getPlace, peopleHere } from './town';
+import { addSkillXp, healWounds, priceFactor, skillCheck } from './skills';
 
 /**
  * Ticaret: alım, satım ve gündelik iş.
@@ -16,7 +17,8 @@ import { getPlace, peopleHere } from './town';
  */
 
 const SELLS: Partial<Record<LandmarkId, ItemKind[]>> = {
-  market: ['yiyecek', 'giysi', 'alet', 'silah', 'zirh', 'sifa'],
+  market: ['yiyecek', 'giysi', 'alet', 'silah', 'zirh', 'sifa', 'kitap'],
+  archive: ['kitap'],
   tavern: ['yiyecek', 'icecek', 'konak'],
   harbor: ['yiyecek', 'alet'],
   caravanyard: ['yiyecek', 'alet', 'giysi'],
@@ -64,6 +66,8 @@ function sellsHere(sid: SettlementId, lm: LandmarkId, economy: WorldEconomyState
     if (i.noBuy) return false;
     if (supplyOf(economy, sid, i) === 'yok' && !cr.has('black_market')) return false;
     if (i.lodging) return lm === 'tavern';
+    // Kitaplar arşivde ve Altınova pazarında
+    if (i.kind === 'kitap') return lm === 'archive' || (lm === 'market' && sid === 'altinova');
     if (i.kind === 'sifa' && i.service) return lm === 'infirmary' || lm === 'grove';
     if (i.service) return lm === 'tavern' || lm === 'market' || lm === 'harbor' || lm === 'caravanyard';
     if (lm === 'harbor' && i.kind === 'yiyecek') return i.keys.includes('balik') || i.keys.includes('ekmek');
@@ -107,7 +111,7 @@ export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c
   if (goods.length) {
     lines.push(
       `BURADA SATILANLAR ("al" eylemiyle; fiyatları motor belirler, başka fiyat söyleme): ${goods
-        .map((i) => `${i.name} ${formatMoney(buyPrice(economy, sid, i))}${supplyOf(economy, sid, i) === 'kit' ? ' (az kalmış)' : supplyOf(economy, sid, i) === 'yok' ? ' (el altından, karaborsa)' : ''}`)
+        .map((i) => `${i.name} ${formatMoney(Math.round(buyPrice(economy, sid, i) * priceFactor(c, sid, false)))}${supplyOf(economy, sid, i) === 'kit' ? ' (az kalmış)' : supplyOf(economy, sid, i) === 'yok' ? ' (el altından, karaborsa)' : ''}`)
         .join('; ')}.`
     );
     const missing = ITEMS.filter((i) => !i.noBuy && (SELLS[lm] ?? []).includes(i.kind) && supplyOf(economy, sid, i) === 'yok' && !goods.includes(i));
@@ -140,20 +144,11 @@ function wagePerHour(c: PlayerCharacter, economy?: WorldEconomyState, sid?: Sett
   return Math.max(3, Math.round(w));
 }
 
-function haggle(c: PlayerCharacter): { factor: number; log: { text: string; success: boolean } } {
-  const mod = abilityMod(c.abilities.karizma) + rollBonus(c);
-  const roll = rollDie(20);
-  const total = roll + mod;
+function haggle(c: PlayerCharacter, now: number): { factor: number; log: { text: string; success: boolean }; notes: string[] } {
   const dc = 12;
-  const ok = roll === 20 || (roll !== 1 && total >= dc);
-  const factor = ok ? (total >= dc + 5 ? 0.25 : 0.15) : total <= dc - 5 ? -0.1 : 0;
-  return {
-    factor,
-    log: {
-      text: `Pazarlık: d20 = ${roll} Karizma ${mod >= 0 ? '+' : ''}${mod} → ${total} / ${dc} · ${ok ? 'Başarı' : 'Başarısızlık'}`,
-      success: ok,
-    },
-  };
+  const r = skillCheck(c, 'pazarlik', 'karizma', dc, now, { label: 'Pazarlık', words: ['Başarı', 'Başarısızlık'] });
+  const factor = r.ok ? (r.total >= dc + 5 ? 0.25 : 0.15) : r.total <= dc - 5 ? -0.1 : 0;
+  return { factor, log: r.log, notes: r.notes };
 }
 
 /** Satıcının oyuncuya güveni fiyatı biraz değiştirir */
@@ -178,7 +173,8 @@ function applyItem(c: PlayerCharacter, item: ItemDef, now = 0, sid?: string): st
   if (item.service && item.heal) {
     const before = c.hp;
     c.hp = Math.min(c.maxHp, c.hp + rollHeal(item.heal));
-    return `şifacı yaralarını temizleyip sardı (can ${before} → ${c.hp}/${c.maxHp})`;
+    const w = healWounds(c, 1);
+    return `şifacı yaralarını temizleyip sardı (can ${before} → ${c.hp}/${c.maxHp})${w ? `. ${w}` : ''}`;
   }
   if (item.ac) {
     const cur = c.armor ? itemByName(c.armor) : undefined;
@@ -233,9 +229,9 @@ export function resolveBuy(
   }
   const n = Math.max(1, Math.min(10, Math.round(count || 1)));
   let factor = sellerFactor(economy, sid, lm, kisi);
-  const h = bargain ? haggle(c) : null;
+  const h = bargain ? haggle(c, now) : null;
   if (h) factor += h.factor;
-  const unit = Math.max(1, Math.round(buyPrice(economy, sid, item) * (1 - factor)));
+  const unit = Math.max(1, Math.round(buyPrice(economy, sid, item) * priceFactor(c, sid, false) * (1 - factor)));
   const total = unit * n;
   if (c.money < total) {
     const afford = Math.floor(c.money / unit);
@@ -260,7 +256,7 @@ export function resolveBuy(
     diceLog: h?.log,
     text: `ALIŞVERİŞ (motor): ${fit > 1 ? `${fit} × ` : ''}${item.name} için ${formatMoney(paid)} ödedin${fit < n ? ` (yalnızca ${fit} tanesini taşıyabildin)` : ''}${
       h ? (h.factor > 0 ? ' (pazarlıkla indirim aldın)' : h.factor < 0 ? ' (pazarlık ters tepti, satıcı fiyatı artırdı)' : ' (pazarlık işe yaramadı)') : ''
-    }. ${[...new Set(done)].join('; ')}. Kesende kalan: ${formatMoney(c.money)}.`,
+    }. ${[...new Set(done)].join('; ')}. Kesende kalan: ${formatMoney(c.money)}.${h?.notes.length ? ` ${h.notes.join(' ')}` : ''}`,
   };
 }
 
@@ -271,7 +267,8 @@ export function resolveSell(
   want: string,
   count: number,
   bargain: boolean,
-  kisi?: string
+  kisi?: string,
+  now = 0
 ): InstantResult {
   const sid = k.currentSettlement;
   const lm = getPlace(k);
@@ -286,15 +283,16 @@ export function resolveSell(
   }
   if (!items.length) return { minutes: 0, text: `SATIŞ (motor): Üzerinde "${want}" yok. Envanterin: ${groupInventory(c.inventory) || 'boş'}.` };
   let factor = sellerFactor(economy, sid, lm, kisi);
-  const h = bargain ? haggle(c) : null;
+  const h = bargain ? haggle(c, now) : null;
   if (h) factor += h.factor;
+  const pf = priceFactor(c, sid, true);
   const sold: string[] = [];
   const refused: string[] = [];
   let gained = 0;
   for (const item of items) {
     const have = c.inventory.filter((x) => x === item.name).length;
     const n = items.length > 1 || !count ? have : Math.max(1, Math.min(have, Math.round(count)));
-    const unit = Math.max(0, Math.round(sellPrice(economy, sid, item) * (1 + factor)));
+    const unit = Math.max(0, Math.round(sellPrice(economy, sid, item) * pf * (1 + factor)));
     if (unit === 0) {
       refused.push(item.name);
       continue;
@@ -311,7 +309,7 @@ export function resolveSell(
   return {
     minutes: bargain ? 5 : 2,
     diceLog: h?.log,
-    text: `SATIŞ (motor): ${parts.join(' ')} Kesende: ${formatMoney(c.money)}.`,
+    text: `SATIŞ (motor): ${parts.join(' ')} Kesende: ${formatMoney(c.money)}.${h?.notes.length ? ` ${h.notes.join(' ')}` : ''}`,
   };
 }
 
@@ -323,8 +321,12 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   const pay = wagePerHour(c, economy, k.currentSettlement) * hours;
   c.money += pay;
   c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + hours * 6);
+  // Mekâna göre iş biraz zanaat öğretir (en çok 3. düzeye kadar)
+  const lm = getPlace(k);
+  const craft = lm === 'tavern' ? 'asci' : lm === 'tannery' ? 'deri' : lm === 'infirmary' || lm === 'grove' ? 'sifa' : lm === 'hunters' ? 'avcilik' : lm === 'market' || lm === 'caravanyard' ? 'pazarlik' : null;
+  const learned = craft ? addSkillXp(c, craft, hours * 0.4, k.lastMinutes ?? 0, 3) : [];
   return {
     minutes: m,
-    text: `İŞ (motor): ${hours} saat gündelik işte çalıştın (yük taşıma, ayak işleri) ve ${formatMoney(pay)} kazandın. Yoruldun. Kesende: ${formatMoney(c.money)}.`,
+    text: `İŞ (motor): ${hours} saat gündelik işte çalıştın (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'}) ve ${formatMoney(pay)} kazandın. Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,
   };
 }

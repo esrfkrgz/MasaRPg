@@ -12,6 +12,12 @@ import { findOverlandHexPath } from '../hexPathfinding';
 import { onCombatEnded, ROMANCE_LEVELS, TALK_TOPICS, type RomanceLevel, type TalkTopic } from './party';
 import type { QuestOp } from './quests';
 import type { GuildOp } from './guildPlayer';
+import type { SagaOp } from './questEngine';
+import { sagaCombatResult, sagaTracks } from './questEngine';
+import { addWound, hasPerk, raceTraits, skillCheck, skillLevel, type SkillId } from './skills';
+import { applyFoodBuff, rawMeatNote, seasonalForage } from './crafting';
+import { isStealth, layTrail, readOtherTracks, stealthCheck, STEALTH_SPEED } from './trails';
+import { members } from './party';
 import { afterCombat } from './playerWorld';
 import { destroyGoblinCampByPlayer, rescueCampCaptives } from '../economySimulation';
 import { addRumor } from '../rumorNetwork';
@@ -71,7 +77,15 @@ export type NarratorAction =
   | { tur: 'kullan'; esya: string }
   | { tur: 'at'; esya: string; adet?: number }
   | { tur: 'depo'; islem: 'koy' | 'al'; esya: string; adet?: number }
-  | { tur: 'yolculuk'; yer: string };
+  | { tur: 'yolculuk'; yer: string }
+  | { tur: 'ogren'; kisi?: string; beceri?: string; izle: boolean }
+  | { tur: 'oku'; esya: string }
+  | { tur: 'uret'; tarif: string }
+  | { tur: 'avla' }
+  | { tur: 'yetenek'; islem: 'sec' | 'kullan'; ad: string }
+  | { tur: 'seruven'; islem: SagaOp; id?: string; yol?: string; secim?: string }
+  | { tur: 'ceza'; islem: 'ode' }
+  | { tur: 'gizli'; acik: boolean };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -158,6 +172,31 @@ export function parseAction(raw: unknown): NarratorAction | null {
     return tur.startsWith('yolculuk') || tur.startsWith('seyahat') ? { tur: 'yolculuk', yer: String(o.yer ?? o.hedef ?? '') } : { tur: 'mekan', yer: String(o.yer ?? '') };
   }
   if (tur.startsWith('mekan')) return { tur: 'mekan', yer: String(o.yer ?? '') };
+  // Beceri sistemi
+  if (tur.startsWith('ogren') || tur.startsWith('ders') || tur.startsWith('izle')) {
+    const op = fold(String(o.islem ?? o.işlem ?? ''));
+    return { tur: 'ogren', kisi: o.kisi ? String(o.kisi) : undefined, beceri: o.beceri ? String(o.beceri) : undefined, izle: tur.startsWith('izle') || op.startsWith('izle') };
+  }
+  if (tur.startsWith('oku')) return { tur: 'oku', esya: String(o.esya ?? o.eşya ?? o.kitap ?? '') };
+  if (tur.startsWith('uret') || tur.startsWith('pisir') || tur.startsWith('yap') || tur.startsWith('dov') && (o.tarif || o.esya) || tur.startsWith('tabakla') || tur.startsWith('kaynat')) {
+    return { tur: 'uret', tarif: String(o.tarif ?? o.esya ?? o.eşya ?? '') };
+  }
+  if (tur.startsWith('avla') || tur === 'av') return { tur: 'avla' };
+  if (tur.startsWith('yetenek')) {
+    const op = fold(String(o.islem ?? o.işlem ?? 'kullan'));
+    return { tur: 'yetenek', islem: op.startsWith('sec') ? 'sec' : 'kullan', ad: String(o.ad ?? o.yetenek ?? o.esya ?? '') };
+  }
+  if (tur.startsWith('seruven') || tur.startsWith('serüven')) {
+    const op = fold(String(o.islem ?? o.işlem ?? 'yol'));
+    const islem: SagaOp = /kabul|ustlen/.test(op) ? 'kabul' : /sorgu|arastir|sor/.test(op) ? 'sorgula' : /karar|sec/.test(op) ? 'karar' : /teslim|bitir|haber/.test(op) ? 'teslim' : /birak|vazgec/.test(op) ? 'birak' : 'yol';
+    return { tur: 'seruven', islem, id: o.id != null ? String(o.id) : undefined, yol: o.yol ? String(o.yol) : o.beceri ? String(o.beceri) : undefined, secim: o.secim ? String(o.secim) : o.seçim ? String(o.seçim) : undefined };
+  }
+  if (tur.startsWith('ceza') || tur.startsWith('kefaret')) return { tur: 'ceza', islem: 'ode' };
+  if (tur.startsWith('gizli') || tur.startsWith('hareket') || tur === 'mod') {
+    const op = fold(String(o.islem ?? o.işlem ?? o.mod ?? ''));
+    const off = o.acik === false || o.açık === false || /kapa|birak|bitir|kaldir|normal|hayir/.test(op);
+    return { tur: 'gizli', acik: !off };
+  }
   if (tur === 'at' || tur.startsWith('birak') || tur.startsWith('firlat') || tur.startsWith('cope')) {
     const adet = Number(o.adet);
     return { tur: 'at', esya: String(o.esya ?? o.eşya ?? ''), adet: Number.isFinite(adet) && adet > 0 ? Math.round(adet) : undefined };
@@ -429,6 +468,7 @@ function walkPxPerMin(ctx: ActionCtx, cell: HexCellData | undefined, grade = 0):
   f /= WEATHER_META[ctx.economy.weather].movePenalty;
   if (ctx.character.barefoot) f *= 0.85;
   if (ctx.character.needs.yorgunluk >= 70) f *= 0.75;
+  if (isStealth(ctx.character)) f *= STEALTH_SPEED;
   return (4.5 / 60) * f / KM_PER_PX;
 }
 
@@ -501,6 +541,12 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   w.climbM = (w.climbM ?? 0) + climbM;
   const moved = movePlayerTo(k, nx, ny, zones, economy);
   ctx.minutes += WALK_STEP_MIN;
+  // İzler ve gizli mod (yerleşim dışında)
+  if (!k.currentSettlement) {
+    layTrail(character, k, economy, ctx.minutes, cellAt(env, k.x, k.y)?.moisture);
+    const sn = stealthCheck(character, ctx.minutes);
+    if (sn) note(w, sn);
+  }
   if (moved.enteredSettlement) {
     const z = zones.find((zz) => zz.city?.id === moved.enteredSettlement);
     if (w.dest?.sid === moved.enteredSettlement) return { stop: `Hedefe vardın: ${w.dest.label}; yerleşimin içindesin.`, diceLog: null };
@@ -562,7 +608,8 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
     const d = Math.hypot(camp.x - k.x, camp.y - k.y) * KM_PER_PX;
     if (d < 6 && (!campNear || d < campNear.d)) campNear = { camp, d };
   }
-  const goblinP = campNear ? 0.05 * (1 - campNear.d / 6) * (0.5 + (campNear.camp.aggression ?? 50) / 100) + (danger / 100) * 0.01 : 0;
+  const sneak = isStealth(character) ? 0.5 : 1;
+  const goblinP = sneak * (campNear ? 0.05 * (1 - campNear.d / 6) * (0.5 + (campNear.camp.aggression ?? 50) / 100) + (danger / 100) * 0.01 : 0);
   const patrolP = ((cell?.patrolEncounterPct ?? 0) / 100) * 0.025;
   const threat = rollDie(100);
   if (campNear && threat <= Math.round(goblinP * 100)) {
@@ -659,11 +706,25 @@ export function resolveCombatAction(ctx: ActionCtx, tur: 'saldir' | 'kac' | 'sak
         : tur === 'saklan'
           ? resolveHide(e, ctx.character, ctx.economy, cell?.forestCover ?? 0)
           : resolveTalk(e, ctx.character, ctx.economy);
+  return finishCombatOut(ctx, e, out);
+}
+
+/** Dövüş turunun sonucunu işler; dövüş bittiyse sonrasını uygular */
+export function finishCombatOut(ctx: ActionCtx, e: Encounter, out: { minutes: number; text: string; logs: { text: string; success: boolean }[]; ended: boolean }): InstantResult {
   if (out.ended) {
     encounter = null;
     const won = e.foes.every((f) => f.state !== 'ayakta') && !e.playerDown;
     const after = afterCombat(e, won, { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes });
     const notes = onCombatEnded(won && ctx.character.hp > 1, ctx.minutes);
+    // Ağır yenilgi kalıcı iz bırakır
+    if (e.playerDown) {
+      const w = addWound(ctx.character, ctx.minutes, rollDie(100) <= 35);
+      if (w) after.notes.push(w);
+    }
+    if (e.sagaId != null) {
+      const sn = sagaCombatResult(ctx.character, e.sagaId, won);
+      if (sn) after.notes.push(sn);
+    }
     const extra = [after.notes.join(' '), notes.length ? `PARTİ: ${notes.join(' ')}` : ''].filter(Boolean).join(' ');
     return { minutes: out.minutes + after.minutes, text: extra ? `${out.text} ${extra}` : out.text, diceLogs: out.logs };
   }
@@ -711,11 +772,9 @@ export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
   const night = hour >= 21 || hour < 5;
   const cell = cellAt(ctx.env, ctx.k.x, ctx.k.y);
   const dc = 15 - (night ? 3 : 0) - ((cell?.forestCover ?? 0) >= 60 ? 1 : 0) + (camp.hasHobgoblin ? 2 : 0) + Math.min(3, Math.floor(camp.population / 15));
-  const mod = abilityMod(c.abilities.ceviklik) + rollBonus(c);
-  noteAbilityUse(c, 'ceviklik');
-  const r = rollDie(20);
-  const ok = r === 20 || (r !== 1 && r + mod >= dc);
-  const log = { text: `Sızma: d20 = ${r} Çeviklik ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${dc} · ${ok ? 'fark edilmedin' : 'fark edildin'}`, success: ok };
+  const chk = skillCheck(c, 'gizlilik', 'ceviklik', dc, ctx.minutes, { label: 'Sızma', words: ['fark edilmedin', 'fark edildin'] });
+  const ok = chk.ok;
+  const log = chk.log;
   if (ok) {
     const freed = rescueCampCaptives(ctx.economy, camp.id, Math.min(camp.captives, 2 + rollDie(3)), 'Bir yabancı');
     addRumor(ctx.economy, {
@@ -727,7 +786,7 @@ export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
       place: camp.name,
       lifeDays: 30,
     });
-    const notes = gainXp(c, 30 + freed * 15, 'esir kurtarmak');
+    const notes = [...chk.notes, ...gainXp(c, 30 + freed * 15, 'esir kurtarmak')];
     return {
       minutes: 60,
       diceLog: log,
@@ -737,7 +796,7 @@ export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
   encounter = campRaidEncounter(camp);
   encounter.fighting = false;
   encounter.label = `kampta (${camp.name}) fark edildin! ${encounter.label}`;
-  return { minutes: 20, diceLog: log, text: `SIZMA (motor): Bir kuru dal çatırdadı; nöbetçi bağırdı. ${encounter.label}. Kaç, saklan ya da dövüş.` };
+  return { minutes: 20, diceLog: log, text: `SIZMA (motor): Bir kuru dal çatırdadı; nöbetçi bağırdı. ${encounter.label}. Kaç, saklan ya da dövüş. ${chk.notes.join(' ')}`.trim() };
 }
 
 /** Kayıt için: arama noktalarında bulunan ama alınmamış şeyler */
@@ -764,15 +823,16 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
   const { k, character } = ctx;
   const cell = cellAt(ctx.env, k.x, k.y);
   const winter = getGameCalendar(ctx.minutes).season === 'winter';
-  const mod = abilityMod(character.abilities.sezgi) + rollBonus(character);
-  noteAbilityUse(character, 'sezgi');
-  const roll = rollDie(20);
-  const dc = SEARCH_DC[target] + (getGameCalendar(ctx.minutes).phase === 'night' ? 4 : 0);
-  const ok = roll === 20 || (roll !== 1 && roll + mod >= dc);
-  const diceLog = {
-    text: `Arama (${target}): d20 = ${roll} Sezgi ${mod >= 0 ? '+' : ''}${mod} → ${roll + mod} / ${dc} · ${ok ? 'Başarı' : 'Başarısızlık'}`,
-    success: ok,
-  };
+  // Gece: partide gece gören biri (elf, hayvan-soylu) varsa ceza yarıya iner
+  const night = getGameCalendar(ctx.minutes).phase === 'night';
+  const nightSight = members().some((m) => raceTraits(m.race).includes('gece_gorusu')) || raceTraits(character.race).includes('gece_gorusu');
+  const dc = SEARCH_DC[target] + (night ? (nightSight ? 2 : 4) : 0);
+  const skill: SkillId | null = target === 'iz' ? 'iz' : target === 'yiyecek' ? 'otlar' : target === 'su' ? 'yon' : null;
+  const scent = target === 'iz' && members().some((m) => raceTraits(m.race).includes('koku_izi')) ? 1 : 0;
+  const extra = scent + (character.prog?.pet ? 1 : 0) + (target === 'su' && hasPerk(character, 'yol_bilen') ? 2 : 0);
+  const chk = skillCheck(character, skill, 'sezgi', dc, ctx.minutes, { label: `Arama (${target})`, extra, words: ['Başarı', 'Başarısızlık'], crisis: 'keskin_goz' });
+  const ok = chk.ok;
+  const diceLog = chk.log;
   const found: string[] = [];
   const lines: string[] = [];
   // Yolda gözle görülmüş bir şeyi toplamak için zar gerekmez
@@ -812,12 +872,16 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
     else lines.push('İşe yarar bir taş bulamadın.');
   }
   if (target === 'iz' || (target === 'genel' && ok)) {
-    const near = ctx.economy.wildlifeGroups
-      .filter((g) => g.count > 0 && Math.hypot(g.x - k.x, g.y - k.y) < 3 / KM_PER_PX)
-      .sort((a, b) => Math.hypot(a.x - k.x, a.y - k.y) - Math.hypot(b.x - k.x, b.y - k.y))[0];
-    if (near && ok) lines.push(`Yerde izler var: ${near.name} izleri, ${directionLabel(near.x - k.x, near.y - k.y)} yönüne gidiyor.`);
+    const tl = readTracks(ctx, ok && target === 'iz');
+    if (tl.length) lines.push(...tl);
     else if (target === 'iz') lines.push('Kayda değer bir iz bulamadın.');
   }
+  // Mevsimlik otlar (otlar becerisi)
+  if (ok && (target === 'yiyecek' || target === 'genel')) {
+    const herb = seasonalForage(character, cell?.terrain, cell?.forestCover ?? 0, ctx.minutes);
+    if (herb) found.push(herb);
+  }
+  lines.push(...chk.notes);
   const taken: string[] = [];
   const left: string[] = [];
   for (const f of found) {
@@ -882,5 +946,60 @@ export function resolveEat(ctx: ActionCtx, want: string): InstantResult {
   const food = foodOf(item)!;
   n.aclik = Math.max(0, n.aclik - food.aclik);
   n.susuzluk = Math.max(0, n.susuzluk - food.susuzluk);
-  return { minutes: 5, text: `YEME (motor): ${item} yedin. Açlığın biraz azaldı.` };
+  const extra = [applyFoodBuff(ctx.character, item, ctx.minutes), rawMeatNote(item)].filter(Boolean).join(' ');
+  return { minutes: 5, text: `YEME (motor): ${item} yedin. Açlığın biraz azaldı.${extra ? ` ${extra}` : ''}` };
+}
+
+// ---------------------------------------------------------------------------
+// İz okuma: düzey arttıkça daha uzak, daha ayrıntılı (görüşün ötesi)
+
+function ageWord(minutes: number): string {
+  return minutes < 180 ? 'çok taze, birkaç saatlik' : minutes < 24 * 60 ? 'bugünden kalma' : 'birkaç günlük';
+}
+
+/**
+ * İzler: 2. düzeyden sonra (iz okuma yeteneğiyle) birkaç km ötedeki sürüleri, kampları seçer.
+ * Ayrıntı düzeye göre: tür ve yön → sayı → yaralı mı, ne kadar taze → in ve kamp ipuçları.
+ * Kamp ipucu bilinen kamplara eklenir (oyuncu ne öğrendiyse haritada o görünür).
+ */
+export function readTracks(ctx: ActionCtx, success: boolean): string[] {
+  const { k, character: c, economy } = ctx;
+  if (!success) return [];
+  const lv = skillLevel(c, 'iz');
+  const perk = hasPerk(c, 'iz_okuma');
+  const rangeKm = perk ? 3 + lv * 1.2 : 3;
+  const groups = economy.wildlifeGroups
+    .filter((g) => g.count > 0)
+    .map((g) => ({ g, d: Math.hypot(g.x - k.x, g.y - k.y) * KM_PER_PX }))
+    .filter((x) => x.d <= rangeKm)
+    .sort((a, b) => a.d - b.d)
+    .slice(0, perk ? 3 : 1);
+  const out: string[] = [];
+  for (const { g, d } of groups) {
+    const parts = [`${g.name} izleri, ${directionLabel(g.x - k.x, g.y - k.y)} yönüne`];
+    if (perk || lv >= 2) parts.push(`~${d < 1 ? 'yarım' : Math.round(d)} km ötede`);
+    if (lv >= 4) parts.push(`${g.count} kadar hayvan`);
+    if (lv >= 6) {
+      parts.push(ageWord(Math.max(0, ctx.minutes - (g.lastMovedAt ?? ctx.minutes))));
+      if (g.hunger > 60) parts.push(g.category === 'predator' ? 'aç ve huzursuz' : 'zayıf düşmüşler');
+      if (g.aggression > 60) parts.push('saldırgan');
+    }
+    out.push(`Yerde izler var: ${parts.join(', ')}.`);
+  }
+  // Kamp ipuçları: 5. düzeyde, iz okuma yeteneğiyle
+  if (perk && lv >= 5) {
+    const camp = economy.goblinCamps
+      .filter((cp) => cp.population > 0 && !k.knownCamps.has(cp.id))
+      .map((cp) => ({ cp, d: Math.hypot(cp.x - k.x, cp.y - k.y) * KM_PER_PX }))
+      .filter((x) => x.d <= rangeKm + 2)
+      .sort((a, b) => a.d - b.d)[0];
+    if (camp) {
+      k.knownCamps.add(camp.cp.id);
+      out.push(`Küçük, çıplak ayak izleri ve sürüklenmiş ganimet izleri: ${directionLabel(camp.cp.x - k.x, camp.cp.y - k.y)} yönünde, ~${Math.round(camp.d)} km ötede bir goblin kampı olmalı (${camp.cp.name}; artık yerini biliyorsun).`);
+    }
+  }
+  // Goblinler, gruplar, yolcular ve peşindekiler (elfler iz bırakmaz)
+  out.push(...readOtherTracks(k, economy, c, ctx.minutes, rangeKm));
+  out.push(...sagaTracks(c, k));
+  return out;
 }

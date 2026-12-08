@@ -21,6 +21,7 @@ import type { NeedMods } from './needs';
 import { setPlaceState } from './town';
 import { getParty } from './party';
 import { getNpcProfile, rememberNpc } from '../npcLife';
+import { addBounty, bountyIn, countDeed, mainTitle, prog, shiftFaction, type TitleDef } from './skills';
 
 /**
  * Oyuncunun dünyayla bağı: yaptıklarının ün ve söylenti olarak yayılması, dövüş sonrası
@@ -64,6 +65,8 @@ export function nearestSettlement(k: PlayerKnowledge, zones: MergedMapZone[]): {
 /** Söylentilerde oyuncu nasıl anılır: ünlüyse adıyla, değilse görünüşüyle */
 export function actorLabel(c: PlayerCharacter, economy: WorldEconomyState, sid: SettlementId | null): string {
   const rep = sid ? getReputation(economy, sid) : 0;
+  const title = mainTitle(c);
+  if (title) return `"${title}" denen ${c.name}`;
   if (Math.abs(rep) >= 25 || (c.level ?? 1) >= 4) return `${c.name} adındaki yabancı`;
   return c.gender === 'kadın' ? 'yabancı bir kadın' : 'yabancı bir adam';
 }
@@ -120,6 +123,39 @@ const DEED_RUMOR: Partial<Record<Deed, string>> = {
   soz_bozmak: 'sözünü bozmuş',
 };
 
+/** Yeni unvan: söylenti olur, yerleşimde ozanlar türküsünü yakar (fiyatlara kalıcı iz) */
+export function announceTitle(t: TitleDef, w: WorldCtx): string {
+  const near = nearestSettlement(w.k, w.zones);
+  const sid = near && near.km <= 15 ? near.sid : null;
+  if (sid && CIVILIZED.includes(sid)) {
+    addRumor(w.economy, {
+      topic: 'stranger_title',
+      origin: sid,
+      at: w.minutes,
+      subjectId: `oyuncu:unvan:${t.id}`,
+      place: getSettlementName(sid),
+      actor: w.character.name,
+      what: t.label,
+      lifeDays: 60,
+    });
+    prog(w.character).marks.push({ sid, text: t.fear ? `${getSettlementName(sid)} halkı "${t.label}" adını fısıltıyla anıyor` : `${getSettlementName(sid)} ozanları "${t.label}" türküsünü söylüyor`, price: t.price ?? 0, at: w.minutes });
+  }
+  return `UNVAN: Artık halk sana "${t.label}" diyor; adın söylentiyle yayılacak (${t.attitude}).`;
+}
+
+/** Kötülüklerin bedeli: kelle ve fraksiyonlar */
+const DEED_BOUNTY: Partial<Record<Deed, number>> = { hirsizlik: 200, kanun_cignemek: 150, acimasizlik: 300, masuma_zarar: 500, zorbalik: 100 };
+const DEED_FACTION: Partial<Record<Deed, [import('./skills').FactionId, number][]>> = {
+  hirsizlik: [['karaborsa', 4], ['tuccarlar', -6]],
+  kanun_cignemek: [['karaborsa', 4], ['soylular', -5]],
+  masuma_zarar: [['soylular', -8]],
+  acimasizlik: [['karaborsa', 2]],
+  yardim: [['soylular', 1]],
+  comertlik: [['tuccarlar', 1]],
+  soz_tutmak: [['tuccarlar', 2]],
+  soz_bozmak: [['tuccarlar', -4]],
+};
+
 /**
  * Anlatıcının bildirdiği davranışlar: yerleşimde ya da yakınındaysa tanıklar olur, ün değişir
  * ve belirgin bir iyilik ya da kötülük söylentiye dönüşüp yayılır.
@@ -143,6 +179,19 @@ export function applyDeedsToWorld(deeds: Deed[], w: WorldCtx): string[] {
   const d = Math.max(-10, Math.min(6, Math.round(sum * scale)));
   const rn = shiftReputation(w.economy, near.sid, d);
   if (rn) notes.push(rn);
+  // Fraksiyonlar ve kelle (yalnızca tanıklı yerde)
+  for (const dd of uniq) {
+    for (const [f, v] of DEED_FACTION[dd] ?? []) {
+      const fn = shiftFaction(w.character, f, v * scale);
+      if (fn) notes.push(fn);
+    }
+    const b = DEED_BOUNTY[dd];
+    if (b && CIVILIZED.includes(near.sid)) notes.push(addBounty(w.character, near.sid, Math.round(b * scale), DEED_LABEL[dd], w.minutes));
+    if ((DEED_REP[dd] ?? 0) <= -4) {
+      const t = countDeed(w.character, 'kotu');
+      if (t) notes.push(announceTitle(t, w));
+    }
+  }
   // Ağır kötülük kalıcı leke bırakır: ün sonradan ne kadar iyilik yapılsa da eski tavanına çıkamaz
   if (worst && DEED_REP[worst] <= -3 && CIVILIZED.includes(near.sid)) {
     addReputationScar(w.economy, near.sid, Math.abs(DEED_REP[worst]) * scale * 1.5);
@@ -192,6 +241,32 @@ export function afterCombat(e: Encounter, won: boolean, w: WorldCtx): AfterComba
   }
   if (won) xp += 10;
   notes.push(...gainXp(c, xp, 'dövüşlerden öğrendiklerin'));
+  // Unvan sayaçları
+  const titleCounts: [string, number][] = [];
+  if (e.kind === 'goblin') titleCounts.push(['goblin', dead.length]);
+  if (e.kind === 'beast') {
+    const bears = dead.filter((f) => /ayı|pençe|göz/i.test(f.name)).length;
+    titleCounts.push(['ayi', bears], ['yirtici', dead.length - bears]);
+  }
+  for (const [key, n] of titleCounts) {
+    if (n <= 0) continue;
+    const t = countDeed(c, key, n);
+    if (t) notes.push(announceTitle(t, w));
+  }
+  // Ödül avcıları: yenersen kelle kalır ama korkarlar; yenilirsen cezayı kesenden alırlar
+  if (e.bounty) {
+    if (won) notes.push('Ödül avcıları dağıldı; ama başındaki ödül duruyor, başkaları da gelecek.');
+    else if (e.playerDown) {
+      const sid = e.bounty;
+      const due = bountyIn(c, sid);
+      const took = Math.min(c.money, due);
+      c.money -= took;
+      prog(c).bounties = prog(c).bounties.filter((b) => b.sid !== sid);
+      notes.push(`Ödül avcıları seni bağlayıp ${getSettlementName(sid as SettlementId)} muhafızlarına teslim etti; kesenden ${formatMoney(took)} ceza alındı, kellen düştü. Bir gece zindanda kaldın.`);
+      e.rescuedBy = 'muhafızlar';
+      minutes += 12 * 60;
+    }
+  }
 
   if (e.kind === 'goblin') {
     const goblins = dead.filter((f) => f.maxHp <= 10).length;

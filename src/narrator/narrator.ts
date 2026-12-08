@@ -5,6 +5,7 @@ import { parseAction, type NarratorAction } from './actions';
 import { DEED_IDS, type Deed } from './companions';
 import { ROMANCE_LEVELS, TALK_TOPICS, parseDeeds } from './party';
 import { ADULT_PROMPT, isAdultMode } from './adultMode';
+import { inferSkill, normalizeSkill, SKILLS, SKILL_IDS } from './skills';
 
 /**
  * Anlatıcı: oyuncunun eylemini, motorun verdiği durum özetiyle birlikte yerel modele gönderir.
@@ -49,7 +50,7 @@ ZAR
 - Zar istediğinde eylemin SONUCUNU ANLATMA. Yalnızca girişimin başladığı anı anlat ve zar sonucunu bekle. Zarı oyuncu atar, sonucu motor bildirir.
 - Arama, yürüme, içme ve yeme için zar isteme; bunların zarını motor kendisi atar.
 - DURUM'da düşman bir KARŞILAŞMA varken saldırma, kaçma, saklanma ve konuşma için ASLA zar isteme; "eylem" alanını kullan.
-- Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "zorluk": 5 ile 25 arası}.
+- Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "beceri": ilgili beceri (${SKILL_IDS.join(', ')}) ya da "yok", "zorluk": 5 ile 25 arası}. Beceri bonusunu motor ekler.
 - Sana "ZAR SONUCU" geldiğinde sonucu ona göre anlat: BAŞARI ise eylem işe yarar, BAŞARISIZLIK ise yaramaz ya da bir bedeli olur. Başarı bile DURUM'da olmayan bir şeyi yaratmaz.
 
 MOTORUN UYGULADIĞI EYLEMLER ("eylem" alanı)
@@ -121,6 +122,17 @@ DURUM'da "ESİRSİN" yazıyorsa karakter goblinlerin elinde, elleri bağlı. Yal
 DAVRANIŞ ("davranis" alanı)
 Her yanıtta oyuncunun BU TURDA yaptığı şeyin ahlaki niteliğini, şu listeden 0–3 etiketle yaz: ${DEED_IDS.join(', ')}.
 Davranışlar yalnızca yoldaşları değil, yerleşimde ya da yakınındaysan tanıkları da etkiler: ünün değişir ve söylenti yayılır. Yalnızca açıkça olanı yaz (birine yardım ettiyse "yardim", yalan söylediyse "yalan", teslim olan düşmanı öldürdüyse "acimasizlik", tehlikeye atıldıysa "cesaret", dostlarını bırakıp kaçtıysa "korkaklik" gibi). Sıradan eylemlerde boş liste []. Yoldaşlar bunlara kendi değerlerine göre tepki verir; tepkiyi motor bildirir.
+
+BECERİLER, YETENEKLER VE SERÜVENLER
+- DURUM'daki BECERİLER, YETENEKLER, UNVANLAR, YARALAR ve FRAKSİYONLAR yalnızca motordan gelir. Karakterin bir şeyde ustalaştığını, yeni bir yetenek, unvan, tarif ya da güç kazandığını motor bildirmeden ASLA yazma; motor bildirince canlı anlat.
+- Becerisi düşük karakter acemi gibi davranır (okuma bilmeyen yazıyı çözemez); yüksek olan ustaca.
+- Öğrenmek: {"tur": "ogren", "kisi": "öğretmenin kimliği ya da adı", "beceri": "beceri"}; ustayı yalnızca izlemek için "islem": "izle". Öğretmenler DURUM'da yazar.
+- Kitap okumak: {"tur": "oku", "esya": "kitabın adı"}. Üretmek, pişirmek, tabaklamak, dövmek: {"tur": "uret", "tarif": "tarifin adı"}. Avlanmak: {"tur": "avla"}.
+- Yetenek: seçmek {"tur": "yetenek", "islem": "sec", "ad": "..."}; kullanmak {"tur": "yetenek", "islem": "kullan", "ad": "..."} (meydan okuma dövüşte de kullanılır).
+- Serüvenler (DURUM'da [S<n>] ile): {"tur": "seruven", "islem": "kabul|yol|sorgula|karar|teslim|birak", "id": "S<n>", "yol": "seçilen yolun adı", "secim": "ahlaki karar"}. Sorgula, iş vereni sıkıştırıp yalanı ortaya çıkarmaya çalışır.
+- Başına konmuş ödülü ödemek: {"tur": "ceza", "islem": "ode"} (yerleşimde).
+- Gizli mod (iz bırakmadan, yavaş ve dikkatli yürümek; oyuncu "izlerimi örterek gidiyorum", "sessizce ilerle" derse): {"tur": "gizli", "islem": "ac"}; bırakmak: {"tur": "gizli", "islem": "kapat"}. İzler, iz okuma ve peşindekiler DURUM'da (İZLER, PEŞİNDE); takip edildiğini yalnızca DURUM'da yazıyorsa anlat.
+- Bunların hepsinde zar isteme ve sonucu anlatma; gecenDakika 0, sonucu motor bildirir.
 
 HAFIZA ("anilar" alanı)
 - Kişilerin ve yoldaşların DURUM'da "seninle ilgili hatırladıkları" vardır. Bunlar yalnızca o kişinin anılarıdır: başka biri onları bilmez, sen de başkasının ağzından söyletme.
@@ -277,10 +289,13 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
   if (z && typeof z === 'object') {
     let dc = Number(z.zorluk ?? z.dc ?? 12);
     if (!Number.isFinite(dc)) dc = 12;
+    const reason = String(z.neden ?? 'Zar at').trim();
+    const skill = normalizeSkill(z.beceri) ?? inferSkill(reason);
     dice = {
-      reason: String(z.neden ?? 'Zar at').trim(),
-      ability: normalizeAbility(z.yetenek ?? z.beceri ?? z.neden),
+      reason,
+      ability: normalizeAbility(z.yetenek ?? z.neden) ?? (skill ? SKILLS[skill].ability : null),
       dc: Math.max(5, Math.min(30, Math.round(dc))),
+      skill,
     };
   }
   const action = dice ? null : parseAction(obj.eylem);
@@ -314,6 +329,7 @@ const REPLY_SCHEMA = {
           properties: {
             neden: { type: 'string' },
             yetenek: { type: 'string', enum: [...ABILITY_IDS] },
+            beceri: { type: 'string', enum: [...SKILL_IDS, 'yok'] },
             zorluk: { type: 'integer' },
           },
           required: ['neden', 'yetenek', 'zorluk'],
@@ -326,8 +342,12 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan', 'at', 'depo', 'yolculuk'] },
-            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla', 'koy'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan', 'at', 'depo', 'yolculuk', 'ogren', 'oku', 'uret', 'avla', 'yetenek', 'seruven', 'ceza', 'gizli'] },
+            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla', 'koy', 'izle', 'ders', 'sec', 'kullan', 'yol', 'sorgula', 'karar', 'ode', 'ac', 'kapat'] },
+            beceri: { type: 'string' },
+            tarif: { type: 'string' },
+            ad: { type: 'string' },
+            secim: { type: 'string' },
             id: { type: 'string' },
             cevap: { type: 'string', enum: ['kabul', 'ret'] },
             konu: { type: 'string', enum: [...TALK_TOPICS] },

@@ -3,6 +3,8 @@ import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
 import { rebalanceCharacter, type PlayerCharacter } from './character';
 import type { Encounter } from './combat';
+import { assignInnate, prog } from './skills';
+import { trails } from './trails';
 import type { ActiveAction } from './actions';
 import type { SessionSnapshot } from './session';
 import type { PartyState } from './party';
@@ -19,8 +21,8 @@ import type { MemoryStore } from './personalMemory';
 export type SaveSlot = 'oto' | 'el';
 
 export interface SaveData {
-  /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı; 3: seviye sınırı, depo ve ev */
-  version: 1 | 2 | 3;
+  /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı; 3: seviye sınırı, depo ve ev; 4: beceriler, yetenekler, serüvenler (character.prog); 5: doğadaki izler, gizli mod, peşindekiler (character.prog.trails) */
+  version: 1 | 2 | 3 | 4 | 5;
   savedAt: number;
   minutes: number;
   economy: WorldEconomyState;
@@ -45,7 +47,7 @@ export interface SaveData {
   prefs?: Record<string, string>;
 }
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 5;
 
 /**
  * Eski kayıtları bugünkü biçime getirir. Yeni alanlar eklendikçe buraya bir adım eklenir;
@@ -66,6 +68,19 @@ export function migrateSave(d: SaveData): SaveData {
     d.character.storage ??= [];
     d.character.houses ??= [];
     d.version = 3;
+  }
+  if (d.version === 3) {
+    // Beceri sistemi: eski karakter hiçbir şeyde eğitimli değil; körelme sayacı kayıt anından başlar
+    const p = prog(d.character);
+    for (const s of Object.values(p.skills)) if (s) s.used = Math.max(s.used, d.minutes);
+    p.lastDaily = d.minutes;
+    assignInnate(d.character);
+    d.version = 4;
+  }
+  if (d.version === 4) {
+    // İzler: eski kayıtta iz ve takip yok; gizli mod kapalı başlar
+    trails(d.character);
+    d.version = 5;
   }
   return d;
 }
@@ -110,7 +125,7 @@ function decodeSave(text: string): unknown {
 }
 
 function validSave(d: SaveData | null | undefined): SaveData | null {
-  return d && (d.version === 1 || d.version === 2 || d.version === 3) ? migrateSave(d) : null;
+  return d && (d.version === 1 || d.version === 2 || d.version === 3 || d.version === 4 || d.version === 5) ? migrateSave(d) : null;
 }
 
 /** Kaydın kısa bilgisi (menüde gösterilir). id: "otomatik/….json", "manuel/….json" ya da "idb:oto"/"idb:el" */

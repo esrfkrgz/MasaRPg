@@ -1,8 +1,9 @@
 import type { GoblinCampState, WildlifeGroupState, WorldEconomyState } from '../economySimulation';
 import { abilityMod, formatMod, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
-import { itemByName } from './items';
+import { isNamedItem, itemByName } from './items';
 import { combatAllies, companionDied, fearFor, members, type Companion } from './party';
+import { addSkillXp, hasPerk, innateActive, isFeared, raceTraits, skillCheck, skillLevel, skillBonus, type SkillId } from './skills';
 
 /**
  * Karşılaşmalar ve basit dövüş. Karşılaşmalar yalnızca simülasyonda gerçekten var olan
@@ -39,6 +40,14 @@ export interface Encounter {
   /** Oyuncu yere serildi mi; bir yoldaş mı kurtardı */
   playerDown?: boolean;
   rescuedBy?: string;
+  /** Meydan okuma: kalan tur (düşmanlar yalnızca oyuncuya saldırır) */
+  taunt?: number;
+  /** Bu dövüşte kullanılan ortak hamleler */
+  combosUsed?: string[];
+  /** Ödül avcıları / muhafızlar (kelle) */
+  bounty?: string;
+  /** Serüvenin dövüşü (questEngine sonucu işler) */
+  sagaId?: number;
 }
 
 type BeastKind = WildlifeGroupState['kind'];
@@ -170,9 +179,45 @@ function alive(e: Encounter): Foe[] {
   return e.foes.filter((f) => f.state === 'ayakta');
 }
 
-export function playerAc(c: PlayerCharacter): number {
+export function playerAc(c: PlayerCharacter, e?: Encounter | null): number {
   const armor = c.armor ? itemByName(c.armor)?.ac ?? 0 : 0;
-  return 10 + abilityMod(c.abilities.ceviklik) + armor;
+  const shield = c.inventory.some((i) => itemByName(i)?.shield) ? 1 + skillBonus(skillLevel(c, 'kalkan')) : 0;
+  const taunt = e?.taunt ? 2 : 0;
+  const wall = e && comboActive(c, 'kalkan_duvari') ? 1 : 0;
+  return 10 + abilityMod(c.abilities.ceviklik) + armor + shield + taunt + wall;
+}
+
+// ---------------------------------------------------------------------------
+// Yoldaşlarla ortak hamleler (güvenen bir yoldaş ve yeterli beceriyle)
+
+export interface ComboDef {
+  id: string;
+  label: string;
+  role: RegExp;
+  skill: SkillId;
+  min: number;
+  desc: string;
+}
+
+export const COMBOS: ComboDef[] = [
+  { id: 'capraz_ates', label: 'Çapraz ateş', role: /okçu/, skill: 'yay', min: 2, desc: 'iki yandan ok: her tur fazladan 1d4 hasar' },
+  { id: 'kalkan_duvari', label: 'Kalkan duvarı', role: /ön saf|savaşçı/, skill: 'kalkan', min: 2, desc: 'omuz omuza: zırhın +1' },
+  { id: 'sifa_zinciri', label: 'Şifa zinciri', role: /şifacı/, skill: 'sifa', min: 2, desc: 'birlikte sararsınız: şifacının iyileştirmesi +2' },
+  { id: 'sessiz_kuşatma', label: 'Sessiz kuşatma', role: /iz sürücü|hançer/, skill: 'gizlilik', min: 2, desc: 'fark edilmeden başlayan dövüşte ilk vuruşun iki zarla' },
+];
+
+export function activeCombos(c: PlayerCharacter): { def: ComboDef; with: Companion }[] {
+  const out: { def: ComboDef; with: Companion }[] = [];
+  for (const d of COMBOS) {
+    if (skillLevel(c, d.skill) < d.min) continue;
+    const m = members().find((x) => d.role.test(x.role) && x.trust >= 30 && !x.downed && !x.fled && x.hp > 0);
+    if (m) out.push({ def: d, with: m });
+  }
+  return out;
+}
+
+function comboActive(c: PlayerCharacter, id: string): Companion | null {
+  return activeCombos(c).find((x) => x.def.id === id)?.with ?? null;
 }
 
 /** Oyuncunun kendi başlattığı kamp baskını: kampın nöbetçileri ve savaşçıları üstüne gelir */
@@ -195,15 +240,70 @@ export function campRaidEncounter(camp: GoblinCampState): Encounter {
   };
 }
 
-function weapon(c: PlayerCharacter): { name: string; dmg: [number, number] } {
-  let best: { name: string; dmg: [number, number] } = { name: 'yumruk', dmg: [1, 2] };
+interface Weapon {
+  name: string;
+  dmg: [number, number];
+  skill: SkillId;
+  ranged: boolean;
+  named: boolean;
+}
+
+function weaponSkill(name: string): SkillId {
+  if (/kılıç|bıçak|hançer/.test(name)) return 'kilic';
+  if (/balta|topuz|değnek|sopa/.test(name)) return 'balta';
+  if (/mızrak/.test(name)) return 'mizrak';
+  if (/yay/.test(name)) return 'yay';
+  return 'yumruk';
+}
+
+function weapon(c: PlayerCharacter): Weapon {
+  let best: Weapon = { name: 'yumruk', dmg: [1, 2], skill: 'yumruk', ranged: false, named: false };
+  let bestScore = 2;
   for (const n of c.inventory) {
     const it = itemByName(n);
-    if (it?.dmg && it.dmg[0] * it.dmg[1] > best.dmg[0] * best.dmg[1]) {
-      best = { name: it.keys.includes('degnek') ? 'değnek' : it.keys.includes('cakmaktasi') ? 'keskin taş' : n.replace(/^bir /, ''), dmg: it.dmg };
+    if (!it?.dmg) continue;
+    const named = isNamedItem(n);
+    const sk = weaponSkill(it.name);
+    // Becerisi olan silah biraz daha çekici
+    const score = it.dmg[0] * it.dmg[1] + (named ? 1 : 0) + skillLevel(c, sk) * 0.6;
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        name: it.keys.includes('degnek') ? 'değnek' : it.keys.includes('cakmaktasi') ? 'keskin taş' : n.replace(/^bir /, ''),
+        dmg: it.dmg,
+        skill: it.keys.includes('cakmaktasi') ? 'yumruk' : sk,
+        ranged: !!it.ranged,
+        named,
+      };
     }
   }
   return best;
+}
+
+/** Oyuncunun vuruşu: beceri, pusu, doğuştan güç */
+function playerStrike(e: Encounter, c: PlayerCharacter, target: Foe, w: Weapon, now: number, opts: { ambush: boolean; free?: boolean }, logs: CombatOutcome['logs'], lines: string[]) {
+  const useDex = w.ranged || (abilityMod(c.abilities.ceviklik) > abilityMod(c.abilities.guc) && w.name !== 'değnek');
+  const ambushAdv = opts.ambush && (hasPerk(c, 'pusu') || !!comboActive(c, 'sessiz_kuşatma'));
+  const chk = skillCheck(c, w.skill, useDex ? 'ceviklik' : 'guc', target.ac, now, {
+    label: `${opts.free ? 'İlk ok' : 'Saldırın'} (${w.name})`,
+    words: ['isabet', 'ıskaladın'],
+    advantage: ambushAdv,
+    crisis: c.hp <= c.maxHp * 0.3 ? 'dev_gucu' : w.ranged ? 'keskin_goz' : undefined,
+  });
+  if (chk.ok) {
+    let d = rollDice(w.dmg) * (chk.natural === 'kritik' ? 2 : 1) + abilityMod(c.abilities.guc) + (w.named ? 1 : 0);
+    if (ambushAdv) d += rollDice(w.dmg);
+    if (innateActive(c, 'dev_gucu') && !w.ranged) d += 2;
+    d = Math.max(1, d);
+    target.hp = Math.max(0, target.hp - d);
+    if (target.hp === 0) target.state = 'öldü';
+    logs.push({ text: `${chk.log.text}, ${d} hasar`, success: true });
+    lines.push(`${target.name} hedefine ${w.name} ile ${opts.free ? 'dövüş başlamadan ok saldın' : 'vurdun'}${ambushAdv ? ' (pusudan, habersiz yakaladın)' : ''} (${d} hasar)${target.state === 'öldü' ? ' ve yere yığıldı, öldü' : `, canı ${target.hp}/${target.maxHp}`}.`);
+  } else {
+    logs.push(chk.log);
+    lines.push(`${target.name} hedefine ${opts.free ? 'ok saldın' : 'saldırdın'} ama ıskaladın.`);
+  }
+  lines.push(...chk.notes);
 }
 
 export interface CombatOutcome {
@@ -218,10 +318,11 @@ export interface CombatOutcome {
 
 /** Düşmanların sırası: hedef oyuncu ya da ayakta kalan yoldaşlardan biri */
 function foesAttack(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs'], lines: string[]) {
-  const ac = playerAc(c);
+  const ac = playerAc(c, e);
+  const shield = c.inventory.some((i) => itemByName(i)?.shield);
   for (const f of alive(e)) {
     if (c.hp <= 0) break;
-    const allies = combatAllies();
+    const allies = e.taunt ? [] : combatAllies();
     // Ön saftakiler daha çok hedef olur
     const pool: (Companion | null)[] = [null, null];
     for (const a of allies) {
@@ -250,6 +351,7 @@ function foesAttack(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs'
       continue;
     }
     const hit = r === 20 || (r !== 1 && r + f.atk >= ac);
+    if (shield || e.taunt) lines.push(...addSkillXp(c, 'kalkan', hit ? 0.3 : 0.5, e.round * 1 + (c.prog?.lastDaily ?? 0)));
     if (hit) {
       const d = Math.max(1, rollDice(f.dmg) * (r === 20 ? 2 : 1));
       c.hp = Math.max(0, c.hp - d);
@@ -289,7 +391,7 @@ function alliesAct(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs']
         .filter((h) => h.hp < h.max * 0.5)
         .sort((x, y) => x.hp / x.max - y.hp / y.max)[0];
       if (hurt) {
-        const v = rollDie(4) + 2;
+        const v = rollDie(4) + 2 + (comboActive(c, 'sifa_zinciri') ? 2 : 0);
         hurt.heal(v);
         logs.push({ text: `${a.name} şifa verdi: ${hurt.n} +${v} can`, success: true });
         lines.push(`${a.name} ${hurt.n === 'seni' ? 'senin' : `${hurt.n}'in`} yarasını sardı (+${v} can).`);
@@ -366,28 +468,26 @@ function finish(e: Encounter, economy: WorldEconomyState) {
   applyLosses(e, economy);
 }
 
-export function resolveAttack(e: Encounter, c: PlayerCharacter, economy: WorldEconomyState): CombatOutcome {
+export function resolveAttack(e: Encounter, c: PlayerCharacter, economy: WorldEconomyState, now = economy.lastSimMinutes): CombatOutcome {
   const logs: CombatOutcome['logs'] = [];
   const lines: string[] = [];
+  const ambush = !e.fighting && e.round === 0;
   e.fighting = true;
   e.round++;
-  const target = alive(e)[0];
-  if (!target) return { text: 'DÖVÜŞ (motor): Karşında ayakta kimse yok.', logs, minutes: 1, ended: true };
+  if (!alive(e)[0]) return { text: 'DÖVÜŞ (motor): Karşında ayakta kimse yok.', logs, minutes: 1, ended: true };
   const w = weapon(c);
-  const useDex = abilityMod(c.abilities.ceviklik) > abilityMod(c.abilities.guc) && w.name !== 'değnek';
-  const mod = (useDex ? abilityMod(c.abilities.ceviklik) : abilityMod(c.abilities.guc)) + rollBonus(c);
-  noteAbilityUse(c, useDex ? 'ceviklik' : 'guc');
-  const r = rollDie(20);
-  const hit = r === 20 || (r !== 1 && r + mod >= target.ac);
-  if (hit) {
-    const d = Math.max(1, rollDice(w.dmg) * (r === 20 ? 2 : 1) + abilityMod(c.abilities.guc));
-    target.hp = Math.max(0, target.hp - d);
-    if (target.hp === 0) target.state = 'öldü';
-    logs.push({ text: `Saldırın (${w.name}): d20 = ${r} ${formatMod(mod)} → ${r + mod} / ${target.ac} · isabet, ${d} hasar`, success: true });
-    lines.push(`${target.name} hedefine ${w.name} ile vurdun (${d} hasar)${target.state === 'öldü' ? ' ve yere yığıldı, öldü' : `, canı ${target.hp}/${target.maxHp}`}.`);
-  } else {
-    logs.push({ text: `Saldırın (${w.name}): d20 = ${r} ${formatMod(mod)} → ${r + mod} / ${target.ac} · ıskaladın`, success: false });
-    lines.push(`${target.name} hedefine saldırdın ama ıskaladın.`);
+  // Nişancı: dövüş başlamadan bir ok
+  if (ambush && w.ranged && hasPerk(c, 'nisanci')) playerStrike(e, c, alive(e)[0], w, now, { ambush: false, free: true }, logs, lines);
+  const target = alive(e)[0];
+  if (target) playerStrike(e, c, target, w, now, { ambush }, logs, lines);
+  // Çapraz ateş: okçu yoldaşla birlikte
+  const archer = comboActive(c, 'capraz_ates');
+  const t2 = alive(e)[0];
+  if (archer && t2 && w.ranged) {
+    const d = rollDie(4);
+    t2.hp = Math.max(0, t2.hp - d);
+    if (t2.hp === 0) t2.state = 'öldü';
+    lines.push(`${archer.name} ile çapraz ateş: ${t2.name} ${d} hasar daha aldı${t2.state === 'öldü' ? ' ve düştü' : ''}.`);
   }
   morale(e, lines);
   if (alive(e).length) {
@@ -395,6 +495,7 @@ export function resolveAttack(e: Encounter, c: PlayerCharacter, economy: WorldEc
     morale(e, lines);
   }
   if (alive(e).length) foesAttack(e, c, logs, lines);
+  if (e.taunt) e.taunt--;
   let minutes = 1;
   let ended = false;
   if (c.hp <= 0) {
@@ -408,14 +509,35 @@ export function resolveAttack(e: Encounter, c: PlayerCharacter, economy: WorldEc
   return { text: `DÖVÜŞ TURU ${e.round} (motor): ${lines.join(' ')} Canın: ${c.hp}/${c.maxHp}.`, logs, minutes, ended };
 }
 
+/** Meydan okuma: düşmanları üstüne çek (yoldaşlar korunur), iki tur zırh +2 */
+export function resolveTaunt(e: Encounter, c: PlayerCharacter, economy: WorldEconomyState): CombatOutcome {
+  const logs: CombatOutcome['logs'] = [];
+  const lines: string[] = [`Göğsünü gerip bağırdın; ${e.kind === 'beast' ? 'hayvanlar' : 'düşmanlar'} gözlerini sana dikti, yoldaşlarını bırakıp üstüne geliyorlar.`];
+  e.taunt = 2;
+  e.fighting = true;
+  e.round++;
+  lines.push(...addSkillXp(c, skillLevel(c, 'kalkan') >= skillLevel(c, 'gozdagi') ? 'kalkan' : 'gozdagi', 1, economy.lastSimMinutes));
+  foesAttack(e, c, logs, lines);
+  e.taunt--;
+  if (c.hp <= 0) {
+    const m = defeat(e, c, lines);
+    finish(e, economy);
+    return { text: `MEYDAN OKUMA (motor): ${lines.join(' ')}`, logs, minutes: 1 + m, ended: true };
+  }
+  return { text: `MEYDAN OKUMA (motor): ${lines.join(' ')} Canın: ${c.hp}/${c.maxHp}.`, logs, minutes: 1, ended: false };
+}
+
 export function resolveFlee(e: Encounter, c: PlayerCharacter, economy: WorldEconomyState): CombatOutcome {
   const logs: CombatOutcome['logs'] = [];
   const lines: string[] = [];
-  const mod = abilityMod(c.abilities.ceviklik) - (c.barefoot ? 1 : 0) + rollBonus(c);
-  noteAbilityUse(c, 'ceviklik');
-  const r = rollDie(20);
-  const ok = r === 20 || (r !== 1 && r + mod >= e.fleeDc);
-  logs.push({ text: `Kaçış: d20 = ${r} ${formatMod(mod)} → ${r + mod} / ${e.fleeDc} · ${ok ? 'kurtuldun' : 'yakalandın'}`, success: ok });
+  const chk = skillCheck(c, null, 'ceviklik', e.fleeDc, economy.lastSimMinutes, {
+    label: 'Kaçış',
+    extra: -(c.barefoot ? 1 : 0) + (skillLevel(c, 'yon') >= 3 ? 1 : 0),
+    words: ['kurtuldun', 'yakalandın'],
+  });
+  const ok = chk.ok;
+  logs.push(chk.log);
+  lines.push(...chk.notes);
   if (ok) {
     lines.push(`Koşarak uzaklaştın ve peşindekileri ardında bıraktın${combatAllies().length ? '; yoldaşların da peşinden geldi' : ''}.`);
     c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + 10);
@@ -440,18 +562,16 @@ export function resolveHide(e: Encounter, c: PlayerCharacter, economy: WorldEcon
   if (e.fighting) {
     return { text: 'SAKLANMA (motor): Dövüşün ortasında saklanamazsın; seni görüyorlar.', logs, minutes: 0, ended: false };
   }
-  const mod = abilityMod(c.abilities.ceviklik) + rollBonus(c);
-  noteAbilityUse(c, 'ceviklik');
-  // Kalabalık bir parti daha zor saklanır
-  const dc = 13 - (forestCover >= 60 ? 3 : 0) + (e.kind === 'beast' ? 2 : 0) + combatAllies().length;
-  const r = rollDie(20);
-  const ok = r === 20 || (r !== 1 && r + mod >= dc);
-  logs.push({ text: `Saklanma: d20 = ${r} ${formatMod(mod)} → ${r + mod} / ${dc} · ${ok ? 'görünmedin' : 'fark edildin'}`, success: ok });
-  if (ok) {
+  // Kalabalık bir parti daha zor saklanır (ormanda elfler iz bırakmaz)
+  const quiet = forestCover >= 60 ? combatAllies().filter((a) => raceTraits(a.race).includes('orman_sessizligi')).length : 0;
+  const dc = 13 - (forestCover >= 60 ? 3 : 0) + (e.kind === 'beast' ? 2 : 0) + combatAllies().length - quiet;
+  const chk = skillCheck(c, 'gizlilik', 'ceviklik', dc, economy.lastSimMinutes, { label: 'Saklanma', words: ['görünmedin', 'fark edildin'], extra: c.prog?.pet ? -1 : 0 });
+  logs.push(chk.log);
+  if (chk.ok) {
     finish(e, economy);
-    return { text: 'SAKLANMA (motor): Saklandın; seni fark etmeden geçip gittiler.', logs, minutes: 10, ended: true };
+    return { text: `SAKLANMA (motor): Saklandın; seni fark etmeden geçip gittiler. ${chk.notes.join(' ')}`.trim(), logs, minutes: 10, ended: true };
   }
-  const lines = ['Saklanmaya çalıştın ama seni fark ettiler ve saldırdılar.'];
+  const lines = ['Saklanmaya çalıştın ama seni fark ettiler ve saldırdılar.', ...chk.notes];
   e.fighting = true;
   e.round++;
   foesAttack(e, c, logs, lines);
@@ -465,6 +585,25 @@ export function resolveHide(e: Encounter, c: PlayerCharacter, economy: WorldEcon
 
 export function resolveTalk(e: Encounter, c: PlayerCharacter, economy: WorldEconomyState): CombatOutcome {
   const logs: CombatOutcome['logs'] = [];
+  // Hayvan dili: vahşi hayvanı yatıştırmak
+  if (e.talkDc == null && e.kind === 'beast' && hasPerk(c, 'hayvan_dili')) {
+    const chk = skillCheck(c, 'hayvan', 'sezgi', 14 + (e.fighting ? 3 : 0), economy.lastSimMinutes, { label: 'Yatıştırma', words: ['sakinleşti', 'ürktü'] });
+    logs.push(chk.log);
+    if (chk.ok) {
+      finish(e, economy);
+      return { text: `KONUŞMA (motor): Alçak, yumuşak sesinle ve ağır hareketlerle hayvanı yatıştırdın; geri çekilip uzaklaştı. ${chk.notes.join(' ')}`.trim(), logs, minutes: 5, ended: true };
+    }
+    const lines = ['Yatıştırmaya çalıştın ama hayvan ürktü ve saldırdı.', ...chk.notes];
+    e.fighting = true;
+    e.round++;
+    foesAttack(e, c, logs, lines);
+    if (c.hp <= 0) {
+      const m = defeat(e, c, lines);
+      finish(e, economy);
+      return { text: `KONUŞMA (motor): ${lines.join(' ')}`, logs, minutes: 1 + m, ended: true };
+    }
+    return { text: `KONUŞMA (motor): ${lines.join(' ')} Canın: ${c.hp}/${c.maxHp}.`, logs, minutes: 1, ended: false };
+  }
   if (e.talkDc == null) {
     const lines = ['Hayvanla konuşulmaz; seslenmen onu yalnızca kışkırttı.'];
     e.fighting = true;
@@ -477,22 +616,22 @@ export function resolveTalk(e: Encounter, c: PlayerCharacter, economy: WorldEcon
     }
     return { text: `KONUŞMA (motor): ${lines.join(' ')} Canın: ${c.hp}/${c.maxHp}.`, logs, minutes: 1, ended: false };
   }
-  const mod = abilityMod(c.abilities.karizma) + rollBonus(c);
-  noteAbilityUse(c, 'karizma');
   const dc = e.talkDc + (e.fighting ? 3 : 0);
-  const r = rollDie(20);
-  const ok = r === 20 || (r !== 1 && r + mod >= dc);
-  logs.push({ text: `İkna: d20 = ${r} Karizma ${formatMod(mod)} → ${r + mod} / ${dc} · ${ok ? 'başarı' : 'başarısızlık'}`, success: ok });
+  // Korkulan biriysen ya da gözdağında daha iyiysen korkutursun; değilse ikna edersin
+  const scare = isFeared(c) || skillLevel(c, 'gozdagi') > skillLevel(c, 'ikna') || e.kind === 'goblin' && skillLevel(c, 'gozdagi') >= 2;
+  const chk = skillCheck(c, scare ? 'gozdagi' : 'ikna', 'karizma', dc, economy.lastSimMinutes, { label: scare ? 'Gözdağı' : 'İkna' });
+  const ok = chk.ok;
+  logs.push(chk.log);
   if (ok) {
     finish(e, economy);
     return {
-      text: `KONUŞMA (motor): ${e.kind === 'goblin' ? 'Goblinler tereddüt etti ve geri çekildi; şimdilik seni bıraktılar.' : 'Sözlerin işe yaradı; gerginlik yatıştı.'}`,
+      text: `KONUŞMA (motor): ${e.kind === 'goblin' ? (scare ? 'Goblinler sesinden ve bakışından korkup kaçıştı; şimdilik seni bıraktılar.' : 'Goblinler tereddüt etti ve geri çekildi; şimdilik seni bıraktılar.') : 'Sözlerin işe yaradı; gerginlik yatıştı.'} ${chk.notes.join(' ')}`.trim(),
       logs,
       minutes: 3,
       ended: true,
     };
   }
-  const lines = ['Sözlerin işe yaramadı; saldırdılar.'];
+  const lines = ['Sözlerin işe yaramadı; saldırdılar.', ...chk.notes];
   e.fighting = true;
   e.round++;
   foesAttack(e, c, logs, lines);

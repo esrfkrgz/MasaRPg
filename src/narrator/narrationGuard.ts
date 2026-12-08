@@ -10,7 +10,7 @@
  * İkinci deneme de olmazsa meta cümleler ayıklanır.
  */
 
-export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz';
+export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz' | 'uydurma';
 
 export interface GuardIssue {
   kind: GuardKind;
@@ -26,6 +26,17 @@ export interface GuardContext {
   hasDice: boolean;
   /** Anlatıcı motorun işleteceği bir eylem verdi mi */
   hasAction: boolean;
+  /** Bu tura giden metin (oyuncunun eylemi ve motor notları): gelişmeleri yalnızca motor bildirir */
+  engineText?: string;
+}
+
+/** Karakter gelişimi: beceri, yetenek, unvan, seviye yalnızca motorun notlarından gelir */
+const GROWTH = /(beceri(n|si|leri)?[^.]{0,40}(gelişti|arttı|ilerledi|yükseldi)|yeni bir yetene(k|ğ)|yetene(k|ğ)(in)? (açıldı|kazandın)|unvan(ın)?[^.]{0,30}(kazandın|verdiler|aldın)|artık (bir )?usta(sın| oldun)|seviye atladın|ustalaştın)/i;
+const GROWTH_NOTE = /(BECERİ|YETENEK|UNVAN|SEVİYE|USTALIK|İÇİNDEKİ GÜÇ|TARİF|USTA İŞİ)/;
+
+export function inventedGrowth(text: string, ctx: GuardContext): string[] {
+  if (GROWTH_NOTE.test(ctx.engineText ?? '')) return [];
+  return splitSentences(text).filter((s) => GROWTH.test(s));
 }
 
 function fold(s: string): string {
@@ -137,6 +148,10 @@ export function auditNarration(text: string, recent: string[], ctx: GuardContext
   if (meta.sentences.length) {
     issues.push({ kind: 'meta', detail: `anlatıda oyunun iç işleyişi geçiyor (${meta.labels.join(', ')})`, sentences: meta.sentences });
   }
+  const grown = inventedGrowth(text, ctx);
+  if (grown.length) {
+    issues.push({ kind: 'uydurma', detail: 'motorun bildirmediği bir gelişme (beceri, yetenek, unvan) yazılmış', sentences: grown });
+  }
   if (unresolved(text, ctx)) {
     issues.push({ kind: 'sonucsuz', detail: 'oyuncunun denediği şeyin sonucu anlatılmamış, yalnızca öneri yapılmış' });
   }
@@ -152,6 +167,8 @@ export function retryNote(issues: GuardIssue[]): string {
       for (const s of (i.sentences ?? []).slice(0, 6)) lines.push(`  «${s.length > 160 ? `${s.slice(0, 157)}…` : s}»`);
     } else if (i.kind === 'meta') {
       lines.push('- Anlatıda oyunun iç işleyişinden söz ettin (motor, zar, durum, sayılar). Bunları hiç anma; olanları karakterin yaşadığı gibi anlat.');
+    } else if (i.kind === 'uydurma') {
+      lines.push('- Motorun bildirmediği bir gelişme yazdın (beceri, yetenek, unvan, seviye). Bunları yalnızca motor notlarında yazıyorsa anlat; şimdi o cümleleri çıkar.');
     } else {
       lines.push('- Oyuncunun denediği şeyi anlatmadın, yalnızca öneride bulundun. Ne yaptığını ve ne olduğunu anlat; sonuç belirsiz ve önemliyse zar iste.');
     }

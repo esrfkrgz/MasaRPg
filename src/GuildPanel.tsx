@@ -90,6 +90,8 @@ interface GuildBoardContentProps {
   currentMinutes: number;
   economyVersion: number;
   compact?: boolean;
+  /** Oyuncu modunda: yalnızca ilanlar ve senin üstlendiğin işler; NPC partileri yalnızca evde. */
+  playerView?: boolean;
 }
 
 export function GuildBoardContent({
@@ -97,6 +99,7 @@ export function GuildBoardContent({
   currentMinutes,
   economyVersion,
   compact = false,
+  playerView = false,
 }: GuildBoardContentProps) {
   const [tab, setTab] = useState<GuildViewTab>('quests');
   const [questFilter, setQuestFilter] = useState<QuestFilter>('open_active');
@@ -125,13 +128,23 @@ export function GuildBoardContent({
         (q) => q.kind === 'forest_herb' || q.kind === 'forest_beast'
       );
     }
+    if (playerView) {
+      // Oyuncu modunda panoda yalnızca ilanlar ve senin üstlendiğin işler görünür.
+      list = list.filter((q) => q.status === 'open' || q.assignedPartyId === 'oyuncu');
+    }
 
     return {
       openCount: open,
       activeCount: active,
       filteredQuests: list.slice(0, 24),
     };
-  }, [guild.quests, questFilter, economyVersion]);
+  }, [guild.quests, questFilter, economyVersion, playerView]);
+
+  /** Oyuncu modunda yalnızca evde bulunan (masada bekleyen) partiler gösterilir; diğerleri gizlenir. */
+  const visibleParties = playerView
+    ? guild.parties.filter((p) => (p.status === 'idle' || p.status === 'recovering') && (p.members?.length ?? 0) > 0)
+    : guild.parties;
+  const visibleTabs: GuildViewTab[] = playerView ? ['quests', 'parties'] : ['quests', 'parties', 'tariff', 'logs'];
 
   const partyById = useMemo(() => {
     const map = new Map<string, AdventurerParty>();
@@ -185,60 +198,46 @@ export function GuildBoardContent({
 
       {/* Primary Sub-Navigation */}
       <div className="grid grid-cols-4 gap-1 p-1 rounded-md bg-[#0d1116] border border-white/10">
-        <button
-          type="button"
-          onClick={() => setTab('quests')}
-          className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-            tab === 'quests'
-              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-              : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <Scroll className="w-3.5 h-3.5 shrink-0" />
-          <span>İlanlar</span>
-          <span className="font-mono tabular-nums text-[10px] opacity-85">
-            ({openCount + activeCount})
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTab('parties')}
-          className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-            tab === 'parties'
-              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-              : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5 shrink-0" />
-          <span>Partiler ({guild.parties.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTab('tariff')}
-          className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-            tab === 'tariff'
-              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-              : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <Scale className="w-3.5 h-3.5 shrink-0" />
-          <span>Tarife</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTab('logs')}
-          className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-            tab === 'logs'
-              ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-              : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <Compass className="w-3.5 h-3.5 shrink-0" />
-          <span>Kayıtlar</span>
-        </button>
+        {visibleTabs.map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              tab === t
+                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
+                : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
+            }`}
+          >
+            {t === 'quests' && (
+              <>
+                <Scroll className="w-3.5 h-3.5 shrink-0" />
+                <span>İlanlar</span>
+                <span className="font-mono tabular-nums text-[10px] opacity-85">
+                  ({openCount + activeCount})
+                </span>
+              </>
+            )}
+            {t === 'parties' && (
+              <>
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>Partiler ({visibleParties.length})</span>
+              </>
+            )}
+            {t === 'tariff' && (
+              <>
+                <Scale className="w-3.5 h-3.5 shrink-0" />
+                <span>Tarife</span>
+              </>
+            )}
+            {t === 'logs' && (
+              <>
+                <Compass className="w-3.5 h-3.5 shrink-0" />
+                <span>Kayıtlar</span>
+              </>
+            )}
+          </button>
+        ))}
       </div>
 
       {/* TAB 1: QUEST BOARD */}
@@ -363,7 +362,7 @@ export function GuildBoardContent({
             compact ? 'max-h-[380px] overflow-y-auto' : ''
           }`}
         >
-          {guild.parties.map((p) => {
+          {visibleParties.map((p) => {
             const st = PARTY_STATUS_META[p.status];
             const activeQuest = p.activeQuestId
               ? guild.quests.find((q) => q.id === p.activeQuestId)
@@ -595,6 +594,8 @@ interface WorldGuildDrawerProps {
   onClose: () => void;
   onOpenAltinovaGuild: () => void;
   className?: string;
+  /** Oyuncu modunda: yalnızca ilanlar ve senin üstlendiğin işler; NPC partileri yalnızca evde. */
+  playerView?: boolean;
 }
 
 export function WorldGuildDrawer({
@@ -604,6 +605,7 @@ export function WorldGuildDrawer({
   onClose,
   onOpenAltinovaGuild,
   className = '',
+  playerView = false,
 }: WorldGuildDrawerProps) {
   return (
     <section
@@ -650,6 +652,7 @@ export function WorldGuildDrawer({
           currentMinutes={currentMinutes}
           economyVersion={economyVersion}
           compact
+          playerView={playerView}
         />
       </div>
     </section>

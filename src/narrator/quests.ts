@@ -15,6 +15,7 @@ import { isAway } from '../npcPresence';
 import { KM_PER_PX } from '../mapGrid';
 import { nearestOutside, routeKm, walkDays } from './travel';
 import { directionLabel } from './worldBrief';
+import { countDeed, factionOf, shiftFaction, skillCheck, SKILLS, type SkillId } from './skills';
 
 /**
  * Oyuncunun kişilerden aldığı işler (iş teklifleri).
@@ -31,6 +32,8 @@ const MAX_TAKEN = 3;
 
 interface KindRule {
   ability: AbilityId;
+  /** Bu işte gelişen beceri */
+  skill?: SkillId;
   dc: number;
   need: number;
   /** Nerede emek verilir */
@@ -39,17 +42,17 @@ interface KindRule {
 }
 
 const RULES: Record<QuestKind, KindRule> = {
-  getir: { ability: 'sezgi', dc: 12, need: 2, where: 'dışarıda', verb: 'aradın, topladın' },
-  bul: { ability: 'sezgi', dc: 13, need: 2, where: 'her yer', verb: 'iz sürdün, soruşturdun' },
-  araştır: { ability: 'zeka', dc: 13, need: 3, where: 'her yer', verb: 'araştırdın' },
-  koru: { ability: 'guc', dc: 12, need: 2, where: 'burada', verb: 'nöbet tuttun' },
-  ulak: { ability: 'dayaniklilik', dc: 8, need: 1, where: 'başka yerleşimde', verb: 'mesajı ulaştırdın' },
-  ikna: { ability: 'karizma', dc: 14, need: 2, where: 'burada', verb: 'dil döktün' },
-  arabulucu: { ability: 'karizma', dc: 13, need: 2, where: 'burada', verb: 'iki tarafı dinledin, ara buldun' },
-  tahsil: { ability: 'karizma', dc: 14, need: 1, where: 'burada', verb: 'borçluyu sıkıştırdın' },
+  getir: { ability: 'zeka', skill: 'otlar', dc: 12, need: 2, where: 'dışarıda', verb: 'aradın, topladın' },
+  bul: { ability: 'sezgi', skill: 'iz', dc: 13, need: 2, where: 'her yer', verb: 'iz sürdün, soruşturdun' },
+  araştır: { ability: 'zeka', skill: 'sokak', dc: 13, need: 3, where: 'her yer', verb: 'araştırdın' },
+  koru: { ability: 'guc', skill: 'kalkan', dc: 12, need: 2, where: 'burada', verb: 'nöbet tuttun' },
+  ulak: { ability: 'dayaniklilik', skill: 'yon', dc: 8, need: 1, where: 'başka yerleşimde', verb: 'mesajı ulaştırdın' },
+  ikna: { ability: 'karizma', skill: 'ikna', dc: 14, need: 2, where: 'burada', verb: 'dil döktün' },
+  arabulucu: { ability: 'karizma', skill: 'gorgu', dc: 13, need: 2, where: 'burada', verb: 'iki tarafı dinledin, ara buldun' },
+  tahsil: { ability: 'karizma', skill: 'gozdagi', dc: 14, need: 1, where: 'burada', verb: 'borçluyu sıkıştırdın' },
   aile: { ability: 'sezgi', dc: 12, need: 2, where: 'her yer', verb: 'aileyle ilgilendin' },
-  av: { ability: 'ceviklik', dc: 13, need: 2, where: 'dışarıda', verb: 'av peşinde dolaştın' },
-  karanlık: { ability: 'ceviklik', dc: 15, need: 2, where: 'burada', verb: 'gizlice işini gördün' },
+  av: { ability: 'ceviklik', skill: 'avcilik', dc: 13, need: 2, where: 'dışarıda', verb: 'av peşinde dolaştın' },
+  karanlık: { ability: 'ceviklik', skill: 'gizlilik', dc: 15, need: 2, where: 'burada', verb: 'gizlice işini gördün' },
 };
 
 /** Ulak işinin teslim yeri metinden çıkarılır: başka bir yerleşimin adı geçiyorsa orası */
@@ -209,14 +212,12 @@ export function resolveQuestAction(
       };
     }
     const m = Math.max(60, Math.min(8 * 60, minutes ?? 120));
-    const mod = abilityMod(c.abilities[rule.ability]) + rollBonus(c);
-    noteAbilityUse(c, rule.ability);
     const dc = rule.dc + (q.dark ? 1 : 0);
-    const r = rollDie(20);
-    const ok = r === 20 || (r !== 1 && r + mod >= dc);
-    logs.push({ text: `${q.title}: d20 = ${r} ${ABILITY_LABEL[rule.ability]} ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${dc} · ${ok ? 'ilerledi' : 'olmadı'}`, success: ok });
+    const chk = skillCheck(c, rule.skill ?? null, rule.ability, dc, now, { label: q.title, words: ['ilerledi', 'olmadı'] });
+    const ok = chk.ok;
+    logs.push(chk.log);
     c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + (m / 60) * 5);
-    if (ok) q.progress = (q.progress ?? 0) + (r === 20 ? 2 : 1);
+    if (ok) q.progress = (q.progress ?? 0) + (chk.natural === 'kritik' ? 2 : 1);
     const done = (q.progress ?? 0) >= (q.need ?? rule.need);
     // Av ve dışarıdaki işler tehlikeli olabilir: motor bir karşılaşma çıkarabilir
     const danger = (q.kind === 'av' || q.kind === 'getir') && !sid && rand() < 0.3;
@@ -225,7 +226,7 @@ export function resolveQuestAction(
       encounter: danger,
       text: `GÖREV (motor): "${q.title}" için ${Math.round(m / 60)} saat ${rule.verb}. ${
         ok ? (done ? `İş tamam; ${q.giverName} kişisine dönüp haber ver ("gorev" teslim).` : `İlerledin (${q.progress}/${q.need}).`) : 'Bu sefer bir sonuç çıkmadı; yeniden denemek gerek.'
-      }`,
+      }${chk.notes.length ? ` ${chk.notes.join(' ')}` : ''}`,
       diceLogs: logs,
     };
   }
@@ -279,6 +280,14 @@ function completeQuest(q: NpcQuest, _k: PlayerKnowledge, economy: WorldEconomySt
       })
     : null;
   notes.push(...gainXp(c, 30 + Math.round(q.rewardGold / 4), 'iş bitirmek'));
+  // Fraksiyon: işi verenin mesleği ve yeri
+  const fac = factionOf(peopleHereOcc(economy, q) ?? '', q.settlementId, q.dark);
+  if (fac) {
+    const fn = shiftFaction(c, fac, q.dark ? 4 : 3);
+    if (fn) notes.push(fn);
+  }
+  const title = countDeed(c, 'is');
+  if (title) notes.push(`UNVAN: Halk sana artık "${title.label}" diyor.`);
   return `${reward > 0 ? `Ücretin ödendi: ${formatMoney(reward)}` : 'Para almadın'}${q.rewardNote ? `; ayrıca ${q.rewardNote}` : ''}. ${note}${chain ? ` Bunun ardından: ${chain}` : ''} ${notes.join(' ')}`.trim();
 }
 
@@ -299,7 +308,7 @@ function whereHint(q: NpcQuest, r: KindRule, k?: PlayerKnowledge, economy?: Worl
         : r.where === 'burada'
           ? `${getSettlementName(q.settlementId)} içinde`
           : 'uygun bir yerde';
-  return `Bu iş için ${where} emek vermelisin ("gorev" ugras, birkaç saat; ${ABILITY_LABEL[r.ability]} zarı).`;
+  return `Bu iş için ${where} emek vermelisin ("gorev" ugras, birkaç saat; ${r.skill ? SKILLS[r.skill].label : ABILITY_LABEL[r.ability]} zarı).`;
 }
 
 /** Yerleşimin içindeysen sınıra yön ve mesafe */
@@ -367,4 +376,13 @@ export function describeBoard(k: PlayerKnowledge, economy: WorldEconomyState): s
 export function rewardText(q: NpcQuest): string {
   const c = questRewardCopper(q);
   return c > 0 ? formatMoney(c) : 'para yok';
+}
+
+/** İşi verenin mesleği (yerleşim sakinlerinden) */
+function peopleHereOcc(economy: WorldEconomyState, q: NpcQuest): string | null {
+  for (const lm of [q.landmarkId]) {
+    const p = peopleHere(economy, q.settlementId, lm).find((x) => x.id === q.giverId);
+    if (p) return p.occupation;
+  }
+  return null;
 }

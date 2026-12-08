@@ -65,6 +65,13 @@ import {
   findHoveredParty,
 } from './guildRender';
 import { WorldGuildDrawer } from './GuildPanel';
+import { resolveLesson, resolveRead } from './narrator/learning';
+import { resolveCraft, resolveHunt } from './narrator/crafting';
+import { stepProgress, applyAbility } from './narrator/progressStep';
+import { resolveSagaAction } from './narrator/questEngine';
+import { payBounty, prog } from './narrator/skills';
+import { setStealth } from './narrator/trails';
+import { MovementPanel } from './narrator/MovementPanel';
 import { PartyHoverCard } from './PartyMembersView';
 import { drawRuralWorkers } from './livingAtmosphereRender';
 import { drawSettlementSignals, drawTravelers, drawWildfire, drawWildlifeAnimals } from './mapFx';
@@ -126,11 +133,12 @@ import { createStartingCharacter } from './narrator/character';
 import { buildPlayerBrief } from './narrator/worldBrief';
 import { goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
 import { resolveBuy, resolveSell, resolveWork } from './narrator/trade';
-import { getBootSave, snapshotPrefs, writeSave, type SaveData, type SaveSlot } from './narrator/save';
+import { getBootSave, SAVE_VERSION, snapshotPrefs, writeSave, type SaveData, type SaveSlot } from './narrator/save';
 import { StartScreen } from './narrator/StartScreen';
 import { companionTargetHere, findPersonHere, getPlace, getPlaceState, setPlaceState } from './narrator/town';
 import { addMemory, getMemoryStore, setMemoryStore } from './narrator/personalMemory';
 import { PartyPanel } from './narrator/PartyPanel';
+import { SkillsPanel } from './narrator/SkillsPanel';
 import { isAdultMode, secretIslandClick, setAdultMode, useAdultMode } from './narrator/adultMode';
 import {
   approach,
@@ -165,6 +173,7 @@ import {
   getEncounter,
   parseDirection,
   resolveCombatAction,
+  finishCombatOut,
   resolveDrink,
   resolveEat,
   resolveSearch,
@@ -190,7 +199,7 @@ import {
   syncPartyResidents,
 } from './narrator/playerWorld';
 import { resolveQuestAction, stepPlayerQuests } from './narrator/quests';
-import { resolveGuildAction, stepGuildPlayer } from './narrator/guildPlayer';
+import { atGuild, resolveGuildAction, stepGuildPlayer } from './narrator/guildPlayer';
 import { findItem, ITEMS } from './narrator/items';
 import { gainXp } from './narrator/character';
 import { getLastTalk, setLastTalk } from './narrator/town';
@@ -368,9 +377,9 @@ export default function App() {
   const eventsBoxRef = useRef<HTMLDivElement | null>(null);
   // Görünüm: anlatıcı yazı ölçeği, olaylar ve tarih panelinin arka plan opaklığı (hatırlanır)
   const LOOK_KEY = 'masarpg.panelGorunum';
-  type PanelLook = { fs: number; eventsOp: number; timeOp: number };
+  type PanelLook = { fs: number; eventsOp: number; timeOp: number; moveOp: number };
   const [look, setLook] = useState<PanelLook>(() => {
-    const def: PanelLook = { fs: 1, eventsOp: 0.9, timeOp: 0.88 };
+    const def: PanelLook = { fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88 };
     try {
       const raw = localStorage.getItem(LOOK_KEY);
       const p = raw ? JSON.parse(raw) : null;
@@ -411,6 +420,57 @@ export default function App() {
       /* yalnızca bu oturumda kalır */
     }
   }, [timePos]);
+  // Hareket paneli: null = yan panelde; değilse serbest konum (hatırlanır)
+  const MOVE_POS_KEY = 'masarpg.hareketKonumu';
+  const [movePos, setMovePos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem(MOVE_POS_KEY);
+      const p = raw ? JSON.parse(raw) : null;
+      return p && typeof p.x === 'number' && typeof p.y === 'number' ? p : null;
+    } catch {
+      return null;
+    }
+  });
+  const moveBoxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    try {
+      if (movePos) localStorage.setItem(MOVE_POS_KEY, JSON.stringify(movePos));
+      else localStorage.removeItem(MOVE_POS_KEY);
+    } catch {
+      /* yalnızca bu oturumda kalır */
+    }
+  }, [movePos]);
+  const clampMovePos = (x: number, y: number) => {
+    const w = moveBoxRef.current?.offsetWidth ?? 260;
+    return {
+      x: Math.max(0, Math.min(Math.max(0, window.innerWidth - Math.min(w, 120)), x)),
+      y: Math.max(0, Math.min(Math.max(0, window.innerHeight - 30), y)),
+    };
+  };
+  const startMoveDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const box = moveBoxRef.current;
+    if (!box || e.button !== 0) return;
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const dx = e.clientX - rect.left;
+    const dy = e.clientY - rect.top;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      moved = true;
+      setMovePos(clampMovePos(ev.clientX - dx, ev.clientY - dy));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const side = sideRef.current?.getBoundingClientRect();
+      if (moved && side && ev.clientX >= side.left) setMovePos(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
   const clampTimePos = (x: number, y: number) => {
     const w = timeBoxRef.current?.offsetWidth ?? 300;
     return {
@@ -680,7 +740,7 @@ export default function App() {
   /** Oyunu kaydet: dünya, oyuncunun bildikleri, karakter, anlatıcı geçmişi */
   const saveGame = async (slot: SaveSlot) => {
     const data: SaveData = structuredClone({
-      version: 3 as const,
+      version: SAVE_VERSION,
       savedAt: Date.now(),
       minutes: gameMinutesRef.current,
       economy: economyRef.current,
@@ -795,7 +855,8 @@ export default function App() {
       a.tur !== 'kac' &&
       a.tur !== 'saklan' &&
       a.tur !== 'konus' &&
-      a.tur !== 'yoldas'
+      a.tur !== 'yoldas' &&
+      !(a.tur === 'yetenek' && a.islem === 'kullan')
     ) {
       return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
     }
@@ -1012,6 +1073,9 @@ export default function App() {
         return { kind: 'instant', result: r };
       }
       case 'kullan': {
+        if (/meydan|sifa eli|şifa eli|kutsa|koruyucu dua|hayvan dost/i.test(a.esya) && !ITEMS.some((i) => ctx.character.inventory.includes(i.name) && findItem(a.esya, [i]))) {
+          return handleNarratorAction({ tur: 'yetenek', islem: 'kullan', ad: a.esya });
+        }
         const mapItem = ITEMS.find((i) => i.regionMap);
         if (mapItem && ctx.character.inventory.includes(mapItem.name) && findItem(a.esya, [mapItem])) {
           if (ctx.k.charted.size > 0) {
@@ -1027,6 +1091,51 @@ export default function App() {
           return it && it.heal ? { name: it.name, heal: it.heal } : null;
         });
         return { kind: 'instant', result: r };
+      }
+      case 'ogren': {
+        const r = resolveLesson(ctx.k, ctx.economy, ctx.character, a.kisi, a.beceri, a.izle, ctx.minutes);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'oku': {
+        const r = resolveRead(ctx.character, a.esya, ctx.minutes);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'uret': {
+        const r = resolveCraft(ctx, a.tarif);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'avla': {
+        const r = resolveHunt(ctx);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'yetenek': {
+        const r = applyAbility({ k: ctx.k, economy: ctx.economy, character: ctx.character, minutes: ctx.minutes, encounter: enc }, a.ad, a.islem);
+        setKnowledgeVersion((v) => v + 1);
+        if (r.combat && enc) return { kind: 'instant', result: finishCombatOut(ctx, enc, r.combat) };
+        return { kind: 'instant', result: r };
+      }
+      case 'seruven': {
+        if (enc?.hostile) return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında.` };
+        const r = resolveSagaAction(a.islem, a.id, { yol: a.yol, secim: a.secim }, ctx.k, ctx.economy, ctx.character, ctx.minutes);
+        if (r.deeds?.length) for (const n of applyDeedsToWorld(r.deeds, wctx)) r.text += ` ${n}`;
+        if (r.encounter) forceEncounter(r.encounter);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'gizli': {
+        const text = setStealth(ctx.character, a.acik);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: 0, text } };
+      }
+      case 'ceza': {
+        const sid = ctx.k.currentSettlement;
+        const text = sid ? payBounty(ctx.character, sid) : 'CEZA (motor): Ödülü ödemek için bir yerleşimin yönetimine gitmelisin.';
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: { minutes: sid ? 30 : 0, text } };
       }
     }
   };
@@ -1716,6 +1825,14 @@ export default function App() {
             const gn = stepGuildPlayer(kn0, economyRef.current, gameMinutesRef.current);
             if (gn) narratorSession.engineNote(gn);
             syncPartyResidents(economyRef.current, gameMinutesRef.current);
+            const ps = stepProgress({ k: kn0, economy: economyRef.current, character: ch, minutes: gameMinutesRef.current, busy: !!getEncounter() || !!ch.captive }, hrs);
+            for (const n of ps.notes) narratorSession.engineNote(n);
+            if (ps.encounter) {
+              forceEncounter(ps.encounter);
+              advanceBudgetRef.current = 0;
+              if (activeActionRef.current) finishActionRef.current(`Tehlike! ${ps.encounter.label}.`);
+              else narratorSession.requestNarration();
+            }
           }
           let stopReason: string | null = null;
           for (const c of crossed) {
@@ -1798,7 +1915,10 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && godModeRef.current && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      // Yazı yazılırken (input, textarea, select, contentEditable) kısayollar çalışmasın
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (e.code === 'Space' && godModeRef.current) {
         e.preventDefault();
         setGameSpeed((prev) => (prev === 0 ? 1 : 0));
         return;
@@ -2252,6 +2372,35 @@ export default function App() {
     setSelectedZoneIds(new Set());
   };
 
+  // Görünüm ayarlarını varsayılan değerlere döndürür (ızgara, atmosfer, anlatıcı yazı boyutu,
+  // panel arka plan opaklıkları ve panel konumları; oyun ilerlemesi kayıtlarla korunur).
+  const handleResetAppearance = () => {
+    if (!confirm('Tüm görünüm ayarları varsayılana dönsün mü?')) return;
+    // State'i başlangıç (varsayılan) değerlerine çevir
+    setGridVisible(false);
+    setAtmosphereVisible(true);
+    setLook({ fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88 });
+    setMovePos(null);
+    setNarratorBox({ floating: false, x: 80, y: 80, w: 420, h: 620, op: 0.92 });
+    setEventsPos(null);
+    setTimePos(null);
+    // Tarayıcıdaki görünüm/ayar anahtarlarını temizle
+    const APPEARANCE_KEYS = [
+      'masarpg.anlaticiKutusu',
+      'masarpg.olaylarKonumu',
+      'masarpg.tarihKonumu',
+      'masarpg.hareketKonumu',
+      'masarpg.panelGorunum',
+    ];
+    for (const k of APPEARANCE_KEYS) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        /* depolama kapalıysa yalnızca state sıfırlanır */
+      }
+    }
+  };
+
   const cursorClass = gridVisible
     ? hoveredZone
       ? 'cursor-pointer'
@@ -2259,6 +2408,15 @@ export default function App() {
     : hoveredZone?.city
       ? 'cursor-pointer'
       : 'cursor-grab active:cursor-grabbing';
+
+  /** Oyuncu modunda lonca masasının bulunduğu ev (Altınova hanı) */
+  const atGuildTavern = !godMode && gameReady && atGuild(knowledge);
+  // Oyuncu lonca evinden ayrılırsa açık olan lonca çekmecesini kapat
+  useEffect(() => {
+    if (godMode || !gameReady) return;
+    if (atGuildTavern) return;
+    setGuildDrawerOpen(false);
+  }, [atGuildTavern, godMode, gameReady]);
 
   return (
     <KnowledgeContext.Provider value={knowledgeView}>
@@ -2314,6 +2472,7 @@ export default function App() {
               setActiveCityId('altinova');
             }}
             className="absolute top-3 right-3 z-30"
+            playerView={!godMode}
           />
         )}
 
@@ -2390,6 +2549,7 @@ export default function App() {
                 ['Anlatıcı', narratorBox.op, (v: number) => setNarratorBox((b) => ({ ...b, op: v }))],
                 ['Dünya olayları', look.eventsOp, (v: number) => setLook((l) => ({ ...l, eventsOp: v }))],
                 ['Tarih ve saat', look.timeOp, (v: number) => setLook((l) => ({ ...l, timeOp: v }))],
+                ['Hareket', look.moveOp, (v: number) => setLook((l) => ({ ...l, moveOp: v }))],
               ] as const).map(([label, val, set]) => (
                 <label key={label} className="flex items-center gap-2">
                   <span className="w-36 shrink-0">{label}</span>
@@ -2425,6 +2585,16 @@ export default function App() {
                 </span>
               </label>
             )}
+            <div className="border-t border-white/10 pt-2.5">
+              <button
+                type="button"
+                onClick={handleResetAppearance}
+                className="w-full flex items-center justify-center gap-1.5 rounded-md bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 px-2.5 py-1.5 font-medium transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Ayarları sıfırla
+              </button>
+            </div>
           </div>
         )}
 
@@ -2552,16 +2722,12 @@ export default function App() {
               </button>
               )}
               <div className="h-4 w-px bg-white/15 mx-0.5" />
+              {godMode && (
               <button
                 type="button"
                 onClick={() => setGuildDrawerOpen((v) => !v)}
-                disabled={!godMode && knowledge.currentSettlement !== 'altinova'}
-                title={
-                  !godMode && knowledge.currentSettlement !== 'altinova'
-                    ? 'Lonca panosunu okumak için Altınova\'da olmalısın'
-                    : `Altınova Lonca Panosu ve ${economyRef.current.guild.parties.length} Maceracı Partisi`
-                }
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                title={`Altınova Lonca Panosu ve ${economyRef.current.guild.parties.length} Maceracı Partisi`}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   guildDrawerOpen
                     ? 'bg-amber-400/25 text-amber-100 border border-amber-400/50'
                     : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/35'
@@ -2573,6 +2739,7 @@ export default function App() {
                   ({economyRef.current.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
                 </span>
               </button>
+              )}
             </>
           )}
 
@@ -2765,6 +2932,42 @@ export default function App() {
 
         {/* Parti: yoldaşlar (yalnızca oyuncu modunda) */}
         {!godMode && gameReady && <PartyPanel />}
+        {/* Hareket: gizli mod ve ileride başka yürüyüş kipleri; sürüklenip haritaya bırakılabilir */}
+        {!godMode && gameReady && characterRef.current && (
+          <div
+            ref={moveBoxRef}
+            className={movePos ? 'fixed z-40 w-64' : 'shrink-0 w-full'}
+            style={{
+              ['--anl-op' as string]: String(look.moveOp),
+              ...(movePos ? (() => { const p = clampMovePos(movePos.x, movePos.y); return { left: p.x, top: p.y }; })() : {}),
+            }}
+          >
+            <MovementPanel
+              character={characterRef.current}
+              knowledge={knowledge}
+              economy={economyRef.current}
+              minutes={gameMinutesRef.current}
+              className={glassCls(look.moveOp)}
+              floating={!!movePos}
+              onDragStart={startMoveDrag}
+              onDock={() => setMovePos(null)}
+            />
+          </div>
+        )}
+        {!godMode && gameReady && characterRef.current && <SkillsPanel character={characterRef.current} />}
+
+        {/* Oyuncu modunda lonca masasının bulunduğu ev: küçük "Lonca Panosu" düğmesi */}
+        {!godMode && gameReady && atGuild(knowledge) && (
+          <button
+            type="button"
+            onClick={() => setGuildDrawerOpen(true)}
+            title="Altınova Lonca Panosu"
+            className="shrink-0 flex items-center gap-1.5 rounded-md bg-[#12161b] border border-amber-400/35 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
+          >
+            <Swords className="w-3.5 h-3.5 text-amber-300" />
+            <span>Lonca Panosu</span>
+          </button>
+        )}
 
         {/* Anlatıcı: oyuncu modunda eylemler buradan yazılır */}
         {!godMode && gameReady && (() => {
@@ -2891,6 +3094,9 @@ export default function App() {
         <StartScreen
           onContinue={() => setGameReady(true)}
           onStart={(c) => {
+            const pg = prog(c);
+            for (const sk of Object.values(pg.skills)) if (sk) sk.used = gameMinutesRef.current;
+            pg.lastDaily = gameMinutesRef.current - 1440 + 60;
             characterRef.current = c;
             setGameReady(true);
           }}

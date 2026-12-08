@@ -1,4 +1,5 @@
-import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, noteAbilityUse, rollBonus, type AbilityId, type PlayerCharacter } from './character';
+import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, rollBonus, type AbilityId, type PlayerCharacter } from './character';
+import { checkMod, skillCheck, SKILLS, type SkillId } from './skills';
 
 /** Anlatıcının istediği zar atışı. Atışı her zaman motor yapar. */
 export interface DiceRequest {
@@ -7,6 +8,8 @@ export interface DiceRequest {
   ability: AbilityId | null;
   /** Hedef zorluk (5–30) */
   dc: number;
+  /** Bu atışta işe yarayan beceri (gelişir) */
+  skill?: SkillId | null;
 }
 
 export interface DiceResult {
@@ -17,6 +20,8 @@ export interface DiceResult {
   success: boolean;
   /** 20 ya da 1 */
   natural: 'kritik' | 'felaket' | null;
+  /** Beceri gelişimi, uyanan yetenek gibi motor notları */
+  notes?: string[];
 }
 
 /** Kriptografik rastgele 1..sides */
@@ -62,29 +67,35 @@ function gearBonus(req: DiceRequest, c: PlayerCharacter): number {
   return b;
 }
 
-export function rollMod(req: DiceRequest, c: PlayerCharacter): number {
-  return (req.ability ? abilityMod(c.abilities[req.ability]) : 0) + rollBonus(c) + gearBonus(req, c);
+export function rollMod(req: DiceRequest, c: PlayerCharacter, now = 0): number {
+  if (req.ability) return checkMod(c, req.skill ?? null, req.ability, now, gearBonus(req, c));
+  return rollBonus(c) + gearBonus(req, c);
 }
 
-export function describeRequest(req: DiceRequest, c: PlayerCharacter): string {
-  const mod = rollMod(req, c);
-  const ab = req.ability ? ` ${ABILITY_LABEL[req.ability]} ${formatMod(mod)}` : '';
+export function describeRequest(req: DiceRequest, c: PlayerCharacter, now = 0): string {
+  const mod = rollMod(req, c, now);
+  const ab = req.ability ? ` ${req.skill ? SKILLS[req.skill].label : ABILITY_LABEL[req.ability]} ${formatMod(mod)}` : '';
   return `d20${ab} · zorluk ${req.dc}`;
 }
 
-export function resolveRoll(req: DiceRequest, c: PlayerCharacter): DiceResult {
-  const roll = rollDie(20);
-  const mod = rollMod(req, c);
-  noteAbilityUse(c, req.ability);
-  const total = roll + mod;
-  const natural = roll === 20 ? 'kritik' : roll === 1 ? 'felaket' : null;
-  const success = natural === 'kritik' ? true : natural === 'felaket' ? false : total >= req.dc;
-  return { request: req, roll, mod, total, success, natural };
+export function resolveRoll(req: DiceRequest, c: PlayerCharacter, now = 0): DiceResult {
+  const ability = req.ability ?? (req.skill ? SKILLS[req.skill].ability : null);
+  if (!ability) {
+    const roll = rollDie(20);
+    const mod = rollMod(req, c, now);
+    const natural = roll === 20 ? 'kritik' : roll === 1 ? 'felaket' : null;
+    const success = natural === 'kritik' ? true : natural === 'felaket' ? false : roll + mod >= req.dc;
+    return { request: req, roll, mod, total: roll + mod, success, natural };
+  }
+  const crisis = req.skill === 'iz' || req.skill === 'yay' ? 'keskin_goz' : req.skill === 'sifa' ? 'sifali_el' : ability === 'guc' ? 'dev_gucu' : undefined;
+  const r = skillCheck(c, req.skill ?? null, ability, req.dc, now, { label: req.reason, extra: gearBonus(req, c), crisis });
+  return { request: { ...req, ability }, roll: r.roll, mod: r.mod, total: r.total, success: r.ok, natural: r.natural, notes: r.notes };
 }
 
 /** Anlatıcıya gönderilecek sonuç satırı */
 export function resultForNarrator(r: DiceResult): string {
   const ab = r.request.ability ? ` ${ABILITY_LABEL[r.request.ability]} ${formatMod(r.mod)}` : '';
   const nat = r.natural === 'kritik' ? ' (doğal 20, kritik başarı)' : r.natural === 'felaket' ? ' (doğal 1, felaket)' : '';
-  return `ZAR SONUCU (motor attı): d20 = ${r.roll}${ab} → toplam ${r.total}, zorluk ${r.request.dc}. Sonuç: ${r.success ? 'BAŞARI' : 'BAŞARISIZLIK'}${nat}.`;
+  const sk = r.request.skill ? ` (${SKILLS[r.request.skill].label} becerisi)` : '';
+  return `ZAR SONUCU (motor attı): d20 = ${r.roll}${ab}${sk} → toplam ${r.total}, zorluk ${r.request.dc}. Sonuç: ${r.success ? 'BAŞARI' : 'BAŞARISIZLIK'}${nat}.${r.notes?.length ? ` ${r.notes.join(' ')}` : ''}`;
 }

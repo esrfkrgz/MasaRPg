@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getGameCalendar } from '../gameTime';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, createStartingCharacter, formatMod, type AbilityId, type PlayerCharacter } from './character';
+import { BACKGROUNDS, setupProgress, type BackgroundId } from './skills';
 import { getBootSave, listSaves, needsCharacterCreation, rebootWith, type SaveInfo } from './save';
 
 /**
@@ -43,6 +44,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
   const [appearance, setAppearance] = useState(base.appearance);
   const [gender, setGender] = useState<'erkek' | 'kadın'>('erkek');
   const [pastLife, setPastLife] = useState('');
+  const [bg, setBg] = useState<BackgroundId | ''>('');
   const [ab, setAb] = useState<Record<AbilityId, number>>({ ...base.abilities });
   const spent = ABILITY_IDS.reduce((s, id) => s + COST[ab[id]], 0);
   const left = BUDGET - spent;
@@ -63,6 +65,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
     c.maxHp = 10 + abilityMod(ab.dayaniklilik);
     c.hp = c.maxHp;
     if (pastLife.trim()) c.background.push(`Eski dünyanda ${pastLife.trim()} olarak yaşıyordun; bu bilgi ve beceriler aklında.`);
+    setupProgress(c, bg || null);
     onStart(c);
   };
 
@@ -186,7 +189,22 @@ export function StartScreen({ onStart, onContinue }: Props) {
               />
             </label>
             <label className="block">
-              <span className="text-slate-400">Eski dünyandaki uğraşın (isteğe bağlı)</span>
+              <span className="text-slate-400">Geçmişin (başlangıç becerileri)</span>
+              <select
+                value={bg}
+                onChange={(e) => setBg(e.target.value as BackgroundId | '')}
+                className="mt-1 w-full rounded border border-white/15 bg-black/30 px-2 py-1.5 text-slate-100"
+              >
+                <option value="">Hiçbiri: sıradan biri</option>
+                {BACKGROUNDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label} · {b.desc}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-slate-400">Eski dünyandaki uğraşın, ayrıntı (isteğe bağlı)</span>
               <input
                 value={pastLife}
                 onChange={(e) => setPastLife(e.target.value)}

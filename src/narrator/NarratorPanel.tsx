@@ -7,6 +7,7 @@ import type { Encounter } from './combat';
 import type { Deed } from './companions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
+import { SKILLS } from './skills';
 import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory, withNarration } from './narrator';
 import { auditNarration, avoidNote, retryNote, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
 import {
@@ -124,7 +125,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   );
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, className = '' }: Props) {
+export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, now, className = '' }: Props) {
   const [saveMsg, setSaveMsg] = useState('');
   useNarratorSession();
   const encounter = getEncounter();
@@ -212,7 +213,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       let turn = await ask(avoid ? [avoid] : []);
       narratorSession.setStreaming('');
       // Anlatı denetçisi: tekrar, iç işleyiş sızıntısı, sonuçsuz eylem. Sorun varsa bir kez yeniden iste.
-      const guardCtx = (t: typeof turn) => ({ playerActed: userText.startsWith('EYLEM:'), hasDice: !!t.dice, hasAction: !!t.action });
+      const guardCtx = (t: typeof turn) => ({ playerActed: userText.startsWith('EYLEM:'), hasDice: !!t.dice, hasAction: !!t.action, engineText: userText });
       let issues = auditNarration(turn.narration, recent, guardCtx(turn));
       if (issues.length && !ac.signal.aborted) {
         console.info('[anlatı denetçisi] yeniden isteniyor:', issues.map((i) => i.detail).join('; '));
@@ -225,9 +226,9 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         }
       }
       // Hâlâ iç işleyiş sızıyorsa o cümleleri ayıkla
-      const meta = issues.find((i) => i.kind === 'meta');
-      if (meta?.sentences?.length) {
-        turn.narration = stripSentences(turn.narration, meta.sentences);
+      const drop = issues.filter((i) => i.kind === 'meta' || i.kind === 'uydurma').flatMap((i) => i.sentences ?? []);
+      if (drop.length) {
+        turn.narration = stripSentences(turn.narration, drop);
         turn.raw = withNarration(turn.raw, turn.narration);
       }
       // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
@@ -359,8 +360,8 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const roll = () => {
     const req = s.pendingDice;
     if (!req || s.busy) return;
-    const r = resolveRoll(req, character);
-    const ab = req.ability ? ` ${ABILITY_LABEL[req.ability]} ${r.mod >= 0 ? '+' : ''}${r.mod}` : '';
+    const r = resolveRoll(req, character, now);
+    const ab = r.request.ability ? ` ${r.request.skill ? SKILLS[r.request.skill].label : ABILITY_LABEL[r.request.ability]} ${r.mod >= 0 ? '+' : ''}${r.mod}` : '';
     narratorSession.addLog(
       'dice',
       `${req.reason}: d20 = ${r.roll}${ab} → ${r.total} / ${req.dc} · ${r.success ? 'Başarı' : 'Başarısızlık'}${
@@ -640,7 +641,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             onClick={roll}
             className="w-full flex items-center justify-center gap-2 rounded-md border border-amber-400/45 bg-amber-400/20 px-2 py-1.5 font-medium text-amber-100 hover:bg-amber-400/30 cursor-pointer"
           >
-            <Dices className="w-4 h-4" /> Zar at ({describeRequest(s.pendingDice, character)})
+            <Dices className="w-4 h-4" /> Zar at ({describeRequest(s.pendingDice, character, now)})
           </button>
         </div>
       )}

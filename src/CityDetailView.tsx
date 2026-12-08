@@ -2001,6 +2001,7 @@ export function CityDetailView({
                 guild={economyState.guild}
                 currentMinutes={economyState.lastSimMinutes}
                 economyVersion={economyVersion}
+                playerView={!kn.godMode}
               />
             </div>
           )}

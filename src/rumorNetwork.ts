@@ -43,7 +43,8 @@ export type RumorTopic =
   | 'stranger_goblins'
   | 'stranger_beast'
   | 'stranger_rescue'
-  | 'stranger_quest';
+  | 'stranger_quest'
+  | 'stranger_title';
 
 export interface RumorHeard {
   /** Bu yerleşimde duyulduğu oyun dakikası */
@@ -308,6 +309,10 @@ function rumorText(r: Rumor, hops: number, n: number | undefined): string {
     case 'stranger_rescue': {
       const who = r.actor ?? 'bir yabancı';
       return hops >= 2 ? `${who} goblin kampına dalıp ${many} esiri kurtarmış; kahraman diyorlar.` : `${who} ${place} kampından ${many} esiri kurtarıp getirmiş.`;
+    }
+    case 'stranger_title': {
+      const who = r.actor ?? 'bir yabancı';
+      return hops >= 2 ? `"${r.what ?? 'adsız'}" diye anılan biri varmış; ozanlar türküsünü söylüyor.` : `${locative(place)} herkes ${who} için "${r.what ?? ''}" diyor.`;
     }
     case 'stranger_quest': {
       const who = r.actor ?? 'bir yabancı';

@@ -12,6 +12,7 @@ import { describeParty, describeSceneRelations } from './party';
 import { describeBoard, describePlayerQuests } from './quests';
 import { describeGuild } from './guildPlayer';
 import { describeProperty } from './property';
+import { describeProgress } from './progressStep';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -168,6 +169,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   lines.push('KARAKTER:');
   lines.push(describeCharacter(character));
   for (const l of describeProperty(character, k, minutes)) lines.push(l);
+  for (const l of describeProgress(character, k, economy, minutes)) lines.push(l);
   lines.push('KARAKTERİN BİLDİKLERİ:');
   for (const b of character.background) lines.push(`- ${b}`);
 

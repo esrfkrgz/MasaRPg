@@ -5,6 +5,7 @@ import type { PlayerKnowledge } from '../playerKnowledge';
 import { addRumor } from '../rumorNetwork';
 import { abilityMod, canCarry, carryLimit, gainXp, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
+import { skillCheck } from './skills';
 import { formatMoney } from './items';
 import { actorLabel, shiftReputation } from './playerWorld';
 import { getPlace } from './town';
@@ -27,7 +28,7 @@ const PLAYER_KINDS: GuildQuest['kind'][] = ['camp_rumor', 'camp_confirmed', 'for
 
 export type GuildOp = 'kayit' | 'al' | 'teslim' | 'kulak' | 'birak' | 'topla';
 
-function atGuild(k: PlayerKnowledge): boolean {
+export function atGuild(k: PlayerKnowledge): boolean {
   return k.currentSettlement === 'altinova' && getPlace(k) === 'tavern';
 }
 
@@ -106,16 +107,13 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
       return { minutes: 0, text: `LONCA (motor): Otların yetiştiği yer burası değil; ${q.locationLabel} (${dirTo(k, q)}).`, diceLogs: logs };
     }
     if (!canCarry(c)) return { minutes: 0, text: 'LONCA (motor): Taşıyacak yerin yok.', diceLogs: logs };
-    const mod = abilityMod(c.abilities.sezgi) + rollBonus(c);
-    noteAbilityUse(c, 'sezgi');
-    const r = rollDie(20);
-    const ok = r === 20 || (r !== 1 && r + mod >= 11);
-    logs.push({ text: `Ot toplama: d20 = ${r} Sezgi ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / 11 · ${ok ? 'buldun' : 'bulamadın'}`, success: ok });
-    if (!ok) return { minutes: 90, text: 'LONCA (motor): Bir buçuk saat aradın ama doğru otları ayırt edemedin.', diceLogs: logs };
+    const chk = skillCheck(c, 'otlar', 'sezgi', 11, now, { label: 'Ot toplama', words: ['buldun', 'bulamadın'] });
+    logs.push(chk.log);
+    if (!chk.ok) return { minutes: 90, text: `LONCA (motor): Bir buçuk saat aradın ama doğru otları ayırt edemedin. ${chk.notes.join(' ')}`.trim(), diceLogs: logs };
     const n = Math.max(1, Math.min(1 + rollDie(2), carryLimit(c) - c.inventory.length));
     for (let i = 0; i < n; i++) c.inventory.push('bir demet şifalı ot');
     p!.herbs = (p!.herbs ?? 0) + n;
-    return { minutes: 90, text: `LONCA (motor): ${n} demet şifalı ot topladın (ilan için toplam ${p!.herbs}/3).`, diceLogs: logs };
+    return { minutes: 90, text: `LONCA (motor): ${n} demet şifalı ot topladın (ilan için toplam ${p!.herbs}/3). ${chk.notes.join(' ')}`.trim(), diceLogs: logs };
   }
 
   if (!atGuild(k)) {
