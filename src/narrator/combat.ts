@@ -93,6 +93,56 @@ export function beastEncounter(g: WildlifeGroupState): Encounter | null {
   };
 }
 
+/**
+ * Devriyelerin kimliği: hangi yerleşime bağlı, hangi halktan, nasıl göründükleri.
+ * Anlatıcı ve sahne görseli bunu kullanır (ör. elf korucularını metal zırhlı şövalye gibi anlatmasın).
+ */
+export interface PatrolProfile {
+  sid: string;
+  race: 'insan' | 'elf' | 'hayvan-soylu';
+  look: string;
+  /** Sahne görseli anahtarı (yaratik_<anahtar>); yoksa çerçeve boş kalır */
+  portraitKey: string;
+}
+
+const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
+  {
+    match: /Yeşilkoru/i,
+    profile: {
+      sid: 'yesilkoru',
+      race: 'elf',
+      look: 'elf korucuları: uzun yaylar ve ince kılıçlar; yaprak desenli deri zırh, yeşil-kahverengi pelerinler; metal zırh ve miğfer giymezler, ormanda neredeyse ses çıkarmadan yürürler',
+      portraitKey: 'devriye elf',
+    },
+  },
+  {
+    match: /Çamlıyuva/i,
+    profile: {
+      sid: 'camliyuva',
+      race: 'hayvan-soylu',
+      look: 'kurt ve ayı soylu avcılar: kulakları ve kuyrukları belli; mızrak ve kısa yay, kürk ve kalın deri giysiler',
+      portraitKey: 'devriye hayvan soylu',
+    },
+  },
+  {
+    match: /Altınova/i,
+    profile: { sid: 'altinova', race: 'insan', look: 'insan muhafızlar: zincir zırh, mızrak ve kalkan, kalkanlarında Altınova\'nın arması', portraitKey: 'devriye' },
+  },
+  {
+    match: /Başakbükü/i,
+    profile: { sid: 'basakbuku', race: 'insan', look: 'köylü bekçiler: dirgen, sopa ve birkaç eski kılıç; kalın yün giysiler, deri yelekler', portraitKey: 'devriye' },
+  },
+  {
+    match: /Söğütçay/i,
+    profile: { sid: 'sogutcay', race: 'insan', look: 'köy korucuları: kısa yay ve balta, deri yelek ve kukuletalı pelerin', portraitKey: 'devriye' },
+  },
+];
+
+/** Devriyenin adından (ya da etiketinden) kimliğini bul */
+export function patrolProfile(nameOrLabel: string): PatrolProfile | null {
+  return PATROL_PROFILES.find((p) => p.match.test(nameOrLabel))?.profile ?? null;
+}
+
 export function patrolEncounter(force: string): Encounter {
   const n = 3 + rollDie(3);
   return {
@@ -108,7 +158,10 @@ export function patrolEncounter(force: string): Encounter {
 }
 
 export function describeEncounter(e: Encounter): string {
-  if (!e.hostile) return `KARŞILAŞMA: ${e.label}.`;
+  if (!e.hostile) {
+    const pp = e.kind === 'patrol' ? patrolProfile(e.label) : null;
+    return `KARŞILAŞMA: ${e.label}.${pp ? ` Görünüşleri: ${pp.look}.` : ''}`;
+  }
   const foes = e.foes.map((f) => `${f.name} (${f.state === 'ayakta' ? `can ${f.hp}/${f.maxHp}` : f.state})`).join(', ');
   return `KARŞILAŞMA (düşman${e.fighting ? `, dövüş sürüyor, ${e.round}. tur` : ', henüz dövüş başlamadı'}): ${e.label}. ${foes}.`;
 }
@@ -304,12 +357,8 @@ function defeat(e: Encounter, c: PlayerCharacter, lines: string[]): number {
     return 60;
   }
   // Sonrası (esir düşmek, bulunup taşınmak ya da yaralı uyanmak) motor tarafından dövüşten sonra belirlenir
+  // Eşyalara ne olacağı (esir mi düştün, ölü mü sanıldın) dövüşten sonra belirlenir
   lines.push('Bilincini kaybettin.');
-  if (e.kind === 'goblin') {
-    c.inventory.length = 0;
-    c.money = 0;
-    c.armor = undefined;
-  }
   return 0;
 }
 

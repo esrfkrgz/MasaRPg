@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getGameCalendar } from '../gameTime';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, createStartingCharacter, formatMod, type AbilityId, type PlayerCharacter } from './character';
-import { listSaves, needsCharacterCreation, rebootWith, type SaveInfo } from './save';
+import { getBootSave, listSaves, needsCharacterCreation, rebootWith, type SaveInfo } from './save';
 
 /**
  * Açılış ekranı: kayıt yüklendiyse "Devam et", yoksa karakter oluşturma.
@@ -31,6 +31,7 @@ interface Props {
 
 export function StartScreen({ onStart, onContinue }: Props) {
   const loaded = !needsCharacterCreation();
+  const bootSave = getBootSave();
   const [mode, setMode] = useState<'menu' | 'create'>(loaded ? 'menu' : 'create');
   const [saves, setSaves] = useState<SaveInfo[]>([]);
   useEffect(() => {
@@ -88,27 +89,47 @@ export function StartScreen({ onStart, onContinue }: Props) {
               className="w-full rounded-md border border-amber-400/50 bg-amber-400/20 px-3 py-2 text-left text-amber-50 hover:bg-amber-400/30 cursor-pointer"
             >
               Devam et
-              {saves.find((s) => s.slot === 'oto') && (
-                <span className="block text-[11px] text-amber-200/70">{fmtSave(saves.find((s) => s.slot === 'oto')!)}</span>
+              {bootSave && (
+                <span className="block text-[11px] text-amber-200/70">
+                  {fmtSave({ id: '', slot: 'oto', savedAt: bootSave.savedAt, minutes: bootSave.minutes, name: bootSave.character.name })}
+                </span>
               )}
             </button>
-            {saves.find((s) => s.slot === 'el') && (
-              <button
-                type="button"
-                onClick={() => rebootWith('el')}
-                className="w-full rounded-md border border-white/15 px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
-              >
-                Elle alınan kaydı yükle
-                <span className="block text-[11px] text-slate-400">{fmtSave(saves.find((s) => s.slot === 'el')!)}</span>
-              </button>
-            )}
+            {([
+              ['oto', 'Otomatik kayıtlar', 'kayitlar/otomatik'],
+              ['el', 'Manuel kayıtlar', 'kayitlar/manuel'],
+            ] as const).map(([slot, title, dir]) => {
+              const list = saves.filter((s) => s.slot === slot);
+              if (!list.length) return null;
+              return (
+                <div key={slot} className="pt-1">
+                  <div className="flex items-baseline justify-between text-[11px] text-slate-400">
+                    <span className="font-semibold text-slate-300">{title}</span>
+                    {!list[0].id.startsWith('idb:') && <span className="font-mono text-slate-500">{dir}</span>}
+                  </div>
+                  <div className="mt-1 max-h-40 space-y-1 overflow-y-auto pr-1">
+                    {list.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => rebootWith(s.id)}
+                        title="Bu kaydı yükle"
+                        className="w-full rounded-md border border-white/10 px-3 py-1.5 text-left text-[11.5px] hover:bg-white/10 cursor-pointer"
+                      >
+                        {fmtSave(s)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
             <button
               type="button"
               onClick={() => rebootWith('yeni')}
               className="w-full rounded-md border border-white/15 px-3 py-2 text-left hover:bg-white/10 cursor-pointer"
             >
               Yeni oyun
-              <span className="block text-[11px] text-slate-400">Yeni bir karakter ve yeni bir dünya. İlk anlatıdan sonra otomatik kaydın yerini alır; elle alınan kayıt kalır.</span>
+              <span className="block text-[11px] text-slate-400">Yeni bir karakter ve yeni bir dünya. Eski kayıtlar klasörde kalır.</span>
             </button>
           </div>
         )}

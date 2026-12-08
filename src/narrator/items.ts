@@ -7,7 +7,7 @@ import type { GoodId } from '../economySimulation';
  * `price` normal zamandaki bakır fiyatıdır; yerleşimin o malın fiyat endeksi (`good`) ile çarpılır.
  */
 
-export type ItemKind = 'yiyecek' | 'icecek' | 'giysi' | 'silah' | 'alet' | 'doga' | 'zirh' | 'sifa' | 'konak';
+export type ItemKind = 'yiyecek' | 'icecek' | 'giysi' | 'silah' | 'alet' | 'doga' | 'zirh' | 'sifa' | 'konak' | 'hediye';
 
 export interface ItemDef {
   name: string;
@@ -32,6 +32,8 @@ export interface ItemDef {
   heal?: [number, number, number];
   /** Handa bir gecelik oda (hizmet) */
   lodging?: boolean;
+  /** Kullanılınca bölge haritası açılır: arazinin sisi kalkar (kamplar, canlılar gizli kalır) */
+  regionMap?: boolean;
 }
 
 export const ITEMS: ItemDef[] = [
@@ -60,6 +62,7 @@ export const ITEMS: ItemDef[] = [
   { name: 'bir sırt çantası', keys: ['canta', 'heybe'], kind: 'alet', good: 'ozel', price: 80 },
   { name: 'bir yün battaniye', keys: ['battaniye', 'yorgan'], kind: 'alet', good: 'ozel', price: 60 },
   { name: 'kenevir ip', keys: ['ip', 'halat'], kind: 'alet', good: 'ozel', price: 30 },
+  { name: 'bir bölge haritası', keys: ['bolge haritasi', 'harita', 'parsomen harita'], kind: 'alet', good: 'ozel', price: 60, regionMap: true },
   { name: 'çakmak takımı', keys: ['cakmak', 'kav', 'ates'], kind: 'alet', good: 'demir', price: 40 },
 
   // Silah
@@ -79,6 +82,12 @@ export const ITEMS: ItemDef[] = [
 
   // Han
   { name: 'handa bir gecelik oda', keys: ['oda', 'yatak', 'konak', 'gecelik'], kind: 'konak', good: 'odun', price: 20, service: true, lodging: true },
+
+  // Yoldaş hediyeleri (pazarda alınmaz ama satılabilir; kese yenir)
+  { name: 'kurutulmuş yemişlerle dolu bir kese', keys: ['yemis kesesi', 'kese', 'kuru yemis', 'kurutulmus yemis'], kind: 'hediye', good: 'tahil', price: 8, food: { aclik: 25, susuzluk: 0 }, noBuy: true },
+  { name: 'oyma bir ahşap tılsım', keys: ['tilsim', 'muska', 'oyma'], kind: 'hediye', good: 'ozel', price: 12, noBuy: true },
+  { name: 'örülmüş bir bileklik', keys: ['bileklik', 'bilezik'], kind: 'hediye', good: 'ozel', price: 10, noBuy: true },
+  { name: 'parlak bir dere taşı', keys: ['dere tasi', 'parlak tas'], kind: 'hediye', good: 'tuz', price: 2, noBuy: true },
 
   // Lonca için (pazarda satılmaz)
   { name: 'bir demet şifalı ot', keys: ['sifali ot', 'ot demeti', 'demet'], kind: 'doga', good: 'ozel', price: 12, noBuy: true },

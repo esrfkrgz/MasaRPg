@@ -39,7 +39,7 @@ import { getFoodPriceIndex } from './cityLife';
 import { getSettlementRumors } from './rumorNetwork';
 import { getLeaderFamily } from './leaderFamilies';
 import { getResidentsAt } from './residents';
-import { QUEST_KIND_LABEL, getNpcProfiles, getOpenQuests, moodLabel } from './npcLife';
+import { QUEST_KIND_LABEL, getNpcProfiles, questRewardCopper, getOpenQuests, moodLabel } from './npcLife';
 import { getRel, isSecretRel } from './npcSocial';
 import { hasArrived } from './npcPresence';
 import { PortraitThumb, type PortraitPerson } from './PortraitView';
@@ -2102,7 +2102,7 @@ export function CityDetailView({
                         )}
                         {!locked && (
                           <div className="mt-1 text-[10px] text-amber-200">
-                            Ödül: {q.rewardGold > 0 ? `${q.rewardGold} altın` : 'para yok'}
+                            Ödül: {questRewardCopper(q) > 0 ? formatMoneyCompact(questRewardCopper(q)) : 'para yok'}
                             {q.rewardNote ? ` · ${q.rewardNote}` : ''}
                           </div>
                         )}

@@ -7,7 +7,8 @@ import type { Encounter } from './combat';
 import type { Deed } from './companions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
-import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory } from './narrator';
+import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory, withNarration } from './narrator';
+import { auditNarration, avoidNote, retryNote, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
 import {
   CREATIVITY_META,
   DEFAULT_MODEL,
@@ -65,7 +66,7 @@ function Entry({ e }: { e: LogEntry }) {
   const [open, setOpen] = useState(false);
   if (e.kind === 'player') {
     return (
-      <div className="ml-8 rounded-lg bg-amber-400/10 border border-amber-400/25 px-2.5 py-1.5 text-amber-50 whitespace-pre-wrap">
+      <div className="ml-8 rounded-lg bg-amber-400/10 border border-amber-400/25 px-2.5 py-1.5 text-amber-50 whitespace-pre-wrap text-[calc(12px*var(--anl-fs,1))]">
         {e.text}
       </div>
     );
@@ -73,7 +74,7 @@ function Entry({ e }: { e: LogEntry }) {
   if (e.kind === 'narrator') {
     return (
       <div className="mr-4 text-slate-100 leading-relaxed">
-        <div className="whitespace-pre-wrap font-serif text-[13px]">{e.text}</div>
+        <div className="whitespace-pre-wrap font-serif text-[calc(13px*var(--anl-fs,1))]">{e.text}</div>
         {e.thinking && (
           <button
             type="button"
@@ -189,17 +190,46 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const turn = await runNarratorTurn(
-        model,
-        nset,
-        narratorSession.get().history,
-        getBrief(),
-        input,
-        ac.signal,
-        narratorSession.get().summary,
-        (t) => narratorSession.setStreaming(t)
-      );
+      // Son anlatımlar: tekrarı önlemek (modele not) ve denetlemek için
+      const recent = narratorSession
+        .get()
+        .log.filter((l) => l.kind === 'narrator')
+        .slice(-8)
+        .map((l) => l.text);
+      const avoid = avoidNote(recent);
+      const ask = (extra: string[]) =>
+        runNarratorTurn(
+          model,
+          nset,
+          narratorSession.get().history,
+          getBrief(),
+          input,
+          ac.signal,
+          narratorSession.get().summary,
+          (t) => narratorSession.setStreaming(t),
+          extra
+        );
+      let turn = await ask(avoid ? [avoid] : []);
       narratorSession.setStreaming('');
+      // Anlatı denetçisi: tekrar, iç işleyiş sızıntısı, sonuçsuz eylem. Sorun varsa bir kez yeniden iste.
+      const guardCtx = (t: typeof turn) => ({ playerActed: userText.startsWith('EYLEM:'), hasDice: !!t.dice, hasAction: !!t.action });
+      let issues = auditNarration(turn.narration, recent, guardCtx(turn));
+      if (issues.length && !ac.signal.aborted) {
+        console.info('[anlatı denetçisi] yeniden isteniyor:', issues.map((i) => i.detail).join('; '));
+        const second = await ask([avoid, retryNote(issues)].filter(Boolean));
+        narratorSession.setStreaming('');
+        const issues2 = auditNarration(second.narration, recent, guardCtx(second));
+        if (issues2.length <= issues.length) {
+          turn = { ...second, durationMs: turn.durationMs + second.durationMs, thinking: second.thinking };
+          issues = issues2;
+        }
+      }
+      // Hâlâ iç işleyiş sızıyorsa o cümleleri ayıkla
+      const meta = issues.find((i) => i.kind === 'meta');
+      if (meta?.sentences?.length) {
+        turn.narration = stripSentences(turn.narration, meta.sentences);
+        turn.raw = withNarration(turn.raw, turn.narration);
+      }
       // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
       if (getEncounter()?.hostile && !turn.action && userText.startsWith('EYLEM:')) {
         const inferred = inferCombatAction(userText);
@@ -214,6 +244,14 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         if (inferred) {
           turn.action = inferred;
           turn.dice = null;
+        }
+      }
+      // Motorun işleteceği bir eylem başlıyorsa yalnızca kısa bir giriş: asıl anlatım sonuç gelince
+      if (turn.action && onAction(turn.action, true).kind !== 'none') {
+        const short = trimStartNarration(turn.narration);
+        if (short !== turn.narration) {
+          turn.narration = short;
+          turn.raw = withNarration(turn.raw, short);
         }
       }
       narratorSession.pushHistory(input, turn.raw);
@@ -283,12 +321,38 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     }
   }
 
+  /** Envanterdeki bölge haritasını aç (motor eylemi, anlatıcı sonra anlatır) */
+  const openRegionMap = () => {
+    if (s.busy || s.pendingDice || timeRunning) return;
+    const out = onAction({ tur: 'kullan', esya: 'bölge haritası' });
+    if (out.kind === 'error') {
+      narratorSession.engineNote(out.text);
+      narratorSession.requestNarration();
+    } else if (out.kind === 'instant') {
+      const r = out.result;
+      if (r.minutes > 0) {
+        narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
+        onAdvance(r.minutes);
+      }
+      narratorSession.addLog('player', 'Bölge haritasını açıp inceliyorum.');
+      narratorSession.engineNote(r.text, false);
+      narratorSession.requestNarration();
+    }
+  };
+
   const send = (picked?: string) => {
     const text = (picked ?? input).trim();
     if (!text || s.busy || s.pendingDice || timeRunning) return;
     if (!picked) setInput('');
     narratorSession.setOptions([]);
     narratorSession.addLog('player', text);
+    // Belirsiz yön: anlatıcı tahmin etmesin, sorsun
+    if (unclearDirection(text)) {
+      narratorSession.engineNote(
+        `Oyuncunun yazdığı yön anlaşılmadı ("${text}"). Yürüme eylemi verme ve yön tahmin etme; hangi yönü kastettiğini kısaca sor.`,
+        false
+      );
+    }
     void callNarrator(`EYLEM: ${text}`);
   };
 
@@ -338,7 +402,9 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       aria-label="Anlatıcı"
       className={`flex flex-col w-[min(94vw,400px)] rounded-lg border border-white/15 bg-[#12161b]/92 backdrop-blur-md text-xs text-slate-200 shadow-xl ${className}`}
     >
-      <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2">
+      <header className="relative flex items-center gap-2 border-b border-white/10 px-3 py-2">
+        {/* Görünmez taşıma tutamacı: başlığın en solundan tutup sürükle */}
+        <span aria-hidden title="Sürükleyerek taşı" className="absolute inset-y-0 left-0 w-3 cursor-move touch-none" />
         <BookOpen className="w-4 h-4 text-amber-300" />
         <span className="font-semibold text-slate-100">Anlatıcı</span>
         <span className={`w-2 h-2 rounded-full ${connDot}`} title={connTitle} />
@@ -381,6 +447,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         title={[character.clothing, ...character.inventory].join(', ')}
       >
         <span className="text-amber-200/80">Kese: {formatMoney(character.money ?? 0)}</span>
+        {character.inventory.includes('bir bölge haritası') && (
+          <>
+            {' · '}
+            <button
+              type="button"
+              onClick={openRegionMap}
+              disabled={s.busy || !!s.pendingDice || timeRunning}
+              className="text-amber-200 underline decoration-dotted hover:text-amber-100 disabled:opacity-40 cursor-pointer"
+              title="Haritayı açıp incele: arazinin sisi kalkar"
+            >
+              Haritayı aç
+            </button>
+          </>
+        )}
         {character.inventory.length > 0 && <> · Üzerinde: {character.inventory.join(', ')}</>}
       </div>
 
@@ -490,7 +570,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         ))}
         {s.busy && s.streaming && (
           <div className="mr-4 text-slate-100 leading-relaxed">
-            <div className="whitespace-pre-wrap font-serif text-[13px]">
+            <div className="whitespace-pre-wrap font-serif text-[calc(13px*var(--anl-fs,1))]">
               {s.streaming}
               <span className="ml-0.5 inline-block w-1.5 animate-pulse text-amber-300">▍</span>
             </div>
@@ -541,7 +621,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
               key={i}
               type="button"
               onClick={() => send(o)}
-              className="text-left rounded-md border border-white/12 bg-white/5 px-2 py-1 text-[11.5px] text-slate-100 hover:bg-amber-400/15 hover:border-amber-400/40 cursor-pointer"
+              className="text-left rounded-md border border-white/12 bg-white/5 px-2 py-1 text-[calc(11.5px*var(--anl-fs,1))] text-slate-100 hover:bg-amber-400/15 hover:border-amber-400/40 cursor-pointer"
             >
               <span className="text-amber-300 mr-1.5">{i + 1}.</span>
               {o}
@@ -586,7 +666,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             timeRunning ? 'Zaman ilerliyor…' : s.pendingDice ? 'Önce zarı at' : s.busy ? 'Anlatıcı yanıtlıyor…' : 'Ne yapıyorsun?'
           }
           disabled={disabled}
-          className="flex-1 resize-none rounded-md border border-white/15 bg-black/30 px-2 py-1.5 text-[12px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/50 disabled:opacity-50"
+          className="flex-1 resize-none rounded-md border border-white/15 bg-black/30 px-2 py-1.5 text-[calc(12px*var(--anl-fs,1))] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/50 disabled:opacity-50"
         />
         <button
           type="submit"

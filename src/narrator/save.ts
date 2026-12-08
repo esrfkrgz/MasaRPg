@@ -1,7 +1,7 @@
 import type { WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
-import type { PlayerCharacter } from './character';
+import { rebalanceCharacter, type PlayerCharacter } from './character';
 import type { Encounter } from './combat';
 import type { ActiveAction } from './actions';
 import type { SessionSnapshot } from './session';
@@ -11,16 +11,16 @@ import type { MemoryStore } from './personalMemory';
 /**
  * Oyun kaydı: dünya simülasyonu, oyuncunun bildikleri, karakter ve anlatıcı geçmişi.
  *
- * Kayıtlar tarayıcının IndexedDB deposunda tutulur (Set ve Map'ler olduğu gibi saklanır,
- * dünya birkaç MB olabildiği için localStorage yetmez). İki yuva var: "oto" (her anlatıcı
- * yanıtından sonra kendiliğinden) ve "el" (oyuncunun "Kaydet" ile aldığı).
+ * Kayıtlar oyun klasöründe JSON dosyası olarak tutulur: kayitlar/otomatik (her anlatıcı
+ * yanıtından sonra, son birkaçı saklanır) ve kayitlar/manuel (oyuncunun "Kaydet" ile aldığı,
+ * hepsi saklanır). Dosya sunucusu yoksa (ör. derlenmiş sürüm) tarayıcının IndexedDB'si yedektir.
  */
 
 export type SaveSlot = 'oto' | 'el';
 
 export interface SaveData {
-  /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı */
-  version: 1 | 2;
+  /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı; 3: seviye sınırı, depo ve ev */
+  version: 1 | 2 | 3;
   savedAt: number;
   minutes: number;
   economy: WorldEconomyState;
@@ -41,9 +41,11 @@ export interface SaveData {
   lastTalk?: Record<string, number>;
   /** Süren eylem (yürüyüş, dinlenme, uyku): yüklenince kaldığı yerden sürer */
   action?: ActiveAction | null;
+  /** Tarayıcıda tutulan "masarpg." ayarları (panel konumları, görünüm…) */
+  prefs?: Record<string, string>;
 }
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 /**
  * Eski kayıtları bugünkü biçime getirir. Yeni alanlar eklendikçe buraya bir adım eklenir;
@@ -58,8 +60,102 @@ export function migrateSave(d: SaveData): SaveData {
     d.economy.reputation ??= {};
     d.version = 2;
   }
+  if (d.version === 2) {
+    // Seviye üst sınırı (10) ve küçük can artışı; ödül ölçeği değiştiği için
+    rebalanceCharacter(d.character);
+    d.character.storage ??= [];
+    d.character.houses ??= [];
+    d.version = 3;
+  }
   return d;
 }
+
+/**
+ * JSON'a çevirme: Set, Map, Date, NaN/Sonsuz ve tipli diziler etiketlenerek korunur
+ * (dosyaya yazılan kayıt IndexedDB'deki gibi birebir geri gelir).
+ */
+function encodeSave(data: unknown): string {
+  return JSON.stringify(data, function (this: Record<string, unknown>, key, value) {
+    const raw = this[key];
+    if (raw instanceof Map) return { __t: 'Map', v: [...raw.entries()] };
+    if (raw instanceof Set) return { __t: 'Set', v: [...raw.values()] };
+    if (raw instanceof Date) return { __t: 'Date', v: raw.getTime() };
+    if (typeof raw === 'number' && !Number.isFinite(raw)) return { __t: 'Num', v: String(raw) };
+    if (ArrayBuffer.isView(raw) && !(raw instanceof DataView))
+      return { __t: 'TA', c: raw.constructor.name, v: Array.from(raw as unknown as ArrayLike<number>) };
+    return value;
+  });
+}
+
+function decodeSave(text: string): unknown {
+  return JSON.parse(text, (_k, v) => {
+    if (v && typeof v === 'object' && typeof v.__t === 'string' && 'v' in v) {
+      switch (v.__t) {
+        case 'Map':
+          return new Map(v.v);
+        case 'Set':
+          return new Set(v.v);
+        case 'Date':
+          return new Date(v.v);
+        case 'Num':
+          return Number(v.v);
+        case 'TA': {
+          const C = (globalThis as unknown as Record<string, new (a: number[]) => unknown>)[v.c];
+          return C ? new C(v.v) : v.v;
+        }
+      }
+    }
+    return v;
+  });
+}
+
+function validSave(d: SaveData | null | undefined): SaveData | null {
+  return d && (d.version === 1 || d.version === 2 || d.version === 3) ? migrateSave(d) : null;
+}
+
+/** Kaydın kısa bilgisi (menüde gösterilir). id: "otomatik/….json", "manuel/….json" ya da "idb:oto"/"idb:el" */
+export interface SaveInfo {
+  id: string;
+  slot: SaveSlot;
+  savedAt: number;
+  minutes: number;
+  name: string;
+}
+
+function infoOf(slot: SaveSlot, d: SaveData) {
+  return { slot, savedAt: d.savedAt, minutes: d.minutes, name: d.character?.name ?? '?' };
+}
+
+// ---------------------------------------------------------------------------
+// Dosya kayıtları: oyun klasöründe kayitlar/otomatik ve kayitlar/manuel (vite.config.ts'teki /kayit uç noktası)
+
+async function fileWrite(slot: SaveSlot, data: SaveData): Promise<string> {
+  const meta = JSON.stringify(infoOf(slot, data));
+  const res = await fetch(`/kayit/yaz?tur=${slot}&zaman=${data.savedAt}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    body: meta + '\n' + encodeSave(data),
+  });
+  if (!res.ok) throw new Error(`Kayıt yazılamadı (${res.status})`);
+  return ((await res.json()) as { id: string }).id;
+}
+
+async function fileList(): Promise<SaveInfo[]> {
+  const res = await fetch('/kayit/liste');
+  if (!res.ok) throw new Error('Kayıt listesi okunamadı');
+  return (await res.json()) as SaveInfo[];
+}
+
+async function fileRead(id: string): Promise<SaveData | null> {
+  const res = await fetch(`/kayit/oku?id=${encodeURIComponent(id)}`);
+  if (!res.ok) return null;
+  const text = await res.text();
+  const nl = text.indexOf('\n');
+  return validSave(decodeSave(nl >= 0 ? text.slice(nl + 1) : text) as SaveData);
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB: yalnızca yedek (dosya sunucusu yoksa) ve eski kayıtların taşınması için
 
 const DB = 'masarpg';
 const STORE = 'saves';
@@ -89,38 +185,89 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   });
 }
 
-export async function writeSave(slot: SaveSlot, data: SaveData): Promise<void> {
-  await tx('readwrite', (s) => s.put(data, slot));
-}
-
-export async function readSave(slot: SaveSlot): Promise<SaveData | null> {
+async function idbRead(slot: SaveSlot): Promise<SaveData | null> {
   try {
-    const d = (await tx('readonly', (s) => s.get(slot))) as SaveData | undefined;
-    return d && (d.version === 1 || d.version === 2) ? migrateSave(d) : null;
+    return validSave((await tx('readonly', (s) => s.get(slot))) as SaveData | undefined);
   } catch {
     return null;
   }
 }
 
-export async function deleteSave(slot: SaveSlot): Promise<void> {
-  await tx('readwrite', (s) => s.delete(slot));
+// ---------------------------------------------------------------------------
+
+/** Kaydet: önce oyun klasörüne; olmazsa tarayıcıya (IndexedDB) */
+export async function writeSave(slot: SaveSlot, data: SaveData): Promise<void> {
+  try {
+    await fileWrite(slot, data);
+  } catch (e) {
+    console.warn('Dosyaya kayıt olmadı, tarayıcıya yazılıyor', e);
+    await tx('readwrite', (s) => s.put(data, slot));
+  }
 }
 
-/** Kayıtların kısa bilgisi (menüde gösterilir) */
-export interface SaveInfo {
-  slot: SaveSlot;
-  savedAt: number;
-  minutes: number;
-  name: string;
+/** id: dosya kaydı ("otomatik/…", "manuel/…"), "idb:oto"/"idb:el" ya da yuva adı (en yenisi) */
+export async function readSave(id: string): Promise<SaveData | null> {
+  try {
+    if (id.startsWith('idb:')) return await idbRead(id.slice(4) as SaveSlot);
+    if (id === 'oto' || id === 'el') {
+      const newest = (await listSaves()).find((s) => s.slot === id);
+      return newest ? await readSave(newest.id) : null;
+    }
+    return await fileRead(id);
+  } catch {
+    return null;
+  }
 }
 
+/** Tüm kayıtlar, en yenisi önce. Dosya sunucusu yoksa tarayıcıdaki iki yuva. */
 export async function listSaves(): Promise<SaveInfo[]> {
-  const out: SaveInfo[] = [];
-  for (const slot of ['oto', 'el'] as SaveSlot[]) {
-    const d = await readSave(slot);
-    if (d) out.push({ slot, savedAt: d.savedAt, minutes: d.minutes, name: d.character.name });
+  try {
+    return (await fileList()).sort((a, b) => b.savedAt - a.savedAt);
+  } catch {
+    const out: SaveInfo[] = [];
+    for (const slot of ['oto', 'el'] as SaveSlot[]) {
+      const d = await idbRead(slot);
+      if (d) out.push({ id: `idb:${slot}`, ...infoOf(slot, d) });
+    }
+    return out;
+  }
+}
+
+/** İlk açılışta tarayıcıdaki eski kayıtları oyun klasörüne kopyalar (bir kez) */
+const MIGRATED_KEY = 'masarpgKayitlarDosyada';
+async function migrateIdbToFiles(): Promise<void> {
+  if (localStorage.getItem(MIGRATED_KEY)) return;
+  await fileList(); // sunucu yoksa burada düşer, işaret konmaz
+  for (const slot of ['el', 'oto'] as SaveSlot[]) {
+    const d = await idbRead(slot);
+    if (d) await fileWrite(slot, d);
+  }
+  localStorage.setItem(MIGRATED_KEY, String(Date.now()));
+}
+
+// ---------------------------------------------------------------------------
+// Ayarlar: tarayıcıda tutulan "masarpg." ayarları da kayda girer, kayıt yüklenince geri konur
+
+export function snapshotPrefs(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('masarpg.')) out[k] = localStorage.getItem(k) ?? '';
+    }
+  } catch {
+    /* depolama kapalı */
   }
   return out;
+}
+
+function restorePrefs(p: Record<string, string> | undefined) {
+  if (!p) return;
+  try {
+    for (const [k, v] of Object.entries(p)) if (k.startsWith('masarpg.')) localStorage.setItem(k, v);
+  } catch {
+    /* depolama kapalı */
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -131,8 +278,8 @@ const BOOT_KEY = 'masarpg.acilis';
 /**
  * Sayfa açılırken (main.tsx, App'ten önce) çağrılır.
  *  - "yeni": yeni oyun istenmiş, kayıt yüklenmez (karakter oluşturma açılır)
- *  - "el" / "oto": o kayıt yüklenir
- *  - hiçbiri: varsa otomatik kayıt yüklenir
+ *  - bir kayıt kimliği: o kayıt yüklenir (ayarlarıyla birlikte)
+ *  - hiçbiri: en yeni otomatik kayıt yüklenir
  */
 let boot: SaveData | null = null;
 let bootMode: 'yeni' | 'kayit' | 'bos' = 'bos';
@@ -140,11 +287,14 @@ let bootMode: 'yeni' | 'kayit' | 'bos' = 'bos';
 export async function prepareBoot(): Promise<void> {
   const want = sessionStorage.getItem(BOOT_KEY);
   sessionStorage.removeItem(BOOT_KEY);
+  await migrateIdbToFiles().catch(() => undefined);
   if (want === 'yeni') {
     bootMode = 'yeni';
     return;
   }
-  boot = await readSave(want === 'el' ? 'el' : 'oto');
+  boot = await readSave(want || 'oto');
+  if (!boot && !want) boot = await readSave('el');
+  if (boot && want) restorePrefs(boot.prefs);
   bootMode = boot ? 'kayit' : 'bos';
 }
 
@@ -157,8 +307,8 @@ export function needsCharacterCreation(): boolean {
   return bootMode !== 'kayit';
 }
 
-/** Sayfayı yeniden yükleyip bir kaydı ya da yeni oyunu kur */
-export function rebootWith(mode: 'yeni' | SaveSlot) {
+/** Sayfayı yeniden yükleyip bir kaydı (kimliğiyle) ya da yeni oyunu kur */
+export function rebootWith(mode: 'yeni' | SaveSlot | string) {
   sessionStorage.setItem(BOOT_KEY, mode);
   location.reload();
 }

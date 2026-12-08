@@ -5,6 +5,7 @@ import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import { getLeaderFamily, rulerAddress } from '../leaderFamilies';
 import { getNotablesAt } from '../notables';
 import { getNpcProfile, getOpenQuests, moodLabel, rememberNpc, type NpcState } from '../npcLife';
+import { rewardText } from './quests';
 import { isAway } from '../npcPresence';
 import { meetPerson, type PlayerKnowledge } from '../playerKnowledge';
 import { getResidentsAt } from '../residents';
@@ -202,9 +203,26 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
     lines.push('BURADAKİ KİŞİLER: adı bilinen başka kimse yok; yalnızca gelip geçen halk.');
   } else {
     lines.push('BURADAKİ KİŞİLER (konuşmak için "konus" eylemi, "kisi" alanına kimliği yaz):');
+    // Ayrıntı en çok 5 kişiye: tanıdıklar, işi olanlar, yöneticiler önce; gerisi tek satır
+    const rank = (p: PersonHere) => {
+      const n = npcState(economy, p.id);
+      let r = 0;
+      if (k.met.has(p.id)) r += 3;
+      if ((economy.npcQuests ?? []).some((q) => q.giverId === p.id && (q.status === 'oyuncuda' || (q.status === 'açık' && q.where !== 'pano')))) r += 4;
+      if (p.kind === 'yönetici') r += 2;
+      if (n && n.trust >= 15) r += 1;
+      return r;
+    };
+    const ordered = [...people].sort((a, b) => rank(b) - rank(a));
+    const detailed = new Set(ordered.slice(0, 5).map((p) => p.id));
+    const brief: string[] = [];
     for (const p of people) {
       const n = npcState(economy, p.id);
       const known = k.met.has(p.id);
+      if (!detailed.has(p.id)) {
+        brief.push(`[${p.id}] ${known ? p.name : 'adını bilmediğin biri'} (${p.occupation}${n ? `, ${trustWord(n.trust)}` : ''})`);
+        continue;
+      }
       const parts: string[] = [];
       parts.push(
         known
@@ -212,7 +230,7 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
           : `adını bilmiyorsun (gerçek adı ${p.name}; kendini tanıtırsa söyleyebilir, tanıtmadan bu adı kullanma)`
       );
       parts.push(`${p.occupation}, ${p.age} yaş${p.kin ? `, ${p.kin}` : ''}`);
-      parts.push(`görünüşü ve ünü: ${p.publicImage}`);
+      parts.push(`görünüşü ve ünü: ${p.publicImage.length > 180 ? `${p.publicImage.slice(0, 177)}…` : p.publicImage}`);
       parts.push(`mizacı: ${p.traits.join(', ')}`);
       if (n) {
         parts.push(`ruh hâli: ${moodLabel(n.mood).label.toLocaleLowerCase('tr')}`);
@@ -225,18 +243,18 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
           if (q.where === 'pano') continue;
           parts.push(
             n.trust + getReputation(economy, sid) * 0.5 >= q.minTrust
-              ? `derdi [iş ${q.id}]: ${q.title}: ${q.text} (ödül ${q.rewardGold} altın${q.rewardNote ? `, ${q.rewardNote}` : ''}; oyuncu üstlenmek isterse "gorev" kabul)`
+              ? `derdi [iş ${q.id}]: ${q.title}: ${q.text} (ödül ${rewardText(q)}${q.rewardNote ? `, ${q.rewardNote}` : ''}; oyuncu üstlenmek isterse "gorev" kabul)`
               : `bir derdi var ama sana henüz açmaz`
           );
         }
         const mine = (economy.npcQuests ?? []).filter((q) => q.status === 'oyuncuda' && q.giverId === p.id);
         for (const q of mine) parts.push(`senin üstlendiğin işi bekliyor: ${q.title}`);
         if (!quests.length && n.concerns.length) parts.push('bir şeye canı sıkkın, ama yabancıya hemen açmaz');
-        const pub = n.memory.filter((m) => m.public).slice(0, 2);
+        const pub = n.memory.filter((m) => m.public).slice(0, 1);
         for (const m of pub) parts.push(`herkesin bildiği: ${m.text}`);
       }
       if (known) {
-        const mem = memoryLine(p.id, now, 5);
+        const mem = memoryLine(p.id, now, 3);
         if (mem) parts.push(mem);
       }
       if (p.goal) parts.push(`istediği (rol için, oyuncuya doğrudan söyleme): ${p.goal}`);
@@ -247,6 +265,7 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
       }
       lines.push(`- [${p.id}] ${parts.join('; ')}.`);
     }
+    if (brief.length) lines.push(`- Ayrıca burada: ${brief.join('; ')}. (Biriyle konuşulursa ayrıntısı sonraki turda gelir.)`);
   }
 
   const cands = candidatesHere(k, lm);
@@ -289,7 +308,7 @@ export function describeCityState(economy: WorldEconomyState, sid: SettlementId)
   const tensions = getPublicTensions(economy, sid).slice(0, 3);
   if (tensions.length) lines.push(`HERKESİN BİLDİĞİ GERİLİMLER: ${tensions.map((t) => t.text).join(' ')}`);
   const rep = getReputation(economy, sid);
-  const rl = reputationLabel(rep).label;
+  const rl = `${reputationLabel(rep).label}${(economy.reputationScar?.[sid] ?? 0) >= 5 ? '; geçmişteki kötü işlerin burada unutulmadı, bazıları hâlâ arkandan konuşuyor' : ''}`;
   lines.push(
     `SENİN BURADAKİ ÜNÜN: ${rl}${
       rep >= 30 ? ' (insanlar seni tanıyor, güler yüz gösteriyor, işlerini sana açmaya daha istekli)' : rep <= -30 ? ' (insanlar senden çekiniyor, kapılar yüzüne kapanabilir, muhafızlar gözünü senden ayırmıyor)' : rep <= -10 ? ' (bazıları sana şüpheyle bakıyor)' : ' (çoğu kişi seni tanımıyor)'

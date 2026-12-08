@@ -100,6 +100,8 @@ export interface NpcQuest {
   takenAt?: number;
   progress?: number;
   need?: number;
+  /** Ulak işi: teslim yeri (başka yerleşimin kimliği, 'disari' ya da 'burada') */
+  dest?: string;
 }
 
 export interface ActiveConcern {
@@ -538,6 +540,14 @@ function closeQuest(state: WorldEconomyState, id: number | undefined, status: Qu
   if (id === undefined) return;
   const q = state.npcQuests?.find((x) => x.id === id);
   if (q && q.status === 'açık') q.status = status;
+}
+
+/**
+ * İşin oyuncuya ödediği para (bakır). `rewardGold` kişinin işe biçtiği değerdir; oyuncuya
+ * bakır ölçeğinde ödenir: değer × 5 bakır, en çok 10 altın (gündelik iş günde ~5 gümüş).
+ */
+export function questRewardCopper(q: { rewardGold: number }): number {
+  return Math.max(0, Math.min(1000, Math.round(q.rewardGold * 5)));
 }
 
 function postQuest(

@@ -10,12 +10,13 @@ import type { GameCalendarState } from '../gameTime';
 import { KM_PER_PX } from '../mapGrid';
 import { getZoneCenter, movePlayerTo, type PlayerKnowledge } from '../playerKnowledge';
 import { addRumor } from '../rumorNetwork';
-import { addReputation, getReputation, getSettlementName, reputationLabel } from '../settlementPolitics';
+import { addReputation, addReputationScar, getReputation, getSettlementName, reputationLabel } from '../settlementPolitics';
 import { WALLED_CITIES, type LandmarkId } from '../worldData';
-import { abilityMod, gainXp, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
+import { abilityMod, carryLimit, gainXp, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
 import type { Encounter } from './combat';
 import { DEED_LABEL, type Deed } from './companions';
 import { rollDie } from './dice';
+import { formatMoney } from './items';
 import type { NeedMods } from './needs';
 import { setPlaceState } from './town';
 import { getParty } from './party';
@@ -142,6 +143,11 @@ export function applyDeedsToWorld(deeds: Deed[], w: WorldCtx): string[] {
   const d = Math.max(-10, Math.min(6, Math.round(sum * scale)));
   const rn = shiftReputation(w.economy, near.sid, d);
   if (rn) notes.push(rn);
+  // Ağır kötülük kalıcı leke bırakır: ün sonradan ne kadar iyilik yapılsa da eski tavanına çıkamaz
+  if (worst && DEED_REP[worst] <= -3 && CIVILIZED.includes(near.sid)) {
+    addReputationScar(w.economy, near.sid, Math.abs(DEED_REP[worst]) * scale * 1.5);
+    notes.push(`${getSettlementName(near.sid)} bunu kolay unutmayacak; bu iş adına kalıcı bir leke oldu.`);
+  }
   const pick = worst && DEED_REP[worst] <= -3 ? worst : best && DEED_REP[best] >= 2 ? best : null;
   if (pick && DEED_RUMOR[pick]) {
     addRumor(w.economy, {
@@ -196,6 +202,18 @@ export function afterCombat(e: Encounter, won: boolean, w: WorldCtx): AfterComba
     const camp = e.campId != null ? economy.goblinCamps.find((x) => x.id === e.campId) : undefined;
     if (camp && won && e.raid) {
       // Baskın kazanıldı: ganimet ve esirler
+      // Esirken alınan eşyalar bu kamptaysa geri alınır
+      if (c.lostGear && c.lostGear.campId === camp.id) {
+        const g = c.lostGear;
+        c.lostGear = undefined;
+        const room = Math.max(0, carryLimit(c) - c.inventory.length);
+        const back = g.items.slice(0, room);
+        c.inventory.push(...back);
+        if (g.armor && !c.armor) c.armor = g.armor;
+        notes.push(
+          `Yağma yığınında kendi eşyalarını buldun${back.length ? `: ${back.length} eşya` : ''}${g.armor ? `${back.length ? ' ve' : ':'} zırhın` : ''}${g.items.length > back.length ? ` (${g.items.length - back.length} tanesine yerin yetmedi)` : ''}.`
+        );
+      }
       const loot = Math.min(800, Math.round(camp.lootCopper * 0.4));
       if (loot > 0) {
         camp.lootCopper -= loot;
@@ -293,6 +311,12 @@ function defeatAftermath(e: Encounter, w: WorldCtx): AfterCombat {
   const { character: c, economy, k } = w;
   const camp = e.campId != null ? economy.goblinCamps.find((x) => x.id === e.campId) : undefined;
   if (e.kind === 'goblin' && camp && rollDie(100) <= 60) {
+    // Esir: goblinler her şeyi alır; eşyalar kampın yağma yığınına gider (kamp basılırsa geri alınabilir)
+    c.lostGear = { campId: camp.id, items: [...c.inventory], money: c.money, armor: c.armor };
+    camp.lootCopper += c.money;
+    c.inventory.length = 0;
+    c.money = 0;
+    c.armor = undefined;
     c.captive = { campId: camp.id, campName: camp.name, since: w.minutes, x: camp.x, y: camp.y, attempts: 0 };
     movePlayerTo(k, camp.x, camp.y, w.zones, economy);
     k.knownCamps.add(camp.id);
@@ -313,21 +337,33 @@ function defeatAftermath(e: Encounter, w: WorldCtx): AfterCombat {
       (city?.landmarks.find((l) => l.id === 'tavern')?.id as LandmarkId | undefined);
     if (lm) setPlaceState({ sid: near.sid, id: lm });
     c.hp = Math.max(c.hp, 3);
+    const lost = e.kind === 'goblin' ? robbedPurse(c, camp) : '';
     return {
       notes: [
-        `BULUNDUN: Yoldan geçen biri seni baygın buldu ve ${getSettlementName(near.sid)} yerleşimine taşıdı. ${lm === 'infirmary' ? 'Şifahanede' : 'Handa'} bir yatakta uyandın; yaraların sarılmış (can ${c.hp}/${c.maxHp}).`,
+        `BULUNDUN: Yoldan geçen biri seni baygın buldu ve ${getSettlementName(near.sid)} yerleşimine taşıdı. ${lm === 'infirmary' ? 'Şifahanede' : 'Handa'} bir yatakta uyandın; yaraların sarılmış (can ${c.hp}/${c.maxHp}). Eşyaların yanında.${lost}`,
       ],
       minutes: 360,
     };
   }
+  // Ölü sanıldın: eşyaların üzerinde kalır; goblinler yalnızca kesene el atmış olabilir
+  const lost = e.kind === 'goblin' ? robbedPurse(c, camp) : '';
   return {
     notes: [
       e.kind === 'goblin'
-        ? 'Goblinler seni ölü sanıp bıraktı; uyandığında saatler geçmişti, her yerin ağrıyor.'
-        : 'Hayvan seni bırakıp gitti; uyandığında saatler geçmişti, her yerin ağrıyor.',
+        ? `Goblinler seni ölü sanıp bıraktı; uyandığında saatler geçmişti, her yerin ağrıyor. Eşyaların ve zırhın üzerinde.${lost}`
+        : 'Hayvan seni bırakıp gitti; uyandığında saatler geçmişti, her yerin ağrıyor. Eşyaların üzerinde.',
     ],
     minutes: 180,
   };
+}
+
+/** Ölü sanılınca goblinler yalnızca keseyi karıştırır: paranın yarısı gider */
+function robbedPurse(c: PlayerCharacter, camp?: { lootCopper: number }): string {
+  if (c.money <= 0) return '';
+  const took = Math.ceil(c.money / 2);
+  c.money -= took;
+  if (camp) camp.lootCopper += took;
+  return ` Ama kesen hafiflemiş: paranın yarısını almışlar (${formatMoney(took)}).`;
 }
 
 // ---------------------------------------------------------------------------
@@ -368,28 +404,41 @@ export function resolveCaptiveAction(tur: 'kac' | 'konus', w: WorldCtx): Captive
     const useStr = abilityMod(c.abilities.guc) > abilityMod(c.abilities.ceviklik);
     const mod = (useStr ? abilityMod(c.abilities.guc) : abilityMod(c.abilities.ceviklik)) + rollBonus(c);
     noteAbilityUse(c, useStr ? 'guc' : 'ceviklik');
-    const dc = Math.max(11, 16 - cap.attempts - (night ? 2 : 0));
+    // Kamp kalabalıksa ya da hobgoblin varsa nöbet sıkı; son denemenin üstünden az zaman geçtiyse göz üstünde
+    const camp = w.economy.goblinCamps.find((x) => x.id === cap.campId);
+    const watched = cap.lastTry != null && w.minutes - cap.lastTry < 12 * 60;
+    const dc =
+      18 +
+      (camp?.hasHobgoblin ? 1 : 0) +
+      ((camp?.population ?? 0) >= 25 ? 1 : 0) +
+      (watched ? 4 : 0) -
+      (night ? 2 : 0) -
+      Math.min(2, Math.floor(cap.attempts / 2));
+    cap.lastTry = w.minutes;
     const r = rollDie(20);
     const ok = r === 20 || (r !== 1 && r + mod >= dc);
-    logs.push({ text: `Kaçış (esaret): d20 = ${r} ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${dc} · ${ok ? 'kurtuldun' : 'yakalandın'}`, success: ok });
+    logs.push({ text: `Kaçış (esaret): d20 = ${r} ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${dc} · ${ok ? 'kurtuldun' : 'yakalandın'}${watched ? ' (nöbetçiler gözünü senden ayırmıyor)' : ''}`, success: ok });
     if (ok) {
       const t = freeFromCamp(w, `Bağlarını gevşetip ${night ? 'karanlıktan yararlanarak' : 'nöbetçinin dalgınlığından yararlanarak'} kamptan sıvıştın. Kamp yaklaşık 1 km gerinde kaldı.`);
       const xp = gainXp(c, 40, 'esaretten kaçmak');
       return { minutes: 30, text: `KAÇIŞ (motor): ${t} ${xp.join(' ')}`, diceLogs: logs };
     }
     cap.attempts++;
-    c.hp = Math.max(1, c.hp - 1);
+    c.hp = Math.max(1, c.hp - rollDie(3));
     return {
       minutes: 60,
-      text: `KAÇIŞ (motor): Bağlarından kurtulmaya çalışırken yakalandın; goblinler seni dövüp yeniden bağladı (can ${c.hp}/${c.maxHp}). Bir dahaki sefere iplerin biraz gevşek (zorluk ${Math.max(11, 16 - cap.attempts)}).`,
+      text: `KAÇIŞ (motor): Bağlarından kurtulmaya çalışırken yakalandın; goblinler seni dövüp daha sıkı bağladı (can ${c.hp}/${c.maxHp}). Bir süre gözleri üzerinde olacak; yarım gün geçmeden yeniden denemek çok zor. Gece daha kolay.`,
       diceLogs: logs,
     };
   }
   const mod = abilityMod(c.abilities.karizma) + rollBonus(c);
   noteAbilityUse(c, 'karizma');
   const r = rollDie(20);
-  const ok = r === 20 || (r !== 1 && r + mod >= 17);
-  logs.push({ text: `Goblinleri ikna: d20 = ${r} ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / 17 · ${ok ? 'başarı' : 'başarısızlık'}`, success: ok });
+  const talkedRecently = cap.lastTalk != null && w.minutes - cap.lastTalk < DAY;
+  cap.lastTalk = w.minutes;
+  const tdc = talkedRecently ? 23 : 19;
+  const ok = r === 20 ? !talkedRecently : r !== 1 && r + mod >= tdc;
+  logs.push({ text: `Goblinleri ikna: d20 = ${r} ${mod >= 0 ? '+' : ''}${mod} → ${r + mod} / ${tdc} · ${ok ? 'başarı' : 'başarısızlık'}`, success: ok });
   if (ok) {
     const t = freeFromCamp(w, 'Goblinleri, seni salarlarsa köylerden onlara erzak getireceğine inandırdın (ya da başlarına bela olacağına). Kıkırdayarak ipini kestiler ve seni ormana kovaladılar.');
     return { minutes: 20, text: `KONUŞMA (motor): ${t}`, diceLogs: logs };

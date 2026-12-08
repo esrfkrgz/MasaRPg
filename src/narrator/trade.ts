@@ -2,7 +2,7 @@ import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
-import { abilityMod, canCarry, carryLimit, rollBonus, type PlayerCharacter } from './character';
+import { abilityMod, canCarry, carryLimit, groupInventory, rollBonus, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, type ItemDef, type ItemKind } from './items';
 import { getPlace, peopleHere } from './town';
@@ -242,14 +242,14 @@ export function resolveBuy(
     return {
       minutes: 2,
       diceLog: h?.log,
-      text: `ALIŞVERİŞ (motor): ${n > 1 ? `${n} × ` : ''}${item.name} ${formatMoney(total)} tutuyor ama kesende ${formatMoney(c.money)} var. ${
+      text: `ALIŞVERİŞ (motor): ${n > 1 ? `${n} × ` : ''}${item.name} ${formatMoney(total)} tutuyor ama ${c.money > 0 ? `kesende ${formatMoney(c.money)} var` : 'kesende hiç para yok'}. ${
         afford > 0 ? `Ancak ${afford} tane alabilirsin.` : 'Hiçbirini alamazsın.'
       } Satıcı vermedi.`,
     };
   }
   const stored = !item.service && !item.ac && !item.wear;
   const fit = stored ? Math.min(n, Math.max(0, carryLimit(c) - c.inventory.length)) : n;
-  if (fit <= 0) return { minutes: 1, text: `ALIŞVERİŞ (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Önce bir şey sat ya da bir sırt çantası al.` };
+  if (fit <= 0) return { minutes: 1, text: `ALIŞVERİŞ (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Önce bir şey sat, bırak ("at") ya da depoya koy; ya da bir sırt çantası al.` };
   const paid = unit * fit;
   c.money -= paid;
   moveStock(economy, sid, item, -fit);
@@ -284,7 +284,7 @@ export function resolveSell(
     const one = findItem(want, owned) ?? (t.includes('tulum') ? owned.find((i) => i.name === EMPTY_WATERSKIN) : undefined);
     if (one) items = [one];
   }
-  if (!items.length) return { minutes: 0, text: `SATIŞ (motor): Üzerinde "${want}" yok. Envanterin: ${c.inventory.join(', ') || 'boş'}.` };
+  if (!items.length) return { minutes: 0, text: `SATIŞ (motor): Üzerinde "${want}" yok. Envanterin: ${groupInventory(c.inventory) || 'boş'}.` };
   let factor = sellerFactor(economy, sid, lm, kisi);
   const h = bargain ? haggle(c) : null;
   if (h) factor += h.factor;

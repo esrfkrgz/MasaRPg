@@ -73,6 +73,10 @@ export type MissionOutcomeKind =
   | 'forest_predator_slain'
   | 'forest_predator_retreat';
 
+/** Oyuncuya ayrılan ilan türleri ve süresi (acil savunma ilanları beklemez) */
+export const PLAYER_RESERVED_KINDS: GuildQuestKind[] = ['camp_rumor', 'camp_confirmed', 'forest_herb', 'forest_beast'];
+export const PLAYER_RESERVE_DAYS = 3;
+
 export interface GuildQuest {
   id: number;
   kind: GuildQuestKind;
@@ -190,6 +194,8 @@ export interface GuildSystemState {
   nextLogId: number;
   nextForestQuestAt: number;
   nextAssignmentCheckAt: number;
+  /** Oyuncu loncaya kayıtlıysa: sınıfı. Yeni ilanlar birkaç gün ona ayrılır, partiler sonra alır. */
+  playerReserveRank?: GuildRank;
   nextGarrisonCheckAt: number;
   parties: AdventurerParty[];
   quests: GuildQuest[];
@@ -1934,7 +1940,18 @@ export function stepGuildSystem(
 
   // 4. Assign idle parties at Altın Başak Hanı to open guild quests
   if (stepEndMinutes >= guild.nextAssignmentCheckAt) {
-    const openQuests = guild.quests.filter((q) => q.status === 'open');
+    // Oyuncuya ayrılmış ilanlar: kayıtlı oyuncunun sınıfına uygun yeni ilanlar ilk günlerde partilere verilmez
+    const reserve = guild.playerReserveRank;
+    const openQuests = guild.quests.filter(
+      (q) =>
+        q.status === 'open' &&
+        !(
+          reserve &&
+          PLAYER_RESERVED_KINDS.includes(q.kind) &&
+          RANK_POWER[q.requiredRank] <= RANK_POWER[reserve] &&
+          stepEndMinutes - q.createdAtMinutes < PLAYER_RESERVE_DAYS * MINUTES_PER_DAY
+        )
+    );
     // Önce alt sınıflar seçer (C işleri C partilerine kalsın), aynı sınıfta en uzun süredir boşta olan önce
     const order = [...guild.parties].sort(
       (a, b) => RANK_POWER[a.rank] - RANK_POWER[b.rank] || a.nextReadyAtMinutes - b.nextReadyAtMinutes

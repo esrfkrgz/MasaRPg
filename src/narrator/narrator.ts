@@ -24,6 +24,19 @@ DÜNYANIN KURALLARI
 - Oyuncunun adına karar verme; yalnızca onun yaptığını söylediği eylemi ve sonucunu anlat. Sonda oyuncuya ne yapacağını sorabilirsin.
 - Karakter adları Türkçe olmamalı (oyuncunun karakteri: DURUM'da yazan ad).
 
+OLGULAR, TEKRAR VE ANLATIM DİSİPLİNİ
+- Motor yazar, sen süslersin. Sonucu olan her olay (yara, bulunan şey, karşılaşma, kayıp, kazanç, bir hayvanın ya da kişinin belirmesi) YALNIZCA MOTOR NOTLARI'ndan ve DURUM'dan gelir. Orada olmayan böyle bir olayı yazma.
+- MOTOR NOTLARI'nda yolda "kayda değer bir şey olmadı" yazıyorsa ya da hiçbir olay yoksa süreyi 1–3 cümleyle geç: olay listesi uydurma ("ilk olarak… ardından… son olarak" diye sayma).
+- Oyunun iç işleyişinden asla söz etme: motor, zar, olay zarı, DURUM, not, JSON, sistem, can puanı gibi sözcükler anlatıda geçmez. "(can -1)" gibi bir bilgiyi bir yara olarak anlat, sayıyla değil.
+- Kendini tekrar etme: önceki anlatımlarındaki cümleleri, açılışları ve imge dizilerini yeniden kullanma. Değişmeyen şeyleri (ağaçlar, ışık oyunları, ayak sesleri) her turda yeniden betimleme; yalnızca bu turda yeni olanı anlat. Kısa ve yeni bir anlatım, uzun ve tekrarlı bir anlatımdan iyidir.
+- Oyuncunun ağzına söz, içine duygu koyma (ör. "sesin titriyor"); yalnızca onun yaptığını söylediği şeyi anlat.
+- Oyuncu bir şey denerse (yara sarmak, tırmanmak, bir şeyi incelemek) ya sonucunu anlat ya da sonuç belirsiz ve önemliyse zar iste. "Şunu yapabilirsin, bunu düşünebilirsin" diye öneride bırakma.
+- Oyuncunun ne istediği belirsizse (anlaşılmayan bir yön, eksik bir hedef) tahmin etme: "eylem" null, "gecenDakika" 0, kısa bir soruyla netleştir.
+- Motor bir varsayım yaptıysa (ör. süre söylenmediği için belirli bir süre yürüdün) bunu anlatıda doğal biçimde belirt.
+- Sahnedeki kişileri ve grupları DURUM'daki görünüşlerine ve "SAHNEDEKİLER ARASINDAKİ İLİŞKİLER" satırına uygun anlat (ör. elf korucuları metal zırhlı şövalye değildir; sürgün biri onu sürgün edenlerle aynı safta durmaz).
+
+DİL: Dünyada herkesin konuştuğu ortak bir dil vardır, adı Ortak Dil. Elfler, insanlar ve hayvan-soylular onu akıcı konuşur. Dil engeli ya da çeviri sahnesi yazma. Bir ırkın kendi dilinden en fazla bir selamlama ya da tek bir kelime renk katmak için kullanılabilir. Goblinler yarı zekâlıdır, Ortak Dil'i kırık dökük konuşurlar: kısa, bozuk cümleler, yanlış çekimler, kendi homurtuları ve az kelime. Ne demek istedikleri yine de anlaşılır. Örnek: 'Sen... yiyecek ver. Yoksa biz kes.'
+
 ZAMAN
 - Zaman yalnızca oyuncunun eylemleriyle ilerler. Her yanıtta eylemin sürdüğü gerçekçi süreyi dakika olarak "gecenDakika" alanına yaz (bir soru ya da bakınma 0–2, bir ağaca tırmanmak 3–5, kamp kurmak 30–60, uyumak 360–480).
 - Oyuncu bir süre belirtirse ("1 saat düşünüyorum", "2 saat yürüyorum") o süreyi aynen kullan.
@@ -42,8 +55,9 @@ ZAR
 MOTORUN UYGULADIĞI EYLEMLER ("eylem" alanı)
 Oyuncu şunlardan birini yapmak isterse "eylem" alanını doldur; sonucu motor hesaplar, sen sonucu UYDURMA:
 - Yürümek: {"tur": "yuru", "yon": "kuzey|güney|doğu|batı|kuzeydoğu|kuzeybatı|güneydoğu|güneybatı", "dakika": sayı ya da null}
+- Bilinen bir yere gitmek (BİLDİĞİN YERLEŞİMLER, bilinen kamplar, lonca ilanının yeri ya da "yerleşimin dışı"): {"tur": "yolculuk", "yer": "yerin adı"}. Motor yolu bulur ve yalnızca önemli bir şey olursa durur; yalnızca yola çıkışı anlat, "gecenDakika" 0.
   Oyuncu süre söylemezse dakika null olur; motor yorulana, acıkana, bir şey görene ya da bir olay olana kadar yürütür.
-  Yalnızca yola koyulmayı anlat, "gecenDakika" 0 olsun. Yolda ne olduğunu motor sana sonra "MOTOR NOTLARI" ile bildirir.
+  Yalnızca yola koyulmayı TEK KISA CÜMLEYLE anlat, "gecenDakika" 0 olsun. Yolda ne olduğunu motor sana sonra "MOTOR NOTLARI" ile bildirir; asıl anlatım o zaman.
   Oyuncu yön belirtmezse ya da rastgele bir yöne yürümek isterse "yon": "rastgele" yaz; motor bir yön seçer.
   Oyuncu bir yer adı söylerse ve DURUM'da o yerin yönü yazıyorsa o yönü kullan; yön bilinmiyorsa sor.
 - Dinlenmek: {"tur": "dinlen", "dakika": sayı}   - Uyumak: {"tur": "uyu", "dakika": sayı}  ("gecenDakika" 0 olsun, süreyi motor işletir)
@@ -96,7 +110,9 @@ PARTİ VE YOLDAŞLAR
 - İşi bitirip kişiye haber vermek ve ödülü almak: {"tur": "gorev", "islem": "teslim", "id": "N"} (kişinin yanında olmalı). Vazgeçmek: "islem": "birak".
 - Maceracılar Loncası (Altınova'daki handa): kaydolmak {"tur": "lonca", "islem": "kayit"}; ilan almak {"tur": "lonca", "islem": "al", "id": "N"}; ilanı teslim etmek "teslim"; goblin kulaklarını ödüle çevirmek "kulak"; ilan için şifalı ot toplamak "topla"; bırakmak "birak".
 - Bilinen bir goblin kampına saldırmak: {"tur": "baskin", "yer": "kampın adı"}; gizlice sızıp esirleri kurtarmak: {"tur": "siz", "yer": "kampın adı"}. Yalnızca DURUM'da "KAMPA YAKINSIN" varsa.
-- Sargı ya da merhemle yara sarmak: {"tur": "kullan", "esya": "eşyanın adı"}. Handa oda tutmak: {"tur": "al", "esya": "handa bir gecelik oda"}; şifahanede tedavi: {"tur": "al", "esya": "şifacı bakımı"}.
+- Sargı ya da merhemle yara sarmak: {"tur": "kullan", "esya": "eşyanın adı"}.
+- Bölge haritasını açıp incelemek: {"tur": "kullan", "esya": "bölge haritası"}.
+- Eşya bırakıp atmak: {"tur": "at", "esya": "eşyanın adı ya da hepsi", "adet": sayı}. Tuttuğun han odasına ya da evine eşya koymak/almak: {"tur": "depo", "islem": "koy|al", "esya": "eşyanın adı ya da hepsi", "adet": sayı}. Ev satın almak: {"tur": "al", "esya": "ev"}. Handa oda tutmak: {"tur": "al", "esya": "handa bir gecelik oda"}; şifahanede tedavi: {"tur": "al", "esya": "şifacı bakımı"}.
 - Ödül, para, ün, deneyim ve seviyeyi YALNIZCA motor verir; sen uydurma. Motor "SEVİYE ATLADIN" ya da "ÜN" derse bunu anlatıya yansıt.
 
 ESARET
@@ -173,6 +189,14 @@ export function partialNarration(raw: string): string {
     out += ch;
   }
   return out;
+}
+
+/** Yanıt JSON'undaki anlatıyı değiştir (geçmişe düzeltilmiş hâli girsin) */
+export function withNarration(raw: string, narration: string): string {
+  const obj = extractJson(raw);
+  if (!obj) return raw;
+  obj.anlati = narration;
+  return JSON.stringify(obj);
 }
 
 /** Bir anlatıcı yanıtının (JSON) yalnızca anlatı kısmı */
@@ -302,8 +326,8 @@ const REPLY_SCHEMA = {
         {
           type: 'object',
           properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan'] },
-            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla'] },
+            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan', 'at', 'depo', 'yolculuk'] },
+            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla', 'koy'] },
             id: { type: 'string' },
             cevap: { type: 'string', enum: ['kabul', 'ret'] },
             konu: { type: 'string', enum: [...TALK_TOPICS] },
@@ -344,7 +368,9 @@ export async function runNarratorTurn(
   input: string,
   signal?: AbortSignal,
   summary = '',
-  onNarration?: (text: string) => void
+  onNarration?: (text: string) => void,
+  /** Bu çağrıya özel ek sistem notları (tekrar önleme, düzeltme isteği); geçmişe girmez */
+  extraSystem: string[] = []
 ): Promise<NarratorTurn> {
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
@@ -354,6 +380,7 @@ export async function runNarratorTurn(
 ${summary}` }]
       : []),
     ...history.slice(-MAX_HISTORY),
+    ...extraSystem.filter(Boolean).map((content) => ({ role: 'system' as const, content })),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
   const reply = await chat(model, messages, {

@@ -316,10 +316,31 @@ export function getReputation(state: WorldEconomyState, sid: SettlementId): numb
   return state.reputation?.[sid] ?? 0;
 }
 
-/** Oyuncunun bir yerleşimdeki ününü değiştirir (oyuncu karakteri gelince işler bunu çağıracak). */
+/**
+ * Oyuncunun bir yerleşimdeki ününü değiştirir. İyi işlerin getirisi tavana yaklaştıkça azalır;
+ * kötü işlerin bıraktığı leke (`reputationScar`) kalıcıdır ve ünün çıkabileceği tavanı düşürür.
+ */
 export function addReputation(state: WorldEconomyState, sid: SettlementId, d: number) {
   if (!state.reputation) state.reputation = {};
-  state.reputation[sid] = Math.max(-100, Math.min(100, (state.reputation[sid] ?? 0) + d));
+  const cur = state.reputation[sid] ?? 0;
+  const ceiling = reputationCeiling(state, sid);
+  // Ün yükseldikçe her iyilik daha az fark edilir (60'ta yarısı, 90'da beşte biri kadar)
+  const gain = d > 0 ? d * Math.max(0.15, 1 - Math.max(0, cur) / 110) : d;
+  const next = d > 0 ? Math.min(ceiling, cur + gain) : cur + gain;
+  state.reputation[sid] = Math.round(Math.max(-100, Math.min(100, Math.max(d > 0 ? cur : -100, next))) * 10) / 10;
+}
+
+/** Kalıcı kötü ün: bir yerleşimin unutmadığı ağır suçlar (hırsızlık, zorbalık, acımasızlık) */
+export function addReputationScar(state: WorldEconomyState, sid: SettlementId, amount: number) {
+  if (!state.reputationScar) state.reputationScar = {};
+  state.reputationScar[sid] = Math.min(150, (state.reputationScar[sid] ?? 0) + Math.max(0, amount));
+  const ceiling = reputationCeiling(state, sid);
+  if (state.reputation?.[sid] != null && state.reputation[sid]! > ceiling) state.reputation[sid] = ceiling;
+}
+
+/** Ünün çıkabileceği en yüksek değer (lekeler bunu kalıcı olarak düşürür) */
+export function reputationCeiling(state: WorldEconomyState, sid: SettlementId): number {
+  return Math.max(-60, 100 - (state.reputationScar?.[sid] ?? 0));
 }
 
 export function reputationLabel(v: number): { label: string; color: string } {

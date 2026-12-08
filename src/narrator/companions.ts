@@ -182,6 +182,12 @@ export interface CompanionSeed {
   poly?: 'acik' | 'belki' | 'kapali';
   /** Özgür kalınca (azat ya da kaçış) gideceği yer */
   freeHome?: { sid: SettlementId; lm: LandmarkId };
+  /**
+   * Sahne kartı: bir yerleşimin halkı ve devriyeleri bu kişiye nasıl davranır, o onlara nasıl.
+   * Herkesin gözü önünde olan bir şeydir (sır değil); oyuncu nedenini bilmiyorsa anlatıcı
+   * nedeni söyletmez, yalnızca davranışla gösterir.
+   */
+  standing?: Partial<Record<SettlementId, string>>;
 }
 
 export const COMPANION_SEEDS: CompanionSeed[] = [
@@ -204,6 +210,10 @@ export const COMPANION_SEEDS: CompanionSeed[] = [
       { trust: 50, text: 'Yangın gecesi orada değildi; ama gerçek suçluyu tanıyor ve onu korumak için sustu: küçük kardeşi Faelan.' },
       { trust: 75, text: 'Kardeşinin sırrını taşımaktan yoruldu; birinin ona "bırak artık" demesini bekliyor.' },
     ],
+    standing: {
+      yesilkoru:
+        'Yeşilkoru korucuları ve muhafızları onu tanır: sürgündür, ona soğuk ve düşmanca bakarlar, şehre girerse tutuklanır. O da onlarla aynı safta durmaz, korucu değildir; devriye yaklaşınca geri çekilir, ağaçların arasına karışır ya da uzaktan izler. Sebebini oyuncu öğrenmediyse söyletme, yalnızca gerginliği göster.',
+    },
     romance: {
       open: true,
       likes: 'ikisi',
@@ -315,6 +325,10 @@ export const COMPANION_SEEDS: CompanionSeed[] = [
       { trust: 50, text: 'Altınova\'da bir kez muhafız kasasından para çaldı; aranıyor olabilir.' },
       { trust: 70, text: 'Hep gülmesinin nedeni kimsenin ona acımamasını istemesi; yalnız kalmaktan korkuyor.' },
     ],
+    standing: {
+      altinova: 'Altınova muhafızlarından kaçar: muhafız görünce yüzünü gizler, sesini kısar, kalabalığa karışır.',
+      sogutcay: 'Söğütçay\'da bazı sert bakışlı adamlar onu tanır ve izler; onlar görününce gerilir, gülüşü donar.',
+    },
     romance: {
       open: true,
       likes: 'ikisi',
@@ -372,6 +386,10 @@ export const COMPANION_SEEDS: CompanionSeed[] = [
       { trust: 35, text: 'Kardeşi Kara Pençe\'nin pençesinde öldü; Torvin o gün donup kaldı ve kardeşini kurtaramadı. Kabile onu korkak sayıyor.' },
       { trust: 60, text: 'Yalnız kalmaktan, bir daha birini kaybetmekten korkuyor; o yüzden kimseye yaklaşmıyor.' },
     ],
+    standing: {
+      camliyuva:
+        'Çamlıyuva avcıları ve kabilesi ona soğuk davranır, arkasından fısıldaşır, onu aralarına almaz; o da başını dik tutup az konuşur. Sebebini oyuncu öğrenmediyse söyletme.',
+    },
     romance: {
       open: true,
       likes: 'kadın',
@@ -482,6 +500,10 @@ export const COMPANION_SEEDS: CompanionSeed[] = [
       { trust: 55, text: 'Cedric\'e karşı elinde bir mektup var; ama onu ortaya çıkarmak kendi eski suçlarını da açığa çıkaracak.' },
       { trust: 75, text: 'Mirasını geri almaktan çok, bir kez de olsa doğru şeyi yapmış biri olmak istiyor.' },
     ],
+    standing: {
+      altinova:
+        'Altınova muhafızlarından ve soylu konağının adamlarından saklanır: muhafız görünce başını eğer, yüzünü çevirir; tanınırsa yakalanabilir. Sebebini oyuncu öğrenmediyse söyletme.',
+    },
     romance: {
       open: true,
       likes: 'ikisi',
@@ -545,6 +567,9 @@ export const COMPANION_SEEDS: CompanionSeed[] = [
       { trust: 25, text: 'Goblinler onu ve kardeşi Tavi\'yi Çamlıyuva yakınında kaçırdı; kervancılara ayrı ayrı sattılar.' },
       { trust: 50, text: 'Kaçırıldıkları gece nöbette o vardı ve uyuyakaldı; kardeşinin başına geleni kendi suçu sayıyor.' },
     ],
+    standing: {
+      camliyuva: 'Çamlıyuva halkı onu kendilerinden biri olarak tanır; görünce şaşırır, sevinir, ona sahip çıkmak ister.',
+    },
     romance: {
       open: true,
       likes: 'ikisi',

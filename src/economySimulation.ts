@@ -485,6 +485,8 @@ export interface WorldEconomyState {
   npcTravel?: Record<string, NpcTrip>;
   /** Oyuncunun her yerleşimdeki ünü (-100..100) */
   reputation?: Partial<Record<SettlementId, number>>;
+  /** Oyuncunun kötü işlerinin kalıcı lekesi (ünün tavanını düşürür) */
+  reputationScar?: Partial<Record<SettlementId, number>>;
   /** Oyuncunun partisinde yolculuk eden sakinler (id → katılma anı): simülasyonda "yolda" sayılır */
   withPlayer?: Record<string, number>;
   /** Oyuncunun loncadaki kaydı (narrator/guildPlayer.ts) */

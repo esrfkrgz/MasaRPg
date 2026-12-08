@@ -1,5 +1,5 @@
 import type { WorldEconomyState } from '../economySimulation';
-import type { GuildQuest, GuildRank } from '../guildSimulation';
+import { PLAYER_RESERVE_DAYS, PLAYER_RESERVED_KINDS, type GuildQuest, type GuildRank } from '../guildSimulation';
 import { KM_PER_PX } from '../mapGrid';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { addRumor } from '../rumorNetwork';
@@ -46,6 +46,14 @@ function available(economy: WorldEconomyState): GuildQuest[] {
   return economy.guild.quests.filter(
     (q) => q.status === 'open' && PLAYER_KINDS.includes(q.kind) && RANK_POWER[q.requiredRank] <= RANK_POWER[p.rank]
   );
+}
+
+/**
+ * Oyuncuya ödenen pay: ilan ücreti 4–6 kişilik partiler için biçilmiştir; tek bir maceracıya
+ * beşte biri ödenir (ot toplama ~3–5, yırtıcı ~5–9, kamp dağıtmak ~8–22 altın).
+ */
+export function playerPay(q: GuildQuest): number {
+  return Math.max(100, Math.round(q.rewardCopper / 5 / 10) * 10);
 }
 
 function questDone(economy: WorldEconomyState, q: GuildQuest): boolean {
@@ -117,6 +125,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
   if (op === 'kayit') {
     if (p?.registered) return { minutes: 0, text: `LONCA (motor): Zaten kayıtlısın (${p.rank} sınıfı).`, diceLogs: logs };
     economy.playerGuild = { registered: true, rank: 'C', completed: 0 };
+    economy.guild.playerReserveRank = 'C';
     return {
       minutes: 15,
       text: 'LONCA (motor): Kâtip adını sicile yazdı ve sana C sınıfı bir maceracı nişanı verdi. Artık lonca ilanlarını üstlenebilir, goblin kulaklarını ödüle çevirebilirsin.',
@@ -157,7 +166,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
     p.slain = 0;
     return {
       minutes: 5,
-      text: `LONCA (motor): "${q.title}" ilanını üstlendin. Yer: ${q.locationLabel} (${dirTo(k, q)}). Yapılacak: ${goalText(q)}. Ödül: ${formatMoney(q.rewardCopper)}. ${TAKE_DAYS} gün içinde bitirmezsen ilan geri alınır.`,
+      text: `LONCA (motor): "${q.title}" ilanını üstlendin. Yer: ${q.locationLabel} (${dirTo(k, q)}). Yapılacak: ${goalText(q)}. Ödül: ${formatMoney(playerPay(q))}. ${TAKE_DAYS} gün içinde bitirmezsen ilan geri alınır.`,
       diceLogs: logs,
     };
   }
@@ -192,7 +201,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
     alt.illnessRatePct = Math.max(0.2, alt.illnessRatePct - 0.04);
     notes.push('Otlar şifahaneye gönderildi.');
   }
-  const pay = q.rewardCopper;
+  const pay = playerPay(q);
   c.money += pay;
   q.status = 'completed';
   q.completedAtMinutes = now;
@@ -203,6 +212,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
   const before = p.rank;
   if (p.completed >= 10) p.rank = 'A';
   else if (p.completed >= 4 && p.rank === 'C') p.rank = 'B';
+  economy.guild.playerReserveRank = p.rank;
   if (p.rank !== before) notes.push(`Lonca seni ${p.rank} sınıfına yükseltti; artık daha tehlikeli ve daha kârlı ilanları alabilirsin.`);
   const rn = shiftReputation(economy, 'altinova', 3);
   if (rn) notes.push(rn);
@@ -216,7 +226,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
     what: `lonca ilanını bitirmiş (${q.title.toLocaleLowerCase('tr')})`,
     lifeDays: 12,
   });
-  notes.push(...gainXp(c, 80 + Math.round(pay / 20), 'lonca ilanı'));
+  notes.push(...gainXp(c, 60 + Math.round(pay / 50), 'lonca ilanı'));
   return { minutes: 10, text: `LONCA (motor): "${q.title}" ilanını teslim ettin ve ${formatMoney(pay)} aldın. ${notes.join(' ')}`, diceLogs: logs };
 }
 
@@ -228,6 +238,8 @@ function dirTo(k: PlayerKnowledge, q: GuildQuest): string {
 /** Her ilerlemede: hedefe varıldı mı, ilanın süresi doldu mu, başkası mı halletti */
 export function stepGuildPlayer(k: PlayerKnowledge, economy: WorldEconomyState, now: number): string | null {
   const p = pg(economy);
+  // Eski kayıtlar: kayıtlı oyuncuya ilan ayırma
+  if (p?.registered && economy.guild.playerReserveRank !== p.rank) economy.guild.playerReserveRank = p.rank;
   if (!p || p.activeQuestId == null) return null;
   const q = activeQuest(economy);
   if (!q || q.status !== 'active' || q.assignedPartyId !== PLAYER_ID) {
@@ -254,7 +266,7 @@ export function stepGuildPlayer(k: PlayerKnowledge, economy: WorldEconomyState, 
 }
 
 /** Anlatıcı özetine */
-export function describeGuild(k: PlayerKnowledge, economy: WorldEconomyState): string[] {
+export function describeGuild(k: PlayerKnowledge, economy: WorldEconomyState, now = economy.lastSimMinutes): string[] {
   const lines: string[] = [];
   const p = pg(economy);
   const q = activeQuest(economy);
@@ -272,9 +284,21 @@ export function describeGuild(k: PlayerKnowledge, economy: WorldEconomyState): s
   const list = available(economy);
   if (list.length) {
     lines.push('LONCA İLANLARI (sınıfına uygun):');
-    for (const x of list.slice(0, 6)) lines.push(`- [${x.id}] ${x.title} · ${x.locationLabel} (${dirTo(k, x)}) · ${x.threatLabel} · ödül ${formatMoney(x.rewardCopper)} · ${x.requiredRank} sınıfı`);
+    for (const x of list.slice(0, 5)) {
+      const held = PLAYER_RESERVED_KINDS.includes(x.kind) ? Math.ceil(PLAYER_RESERVE_DAYS - (now - x.createdAtMinutes) / DAY) : 0;
+      lines.push(
+        `- [${x.id}] ${x.title} · ${x.locationLabel} (${dirTo(k, x)}) · ${x.threatLabel} · ödül ${formatMoney(playerPay(x))} · ${x.requiredRank} sınıfı${held > 0 ? ` · ${held} gün daha sana ayrılmış` : ''}`
+      );
+    }
   } else lines.push('LONCA İLANLARI: sınıfına uygun açık ilan yok.');
   const parties = economy.guild.parties.filter((pp) => pp.status === 'idle' || pp.status === 'recovering');
-  if (parties.length) lines.push(`HANDAKİ MACERACI PARTİLERİ: ${parties.map((pp) => `${pp.name} (${pp.rank} sınıfı, ${pp.memberCount} kişi, ${pp.specialty})`).join('; ')}.`);
+  if (parties.length) {
+    lines.push(
+      `HANDAKİ MACERACI PARTİLERİ: ${parties
+        .slice(0, 3)
+        .map((pp) => `${pp.name} (${pp.rank}, ${pp.memberCount} kişi)`)
+        .join('; ')}${parties.length > 3 ? ` ve ${parties.length - 3} parti daha` : ''}.`
+    );
+  }
   return lines;
 }

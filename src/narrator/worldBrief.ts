@@ -5,12 +5,13 @@ import type { WorldHexEnvironment } from '../hexEnvironment';
 import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, hexKey, hexToCenter, pixelToHex } from '../mapGrid';
 import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKnowledge } from '../playerKnowledge';
 import { describeCharacter, type PlayerCharacter } from './character';
-import { describeEncounter, type Encounter } from './combat';
+import { describeEncounter, patrolProfile, type Encounter } from './combat';
 import { describeTown } from './town';
 import { describeMarket } from './trade';
-import { describeParty } from './party';
+import { describeParty, describeSceneRelations } from './party';
 import { describeBoard, describePlayerQuests } from './quests';
 import { describeGuild } from './guildPlayer';
+import { describeProperty } from './property';
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -67,6 +68,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   const lines: string[] = [];
   const cal = getGameCalendar(minutes);
   const weather = WEATHER_META[economy.weather];
+  lines.push('Ortak Dil: herkes konuşur, goblinler kırık dökük.');
   lines.push(`ZAMAN: ${cal.year}. Yıl, ${cal.day}. Gün, saat ${cal.formattedTime} (${cal.phaseLabel.toLocaleLowerCase('tr')}), ${cal.seasonLabel.toLocaleLowerCase('tr')}.`);
   lines.push(`HAVA: ${weather.label}.`);
 
@@ -148,12 +150,14 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   for (const l of describeTown(k, economy, minutes)) lines.push(l);
   if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
   for (const l of describeBoard(k, economy)) lines.push(l);
-  for (const l of describeGuild(k, economy)) lines.push(l);
-  for (const l of describePlayerQuests(economy, minutes)) lines.push(l);
+  for (const l of describeGuild(k, economy, minutes)) lines.push(l);
+  for (const l of describePlayerQuests(economy, minutes, k)) lines.push(l);
 
   for (const l of describeParty(k, character, minutes)) lines.push(l);
 
   if (encounter) lines.push(describeEncounter(encounter));
+  const patrolSid = encounter?.kind === 'patrol' ? patrolProfile(encounter.label)?.sid ?? null : null;
+  for (const l of describeSceneRelations(k, patrolSid)) lines.push(l);
 
   if (k.travel) {
     const m = travelMinutesLeft(k.travel);
@@ -163,13 +167,18 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   lines.push('');
   lines.push('KARAKTER:');
   lines.push(describeCharacter(character));
+  for (const l of describeProperty(character, k, minutes)) lines.push(l);
   lines.push('KARAKTERİN BİLDİKLERİ:');
   for (const b of character.background) lines.push(`- ${b}`);
 
-  const recent = k.journal.slice(0, 6);
+  // Günlük: kervan gidiş gelişleri gibi sıradan kayıtlar en fazla birer kez, toplam 4 satır
+  const recent = k.journal.filter((e, i, arr) => !/yola çıktı|teslimat aldı/.test(e.title) || arr.findIndex((x) => /yola çıktı|teslimat aldı/.test(x.title)) === i).slice(0, 4);
   if (recent.length) {
     lines.push('SON GÜNLÜK KAYITLARI (karakterin kendi gördükleri ve duydukları, yeniden eskiye):');
-    for (const e of recent) lines.push(`- [${e.timestampLabel}] ${e.title}${e.detail ? `: ${e.detail}` : ''}`);
+    for (const e of recent) {
+      const t = `${e.title}${e.detail ? `: ${e.detail}` : ''}`;
+      lines.push(`- [${e.timestampLabel}] ${t.length > 140 ? `${t.slice(0, 137)}…` : t}`);
+    }
   }
   return lines.join('\n');
 }

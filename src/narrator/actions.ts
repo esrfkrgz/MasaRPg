@@ -8,6 +8,7 @@ import { abilityMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, foldText, itemByName } from './items';
 import { directionLabel } from './worldBrief';
+import { findOverlandHexPath } from '../hexPathfinding';
 import { onCombatEnded, ROMANCE_LEVELS, TALK_TOPICS, type RomanceLevel, type TalkTopic } from './party';
 import type { QuestOp } from './quests';
 import type { GuildOp } from './guildPlayer';
@@ -67,7 +68,10 @@ export type NarratorAction =
   | { tur: 'lonca'; islem: GuildOp; id?: string }
   | { tur: 'baskin'; hedef?: string }
   | { tur: 'siz'; hedef?: string }
-  | { tur: 'kullan'; esya: string };
+  | { tur: 'kullan'; esya: string }
+  | { tur: 'at'; esya: string; adet?: number }
+  | { tur: 'depo'; islem: 'koy' | 'al'; esya: string; adet?: number }
+  | { tur: 'yolculuk'; yer: string };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
 
@@ -149,7 +153,25 @@ export function parseAction(raw: unknown): NarratorAction | null {
   const tur = fold(String(o.tur ?? o.type ?? ''));
   const dk = Number(o.dakika ?? o.sure);
   const minutes = Number.isFinite(dk) && dk > 0 ? Math.round(dk) : null;
-  if (tur.startsWith('mekan') || (tur === 'git' && o.yer)) return { tur: 'mekan', yer: String(o.yer ?? '') };
+  if (tur.startsWith('yolculuk') || tur.startsWith('seyahat') || ((tur === 'git' || tur.startsWith('yuru')) && o.yer && !o.yon)) {
+    // "git" ile bir yer adı: yerleşim içi mekân mı uzak bir hedef mi, App karar verir
+    return tur.startsWith('yolculuk') || tur.startsWith('seyahat') ? { tur: 'yolculuk', yer: String(o.yer ?? o.hedef ?? '') } : { tur: 'mekan', yer: String(o.yer ?? '') };
+  }
+  if (tur.startsWith('mekan')) return { tur: 'mekan', yer: String(o.yer ?? '') };
+  if (tur === 'at' || tur.startsWith('birak') || tur.startsWith('firlat') || tur.startsWith('cope')) {
+    const adet = Number(o.adet);
+    return { tur: 'at', esya: String(o.esya ?? o.eşya ?? ''), adet: Number.isFinite(adet) && adet > 0 ? Math.round(adet) : undefined };
+  }
+  if (tur.startsWith('depo') || tur.startsWith('sakla') && o.islem) {
+    const op = fold(String(o.islem ?? o.işlem ?? 'koy'));
+    const adet = Number(o.adet);
+    return {
+      tur: 'depo',
+      islem: /^(al|cikar|geri)/.test(op) ? 'al' : 'koy',
+      esya: String(o.esya ?? o.eşya ?? ''),
+      adet: Number.isFinite(adet) && adet > 0 ? Math.round(adet) : undefined,
+    };
+  }
   if (tur.startsWith('davet') || tur.startsWith('katil')) return { tur: 'davet', kisi: String(o.kisi ?? '') };
   if (tur.startsWith('yoldas')) {
     const k = fold(String(o.konu ?? 'sohbet')).replace(/[^a-z_]/g, '');
@@ -253,6 +275,11 @@ const INTERESTING: Partial<Record<TerrainKind, string>> = {
   plains: 'açık bir ova',
   mountain: 'kayalık yamaçlar',
 };
+/** Görüş taraması dışında kalan, yalnızca üzerinde durulan araziler */
+const HERE_LABEL: Partial<Record<TerrainKind, string>> = {
+  forest: 'ormanlık bir alan',
+  alpine: 'yüksek dağlık bir arazi',
+};
 
 function cellAt(env: WorldHexEnvironment, x: number, y: number): HexCellData | undefined {
   const h = pixelToHex(x, y);
@@ -323,6 +350,12 @@ export interface WalkState {
   noticedAnimals: Set<string>;
   darkNoted: boolean;
   climbM?: number;
+  /** Hedefe yürüyüş: yol bulmanın ara noktaları */
+  route?: { x: number; y: number }[];
+  routeIdx?: number;
+  dest?: { label: string; x: number; y: number; sid?: string };
+  /** Durmayı gerektirmeyen küçük olaylar (yürüyüş bitince topluca bildirilir) */
+  notes?: string[];
 }
 
 export interface TimedState {
@@ -335,6 +368,29 @@ export type ActiveAction = WalkState | TimedState;
 
 export const WALK_STEP_MIN = 5;
 const WALK_MAX_MIN = 10 * 60;
+
+/** Bilinen bir yere yol bularak yürümek ("X'e git") */
+export function startRouteWalk(
+  ctx: ActionCtx,
+  dest: { label: string; x: number; y: number; sid?: string },
+  limit: number | null
+): { walk: WalkState; km: number; hours: number } | null {
+  const { k } = ctx;
+  if (Math.hypot(dest.x - k.x, dest.y - k.y) * KM_PER_PX < 0.2) return null;
+  const path = findOverlandHexPath(k.x, k.y, dest.x, dest.y);
+  const route = [...(path.waypoints.length ? path.waypoints.slice(1) : []), { x: dest.x, y: dest.y }];
+  const first = route[0];
+  const dx = first.x - k.x;
+  const dy = first.y - k.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const w = startWalk(ctx, { dx: dx / d, dy: dy / d, label: directionLabel(dx, dy) }, limit);
+  w.route = route;
+  w.routeIdx = 0;
+  w.dest = dest;
+  w.dirLabel = `${dest.label} yönüne`;
+  const km = Math.max(path.distanceKm, Math.hypot(dest.x - k.x, dest.y - k.y) * KM_PER_PX);
+  return { walk: w, km, hours: path.effectiveCostKm / 4.5 };
+}
 
 export function startWalk(ctx: ActionCtx, dir: { dx: number; dy: number; label: string }, limit: number | null): WalkState {
   const types = new Set<TerrainKind>(visibleInteresting(ctx).keys());
@@ -394,8 +450,31 @@ export function advanceWalk(ctx: ActionCtx, w: WalkState, minutes: number): Walk
   return { stop: null, diceLog: null };
 }
 
+/** Durmayı gerektirmeyen olayı yürüyüş notlarına ekle (aynısını iki kez yazma) */
+function note(w: WalkState, text: string) {
+  if (!w.notes) w.notes = [];
+  if (!w.notes.includes(text) && w.notes.length < 6) w.notes.push(text);
+}
+
+/** Bir günde bir kez dost devriye için durulur; sonrakiler yalnızca not */
+let lastPatrolStop = -Infinity;
+
 function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   const { k, env, economy, zones, character } = ctx;
+  // Hedefe yürüyüş: sıradaki ara noktaya yönel
+  if (w.route && w.dest) {
+    let i = w.routeIdx ?? 0;
+    while (i < w.route.length && Math.hypot(w.route[i].x - k.x, w.route[i].y - k.y) < HEX_WIDTH * 0.5) i++;
+    w.routeIdx = i;
+    if (i >= w.route.length) {
+      return { stop: `Hedefe vardın: ${w.dest.label}.`, diceLog: null };
+    }
+    const tx = w.route[i].x - k.x;
+    const ty = w.route[i].y - k.y;
+    const td = Math.hypot(tx, ty) || 1;
+    w.dx = tx / td;
+    w.dy = ty / td;
+  }
   const here = cellAt(env, k.x, k.y);
   const ahead = cellAt(env, k.x + w.dx * HEX_WIDTH, k.y + w.dy * HEX_WIDTH);
   const grade = climbPerKm(here, ahead);
@@ -406,7 +485,10 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
     return { stop: 'Bu yönde daha ileri gidemiyorsun; önün geçilmez bir arazi.', diceLog: null };
   }
   const next = cellAt(env, nx, ny);
-  if (next && (next.terrain === 'sea' || next.terrain === 'lake')) {
+  // Yol bulmanın seçtiği güzergâh kıyıdan geçer; sığ kıyı mazgalında durulmaz
+  if (next && (next.terrain === 'sea' || next.terrain === 'lake') && w.route) {
+    note(w, next.terrain === 'lake' ? 'Bir süre gölün kıyısı boyunca yürüdün.' : 'Bir süre deniz kıyısı boyunca yürüdün.');
+  } else if (next && (next.terrain === 'sea' || next.terrain === 'lake')) {
     return { stop: `Önünde ${next.terrain === 'sea' ? 'deniz' : 'geniş bir göl'} var; bu yönde yürüyerek ilerleyemezsin.`, diceLog: null };
   }
   w.elapsed += WALK_STEP_MIN;
@@ -421,6 +503,7 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   ctx.minutes += WALK_STEP_MIN;
   if (moved.enteredSettlement) {
     const z = zones.find((zz) => zz.city?.id === moved.enteredSettlement);
+    if (w.dest?.sid === moved.enteredSettlement) return { stop: `Hedefe vardın: ${w.dest.label}; yerleşimin içindesin.`, diceLog: null };
     return { stop: `Bir yerleşimin içine girdin${z ? `: ${z.name}` : ''}.`, diceLog: null };
   }
 
@@ -431,21 +514,21 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   const winter = getGameCalendar(ctx.minutes).season === 'winter';
   if (roll === 1 && rollDie(character.barefoot ? 3 : 6) === 1) {
     character.hp = Math.max(1, character.hp - 1);
-    return {
-      stop: character.barefoot
-        ? 'Yalın ayağınla keskin bir şeye bastın; tabanın kesildi ve kanıyor (can -1).'
-        : 'Ayağın bir köke takıldı, bileğini incittin (can -1).',
-      diceLog: `Olay zarı: 1, kötü bir adım`,
-    };
+    // Küçük bir aksilik: yürüyüş sürer, sonunda topluca bildirilir
+    note(
+      w,
+      character.barefoot ? 'Yalın ayağınla keskin bir şeye bastın; tabanın kesildi (can -1).' : 'Ayağın bir köke takıldı, bileğini incittin (can -1).'
+    );
+    return { stop: null, diceLog: `Olay zarı: 1, kötü bir adım` };
   }
   if (roll === 20 && rollDie(2) === 1 && cell && cell.terrain === 'forest' && !winter) {
     const item = (cell.moisture ?? 50) > 60 && rollDie(2) === 1 ? 'birkaç yenebilir mantar' : 'bir avuç yabani yemiş';
     const key = hereKey(k);
     spotFinds.set(key, [...(spotFinds.get(key) ?? []), item]);
-    return {
-      stop: `Yol kenarında ${item === 'bir avuç yabani yemiş' ? 'olgun yemişlerle dolu bir çalı' : 'nemli bir kütüğün dibinde mantarlar'} fark ettin. (Toplamak istersen ara.)`,
-      diceLog: `Olay zarı: 20, bir şey fark ettin`,
-    };
+    // Aç değilse not olarak geç; açsa durup bakmaya değer
+    const txt = `Yakınında ${item === 'bir avuç yabani yemiş' ? 'olgun yemişlerle dolu bir çalı' : 'nemli bir kütüğün dibinde mantarlar'} fark ettin. (Toplamak istersen ara.)`;
+    if (character.needs.aclik >= 60) return { stop: txt, diceLog: `Olay zarı: 20, bir şey fark ettin` };
+    note(w, txt.replace(' (Toplamak istersen ara.)', ''));
   }
 
   // Görüş alanına giren yeni arazi
@@ -453,15 +536,21 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   if (cell) vis.set(cell.terrain, { d: 0, x: k.x, y: k.y });
   for (const [t, v] of vis) {
     if (w.prevTypes.has(t)) continue;
-    w.prevTypes = new Set(vis.keys());
-    const what = INTERESTING[t] ?? t;
-    if (v.d === 0) {
-      return {
-        stop: t === 'plains' ? 'Ağaçlar seyreldi; açık bir ovaya çıktın.' : `Artık ${what} üzerindesin.`,
-        diceLog: null,
-      };
+    const what = INTERESTING[t] ?? HERE_LABEL[t] ?? 'farklı bir arazi';
+    const txt =
+      v.d === 0
+        ? t === 'plains'
+          ? 'Ağaçlar seyreldi; açık bir ovaya çıktın.'
+          : t === 'forest'
+            ? 'Yeniden ağaçların arasına girdin.'
+            : `Artık ${what} üzerindesin.`
+        : `İleride ${what} görünüyor (${directionLabel(v.x - k.x, v.y - k.y)}, ${fmtDist(v.d)}).`;
+    // Yönsüz yürüyüşte yol ve yerleşim görmek durmaya değer; gerisi yürüyüş notu
+    if (!w.route && v.d > 0 && (t === 'road' || t === 'settlement')) {
+      w.prevTypes = new Set(vis.keys());
+      return { stop: txt, diceLog: null };
     }
-    return { stop: `İleride ${what} görünüyor (${directionLabel(v.x - k.x, v.y - k.y)}, ${fmtDist(v.d)}).`, diceLog: null };
+    note(w, txt.replace(/ \(.*?\)/, ''));
   }
   w.prevTypes = new Set(vis.keys());
 
@@ -484,8 +573,14 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
     };
   }
   if (!campNear && cell && cell.patrolEncounterPct > 0 && threat > 100 - Math.round(patrolP * 100)) {
-    encounter = patrolEncounter(cell.patrolForceName || 'Bir');
-    return { stop: `Yaklaşan ayak sesleri: ${encounter.label}.`, diceLog: `Karşılaşma zarı: d100 = ${threat} · devriye` };
+    // Dost devriye: günde bir kez durup karşılaşılır, hedefe yürürken yalnızca selamlaşılır
+    if (w.route || ctx.minutes - lastPatrolStop < 24 * 60) {
+      note(w, `${cell.patrolForceName || 'Bir'} devriyesiyle karşılaştın; selamlaşıp geçtiniz.`);
+    } else {
+      lastPatrolStop = ctx.minutes;
+      encounter = patrolEncounter(cell.patrolForceName || 'Bir');
+      return { stop: `Yaklaşan ayak sesleri: ${encounter.label}.`, diceLog: `Karşılaşma zarı: d100 = ${threat} · devriye` };
+    }
   }
 
   // Yakındaki hayvanlar
@@ -505,10 +600,10 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
         };
       }
     }
-    return {
-      stop: `Yakında canlı bir şey fark ettin: ${g.name} (${g.count > 1 ? `${g.count} kadar` : 'tek'}, ${directionLabel(g.x - k.x, g.y - k.y)}, ${fmtDist(d)})${g.category === 'predator' ? '. Bu bir yırtıcı.' : '.'}`,
-      diceLog: null,
-    };
+    const seen = `Yakında canlı bir şey fark ettin: ${g.name} (${g.count > 1 ? `${g.count} kadar` : 'tek'}, ${directionLabel(g.x - k.x, g.y - k.y)}, ${fmtDist(d)})${g.category === 'predator' ? '. Bu bir yırtıcı.' : '.'}`;
+    // Yırtıcı ya da av işi varken durmaya değer; otçullar yürüyüş notu
+    if (g.category === 'predator' && !w.route) return { stop: seen, diceLog: null };
+    note(w, seen.replace('Yakında canlı bir şey fark ettin: ', 'Yolda gördüğün: '));
   }
 
   // Hava karardı
@@ -518,17 +613,25 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
     return { stop: 'Hava karardı; önünü zor görüyorsun.', diceLog: null };
   }
 
-  if (w.limit != null && w.elapsed >= w.limit) return { stop: 'Söylediğin süre kadar yürüdün.', diceLog: null };
+  if (w.limit != null && w.elapsed >= w.limit) return { stop: 'Yürüyüş için belirlenen süre doldu; durdun.', diceLog: null };
   if (w.elapsed >= WALK_MAX_MIN) return { stop: 'Saatlerdir durmadan yürüyorsun; mola vermeden daha fazla gidemezsin.', diceLog: null };
   return { stop: null, diceLog: null };
 }
 
-export function walkSummary(w: WalkState): string {
+export function walkSummary(w: WalkState, ctx?: { k: PlayerKnowledge }): string {
   const km = (w.distPx * KM_PER_PX).toFixed(1).replace('.', ',');
   const h = Math.floor(w.elapsed / 60);
   const m = w.elapsed % 60;
   const dir = w.dirLabel.charAt(0).toLocaleUpperCase('tr') + w.dirLabel.slice(1);
-  return `${dir} yönüne ${h ? `${h} sa ` : ''}${m} dk yürüdün (~${km} km, ${w.rolls} olay zarı)`;
+  const head = w.dest
+    ? `${w.dest.label} hedefine doğru ${h ? `${h} sa ` : ''}${m} dk yürüdün (~${km} km)`
+    : `${dir} yönüne ${h ? `${h} sa ` : ''}${m} dk yürüdün (~${km} km)`;
+  const left =
+    w.dest && ctx && Math.hypot(w.dest.x - ctx.k.x, w.dest.y - ctx.k.y) * KM_PER_PX > 0.5
+      ? `; hedefe kuş uçuşu ~${(Math.hypot(w.dest.x - ctx.k.x, w.dest.y - ctx.k.y) * KM_PER_PX).toFixed(1).replace('.', ',')} km kaldı (devam etmek için yine "yolculuk")`
+      : '';
+  const notes = w.notes?.length ? `. Yolda: ${w.notes.join(' ')}` : '';
+  return `${head}${left}${notes}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -142,10 +142,23 @@ export function recall(id: string, now: number, n = 6): PersonMemory[] {
 
 /** Anlatıcıya giden satır: "seninle anıları: …" (yoksa null) */
 export function memoryLine(id: string, now: number, n = 6): string | null {
-  const ms = recall(id, now, n);
-  if (!ms.length) return null;
+  // Aynı anı birden çok kez yazılmışsa (ör. "romantik bir an") tek satırda say
+  const all = recall(id, now, n * 3);
+  if (!all.length) return null;
+  const groups = new Map<string, { m: PersonMemory; count: number }>();
+  for (const m of all) {
+    const g = groups.get(m.text);
+    if (g) {
+      g.count++;
+      if (m.at > g.m.at) g.m = m;
+    } else groups.set(m.text, { m, count: 1 });
+  }
+  const ms = [...groups.values()]
+    .sort((a, b) => score(b.m, now) - score(a.m, now))
+    .slice(0, n)
+    .sort((a, b) => a.m.at - b.m.at);
   return `seninle ilgili hatırladıkları (yalnızca bu kişi bilir; uygun düşerse kendiliğinden anabilir): ${ms
-    .map((m) => `${m.kind === 'ozet' ? '' : `(${agoText(now, m.at)}${m.imp >= 4 ? ', unutmaz' : ''}) `}${m.text}`)
+    .map(({ m, count }) => `${m.kind === 'ozet' ? '' : `(${count > 1 ? `${count} kez, en son ` : ''}${agoText(now, m.at)}${m.imp >= 4 ? ', unutmaz' : ''}) `}${m.text}`)
     .join(' / ')}`;
 }
 

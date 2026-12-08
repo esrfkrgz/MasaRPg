@@ -6,6 +6,7 @@ import { UNKNOWN_PERSON, useKnowledge } from './KnowledgeContext';
 import { portraitUrl, silhouetteUrl, usePortraitVersion } from './portraits';
 import { getSceneSpeaker, setSceneSpeaker, useSceneVersion } from './sceneFocus';
 import { getEncounter } from './narrator/actions';
+import { patrolProfile } from './narrator/combat';
 import { useNarratorSession } from './narrator/session';
 
 /**
@@ -52,7 +53,9 @@ interface CreatureGroup {
 function creatureGroups(enc: Encounter): CreatureGroup[] {
   if (!enc.foes.length) {
     const name = enc.kind === 'patrol' ? 'devriye' : enc.kind === 'goblin' ? 'goblin' : 'yaratık';
-    return [{ key: name, name, total: 1, standing: 1 }];
+    // Devriyenin görseli halkına göre: elf korucusu için insan şövalye gösterilmez
+    const key = enc.kind === 'patrol' ? patrolProfile(enc.label)?.portraitKey ?? name : name;
+    return [{ key, name, total: 1, standing: 1 }];
   }
   const out = new Map<string, CreatureGroup>();
   for (const f of enc.foes) {
@@ -83,7 +86,7 @@ function EmptyFrame({ w, h, label }: { w: number; h: number; label?: string }) {
 function CreatureCard({ g, enc }: { g: CreatureGroup; enc: Encounter }) {
   usePortraitVersion();
   const [open, setOpen] = useState(false);
-  const id = `yaratik_${fold(g.name)}`;
+  const id = `yaratik_${fold(g.key)}`;
   const url = portraitUrl(id, 'buyuk');
   const person: PortraitPerson = {
     id,

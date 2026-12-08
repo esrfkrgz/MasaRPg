@@ -19,6 +19,8 @@ interface WorldEventsPanelProps {
   floating?: boolean;
   /** Serbest paneli yan panele geri takar */
   onDock?: () => void;
+  /** Yalnızca açık panelin kutusuna eklenen sınıflar (saydamlık vb.) */
+  panelClassName?: string;
 }
 
 const KIND_META: Record<
@@ -63,6 +65,7 @@ export function WorldEventsPanel({
   onDragStart,
   floating = false,
   onDock,
+  panelClassName = '',
 }: WorldEventsPanelProps) {
   // Başlıktaki düğmelere basınca sürükleme başlamasın
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -197,7 +200,7 @@ export function WorldEventsPanel({
   return (
     <section
       aria-label="Dünya Olayları"
-      className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className}`}
+      className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className} ${panelClassName}`}
     >
       {/* Header Row */}
       <div
@@ -234,7 +237,7 @@ export function WorldEventsPanel({
       </div>
 
       {/* Category Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-white/10 bg-[#0d1116]/60 shrink-0">
+      <div className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-white/10 bg-[rgba(13,17,22,calc(var(--anl-op,1)*0.6))] shrink-0">
         {FILTER_OPTIONS.map((opt) => {
           const active = filter === opt.id;
           return (
