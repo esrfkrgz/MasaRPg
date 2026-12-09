@@ -14,12 +14,13 @@ import type { QuestOp } from './quests';
 import type { GuildOp } from './guildPlayer';
 import type { SagaOp } from './questEngine';
 import { sagaCombatResult, sagaTracks } from './questEngine';
-import { addWound, hasPerk, raceTraits, skillCheck, skillLevel, type SkillId } from './skills';
+import { addBounty, addWound, bountyIn, hasPerk, raceTraits, skillCheck, skillLevel, type SkillId } from './skills';
 import { applyFoodBuff, rawMeatNote, seasonalForage } from './crafting';
 import { isStealth, layTrail, readOtherTracks, stealthCheck, STEALTH_SPEED } from './trails';
 import { members } from './party';
 import { afterCombat } from './playerWorld';
-import { destroyGoblinCampByPlayer, rescueCampCaptives } from '../economySimulation';
+import { destroyGoblinCampByPlayer, rescueCampCaptives, type SettlementId } from '../economySimulation';
+import { addReputation, getReputation } from '../settlementPolitics';
 import { addRumor } from '../rumorNetwork';
 import { canCarry, carryLimit, gainXp, noteAbilityUse, rollBonus } from './character';
 import { soundEngine } from '../soundEngine';
@@ -28,6 +29,7 @@ import {
   beastEncounter,
   goblinEncounter,
   patrolEncounter,
+  patrolProfile,
   resolveAttack,
   resolveFlee,
   resolveHide,
@@ -627,7 +629,17 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
       note(w, `${cell.patrolForceName || 'Bir'} devriyesiyle karşılaştın; selamlaşıp geçtiniz.`);
     } else {
       lastPatrolStop = ctx.minutes;
-      encounter = patrolEncounter(cell.patrolForceName || 'Bir');
+      const force = cell.patrolForceName || 'Bir';
+      const pp = patrolProfile(force);
+      const psid = pp?.sid as SettlementId | undefined;
+      encounter = patrolEncounter(force, {
+        stealth: isStealth(character),
+        wounded: character.hp < character.maxHp,
+        barefoot: !!character.barefoot,
+        rep: psid ? getReputation(economy, psid) : 0,
+        bounty: psid ? bountyIn(character, psid) : 0,
+      });
+      if (encounter.hostile) soundEngine.playSfx('combat_alert');
       return { stop: `Yaklaşan ayak sesleri: ${encounter.label}.`, diceLog: `Karşılaşma zarı: d100 = ${threat} · devriye` };
     }
   }
@@ -696,10 +708,26 @@ export interface InstantResult {
   diceLogs?: { text: string; success: boolean }[];
 }
 
-/** Dövüş eylemleri: yalnızca bir karşılaşma varken anlamlıdır */
+/** Dövüş eylemleri: düşman karşılaşması ya da devriyeye karşı saldırı/kaçış/saklanma */
 export function resolveCombatAction(ctx: ActionCtx, tur: 'saldir' | 'kac' | 'saklan' | 'konus'): InstantResult | null {
   const e = encounter;
-  if (!e || !e.hostile) return null;
+  if (!e) return null;
+  if (!e.hostile) {
+    if (e.kind !== 'patrol' || tur === 'konus') return null;
+    if (tur === 'saldir') {
+      e.hostile = true;
+      e.label = `${e.label.split(';')[0]}; çatışma başladı`;
+      soundEngine.playSfx('combat_alert');
+      if (e.patrolSid) {
+        addReputation(ctx.economy, e.patrolSid as SettlementId, -15);
+        const bn = addBounty(ctx.character, e.patrolSid, 75, 'devriyeye saldırmak', ctx.minutes);
+        const cell = cellAt(ctx.env, ctx.k.x, ctx.k.y);
+        void cell;
+        const out = resolveAttack(e, ctx.character, ctx.economy);
+        return finishCombatOut(ctx, e, { ...out, text: `${out.text} ${bn}` });
+      }
+    }
+  }
   const cell = cellAt(ctx.env, ctx.k.x, ctx.k.y);
   const out =
     tur === 'saldir'
@@ -709,6 +737,11 @@ export function resolveCombatAction(ctx: ActionCtx, tur: 'saldir' | 'kac' | 'sak
         : tur === 'saklan'
           ? resolveHide(e, ctx.character, ctx.economy, cell?.forestCover ?? 0)
           : resolveTalk(e, ctx.character, ctx.economy);
+  if (e.kind === 'patrol' && !e.hostile && e.fighting && !out.ended) {
+    e.hostile = true;
+    e.label = `${e.label.split(';')[0]}; yolunu kesip silah çektiler`;
+    soundEngine.playSfx('combat_alert');
+  }
   return finishCombatOut(ctx, e, out);
 }
 

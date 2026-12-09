@@ -1,6 +1,7 @@
 import { ABILITY_IDS } from './character';
 import { normalizeAbility, type DiceRequest } from './dice';
 import { chat, samplingOptions, type ChatMessage, type NarratorSettings } from './ollama';
+import { chatGemini, DEFAULT_GEMINI_MODEL } from './gemini';
 import { parseAction, type NarratorAction } from './actions';
 import { DEED_IDS, type Deed } from './companions';
 import { ROMANCE_LEVELS, TALK_TOPICS, parseDeeds } from './party';
@@ -22,7 +23,7 @@ DÜNYANIN KURALLARI
 - Atmosferi serbestçe betimleyebilirsin: ışık, rüzgâr, yaprak hışırtısı, nem, toprağın kokusu, yorgunluk, açlık. Bunlar dünyaya yeni bir varlık eklemez.
 - Oyuncu DURUM'da olmayan bir şeyi ararsa (patika, su, iz, insan), bulamadığını ya da göremediğini anlat. Bir şey bulmasını sağlayacak bilgi sende yok.
 - Karakterin bilmediği bir şeyi ona söyletme ya da bildirme. Haritada nerede olduğunu yalnızca DURUM'daki kadar bilir.
-- Oyuncunun adına karar verme; yalnızca onun yaptığını söylediği eylemi ve sonucunu anlat. Sonda oyuncuya ne yapacağını sorabilirsin.
+- Oyuncunun adına karar verme; ama sahnedeki kişiler, devriyeler, muhafızlar ve yoldaşlar KENDİ iradeleriyle hareket eder: yalnızca bakışıp beklemekle yetinmezler; ilk sözü söyleyip durdurur, sorgular, şart koşar, yol keser, geri çevirir ya da direniş görürlerse zor kullanırlar.
 - Karakter adları Türkçe olmamalı (oyuncunun karakteri: DURUM'da yazan ad).
 
 OLGULAR, TEKRAR VE ANLATIM DİSİPLİNİ
@@ -30,7 +31,7 @@ OLGULAR, TEKRAR VE ANLATIM DİSİPLİNİ
 - MOTOR NOTLARI'nda yolda "kayda değer bir şey olmadı" yazıyorsa ya da hiçbir olay yoksa süreyi 1–3 cümleyle geç: olay listesi uydurma ("ilk olarak… ardından… son olarak" diye sayma).
 - Oyunun iç işleyişinden asla söz etme: motor, zar, olay zarı, DURUM, not, JSON, sistem, can puanı gibi sözcükler anlatıda geçmez. "(can -1)" gibi bir bilgiyi bir yara olarak anlat, sayıyla değil.
 - Kendini tekrar etme: önceki anlatımlarındaki cümleleri, açılışları ve imge dizilerini yeniden kullanma. Değişmeyen şeyleri (ağaçlar, ışık oyunları, ayak sesleri) her turda yeniden betimleme; yalnızca bu turda yeni olanı anlat. Kısa ve yeni bir anlatım, uzun ve tekrarlı bir anlatımdan iyidir.
-- Oyuncunun ağzına söz, içine duygu koyma (ör. "sesin titriyor"); yalnızca onun yaptığını söylediği şeyi anlat.
+- Oyuncunun ağzına söz, yüzüne ifade (ör. "tebessümle"), içine duygu (ör. "sesin titriyor") koyma; yalnızca onun yaptığını söylediği şeyi anlat.
 - Oyuncu bir şey denerse (yara sarmak, tırmanmak, bir şeyi incelemek) ya sonucunu anlat ya da sonuç belirsiz ve önemliyse zar iste. "Şunu yapabilirsin, bunu düşünebilirsin" diye öneride bırakma.
 - Oyuncunun ne istediği belirsizse (anlaşılmayan bir yön, eksik bir hedef) tahmin etme: "eylem" null, "gecenDakika" 0, kısa bir soruyla netleştir.
 - Motor bir varsayım yaptıysa (ör. süre söylenmediği için belirli bir süre yürüdün) bunu anlatıda doğal biçimde belirt.
@@ -72,7 +73,8 @@ KARŞILAŞMA VE DÖVÜŞ
 - Oyuncu saldırırsa {"tur": "saldir"}, kaçarsa {"tur": "kac"}, saklanırsa {"tur": "saklan"}, konuşup ikna etmeye ya da korkutmaya çalışırsa {"tur": "konus"}.
 - Bu eylemlerde zar isteme ve sonucu ANLATMA: yalnızca girişimin başladığı anı anlat, "gecenDakika" 0 olsun. Zarları motor atar ve sonucu "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" ya da "KONUŞMA" olarak bildirir; o zaman sonucu canlı ve kısa anlat.
 - Tehlike varken seçenekler saldırmak, kaçmak, saklanmak (dövüş başlamadıysa) ve konuşmaktan oluşsun.
-- Düşmanca olmayan bir karşılaşmada (ör. devriye) konuşmayı sen anlatırsın; "eylem" null olur.
+- Düşmanca olmayan bir karşılaşma (ör. devriye) edilgen bir selamlaşma değildir. Devriyeler görev başında, silahlı ve kuşkucudur: karşına çıktıkları an ya da oyuncu selam verdiğinde İLK HAMLEYİ ONLAR YAPAR — durmanı emreder, silahlarını hazır tutar, kim olduğunu ve burada ne aradığını (özellikle yaralı, yalınayak ya da gizliysen) doğrudan sorgularlar. Asla yalnızca bakışıp susarak bekleme.
+- Devriye, oyuncunun yanıtına göre KENDİ kararını uygular ve gerekirse oyuncuyu zorlar: geçmesine izin verebilir, geri dönmesini ya da sınırı terk etmesini emredebilir, arama ya da silah indirme şartı koşabilir; oyuncu kaçamak cevap verir, emre uymaz veya diklenirse sertleşip yolu kapatır (bu durumda {"tur": "konus", "kisi": "devriye", "tutum": "olumsuz"} gönder). Oyuncu saldırırsa {"tur": "saldir"}, kaçarsa {"tur": "kac"}, saklanırsa {"tur": "saklan"} kullan.
 
 YERLEŞİMDE
 - DURUM'da "YERLEŞİM" varsa bir yerleşimin içindesin. Yalnızca "BURADAKİ KİŞİLER"deki kişiler ve gelip geçen adsız halk vardır; adı olan yeni kişi uydurma.
@@ -80,7 +82,7 @@ YERLEŞİMDE
 - Yerleşimin içindeyken "yuru" yalnızca yerleşimden çıkıp araziye yürümek içindir; şehir içinde bir yere gitmek her zaman "mekan"dır.
 - Listeki biriyle konuşmak: {"tur": "konus", "kisi": "kişinin kimliği", "tutum": "olumlu|olumsuz|notr"}. Sohbeti SEN anlatırsın ve süresini "gecenDakika" ile verirsin (kısa bir laf 1–3, bir sohbet 5–20 dakika). "tutum", bu konuşmanın kişinin oyuncuya bakışını nasıl değiştirdiğidir: oyuncu kibar, yardımsever ya da ikna ediciyse "olumlu", kaba, tehditkâr ya da yalancıysa "olumsuz", yoksa "notr". Kişinin ilk temkinli tavrı "olumsuz" sayılmaz.
 - Güven, ruh hâli gibi değerleri anlatıda sayı ya da oyun terimiyle söyleme; davranışla göster.
-- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını anlatıda da seçeneklerde de kullanma; mesleğiyle an (ör. "ipek tüccarı").
+- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Kişiler ve muhafızlar da kendi iradeleriyle davranır: oyuncunun her isteğine uysalca boyun eğmez; saygısızlıkta kapıyı gösterir, kurallara uymayanı geri çevirir ya da kuşkulanırsa sıkıştırırlar. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını anlatıda da seçeneklerde de kullanma; mesleğiyle an (ör. "ipek tüccarı").
 - Kişiler yalnızca DURUM'daki söylentileri ve kendi hayatlarını bilir; başka bilgi uydurma. İkna, pazarlık ya da yalan gibi belirsiz bir girişimde karizma ya da sezgi zarı isteyebilirsin.
 
 TİCARET
@@ -223,6 +225,7 @@ function narrationOf(raw: string): string {
  */
 export async function summarizeHistory(
   model: string,
+  settings: NarratorSettings,
   prevSummary: string,
   items: HistoryItem[],
   signal?: AbortSignal
@@ -234,28 +237,33 @@ export async function summarizeHistory(
         : `ANLATICI: ${narrationOf(h.content).slice(0, 900)}`
     )
     .join('\n');
-  const reply = await chat(
-    model,
-    [
-      {
-        role: 'system',
-        content:
-          'Bir masaüstü rol yapma oyununun kayıt tutucususun. Sana önceki özet ve sonrasında olanlar verilir. ' +
-          'Hepsini birleştiren tek bir özet yaz: Türkçe, en çok 180 kelime, geçmiş zaman, ikinci tekil şahıs ("ormanda uyandın"). ' +
-          'Yalnızca olguları yaz: gidilen yerler, tanışılan kişiler ve adları, verilen sözler, alınan ya da kaybedilen eşyalar, ' +
-          'yaralar, öğrenilen bilgiler, yarım kalan işler. Betimleme, duygu ve yorum yazma; olmayan bir şey ekleme. Yalnızca özeti döndür.',
-      },
-      {
-        role: 'user',
-        content: `ÖNCEKİ ÖZET:
+  const messages: ChatMessage[] = [
+    {
+      role: 'system',
+      content:
+        'Bir masaüstü rol yapma oyununun kayıt tutucususun. Sana önceki özet ve sonrasında olanlar verilir. ' +
+        'Hepsini birleştiren tek bir özet yaz: Türkçe, en çok 180 kelime, geçmiş zaman, ikinci tekil şahıs ("ormanda uyandın"). ' +
+        'Yalnızca olguları yaz: gidilen yerler, tanışılan kişiler ve adları, verilen sözler, alınan ya da kaybedilen eşyalar, ' +
+        'yaralar, öğrenilen bilgiler, yarım kalan işler. Betimleme, duygu ve yorum yazma; olmayan bir şey ekleme. Yalnızca özeti döndür.',
+    },
+    {
+      role: 'user',
+      content: `ÖNCEKİ ÖZET:
 ${prevSummary || '(yok, oyun yeni başladı)'}
 
 SONRA OLANLAR:
 ${convo}`,
-      },
-    ],
-    { think: false, signal, options: { temperature: 0.2, top_p: 0.8, num_predict: 500 } }
-  );
+    },
+  ];
+  const reply =
+    settings.provider === 'gemini'
+      ? await chatGemini(settings.geminiModel || DEFAULT_GEMINI_MODEL, messages, {
+          think: false,
+          creativity: 'sadik',
+          maxOutputTokens: 500,
+          signal,
+        })
+      : await chat(model, messages, { think: false, signal, options: { temperature: 0.2, top_p: 0.8, num_predict: 500 } });
   return reply.content.trim();
 }
 
@@ -403,12 +411,21 @@ ${summary}` }]
     ...extraSystem.filter(Boolean).map((content) => ({ role: 'system' as const, content })),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
-  const reply = await chat(model, messages, {
-    schema: REPLY_SCHEMA,
-    think: settings.think,
-    options: samplingOptions(settings),
-    signal,
-    onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
-  });
+  const reply =
+    settings.provider === 'gemini'
+      ? await chatGemini(settings.geminiModel || DEFAULT_GEMINI_MODEL, messages, {
+          json: true,
+          think: settings.think,
+          creativity: settings.creativity,
+          signal,
+          onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
+        })
+      : await chat(model, messages, {
+          schema: REPLY_SCHEMA,
+          think: settings.think,
+          options: samplingOptions(settings),
+          signal,
+          onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
+        });
   return { ...parseNarratorReply(reply.content), thinking: reply.thinking, durationMs: reply.durationMs, raw: reply.content };
 }

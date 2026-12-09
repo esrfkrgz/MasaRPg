@@ -850,8 +850,12 @@ export default function App() {
   /** Anlatıcının istediği eylemi motor uygular */
   const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
     if (dryRun) {
+      const enc0 = getEncounter();
       const combat = a.tur === 'saldir' || a.tur === 'kac' || a.tur === 'saklan' || a.tur === 'konus';
-      return combat && !getEncounter()?.hostile ? { kind: 'none' } : { kind: 'started' };
+      if (!combat) return { kind: 'started' };
+      if (enc0?.hostile) return { kind: 'started' };
+      if (enc0?.kind === 'patrol' && a.tur !== 'konus') return { kind: 'started' };
+      return { kind: 'none' };
     }
     const ctx = makeActionCtx();
     const enc = getEncounter();
@@ -885,6 +889,22 @@ export default function App() {
       case 'konus': {
         const r = resolveCombatAction(ctx, a.tur);
         if (r) return { kind: 'instant', result: r };
+        // Barışçıl devriye karşılaşması: oyuncu terslenir ya da emre uymazsa devriye sertleşir ve silah çeker
+        if (a.tur === 'konus' && enc?.kind === 'patrol' && !enc.hostile) {
+          if (a.tutum === 'olumsuz') {
+            enc.warnings = (enc.warnings ?? 0) + 1;
+            if (enc.warnings >= 2) {
+              enc.hostile = true;
+              enc.label = `${enc.label.split(';')[0]}; sabırları tükendi ve silahlarını doğrulttular`;
+              soundEngine.playSfx('combat_alert');
+              narratorSession.engineNote('Devriye sabrını tüketti ve silahlarını sana doğrulttu; artık yolunu zorla kesiyorlar.', false);
+            } else {
+              narratorSession.engineNote('Devriye sertleşti; silahları tetikte, bir kez daha terslenir ya da emre uymazsan zor kullanacaklar.', false);
+            }
+            setKnowledgeVersion((v) => v + 1);
+          }
+          return { kind: 'none' };
+        }
         // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır.
         // Yerleşimde biriyle konuşuluyorsa motor tanışmayı ve kişinin hafızasını kaydeder.
         if (a.tur === 'konus' && a.kisi) {

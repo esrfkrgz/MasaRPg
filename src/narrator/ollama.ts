@@ -48,6 +48,7 @@ export async function listModels(): Promise<string[]> {
 // Anlatıcı ayarları (tarayıcıda saklanır)
 
 export type Creativity = 'sadik' | 'dengeli' | 'yaratici';
+export type NarratorProvider = 'ollama' | 'gemini';
 
 export const CREATIVITY_META: Record<Creativity, { label: string; hint: string; temperature: number; top_p: number }> = {
   sadik: { label: 'Sadık', hint: 'Az uydurur, kurallara sıkı uyar, anlatı daha sade', temperature: 0.4, top_p: 0.85 },
@@ -56,13 +57,20 @@ export const CREATIVITY_META: Record<Creativity, { label: string; hint: string; 
 };
 
 export interface NarratorSettings {
+  provider: NarratorProvider;
+  geminiModel: string;
   /** Düşünme (yavaş ama kurallara daha sadık) */
   think: boolean;
   creativity: Creativity;
 }
 
 const SETTINGS_KEY = 'masarpg.anlaticiAyarlari';
-const DEFAULT_SETTINGS: NarratorSettings = { think: false, creativity: 'sadik' };
+const DEFAULT_SETTINGS: NarratorSettings = {
+  provider: 'ollama',
+  geminiModel: 'gemini-4-hydrogen',
+  think: false,
+  creativity: 'sadik',
+};
 
 export function loadNarratorSettings(): NarratorSettings {
   try {

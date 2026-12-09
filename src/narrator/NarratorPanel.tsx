@@ -10,6 +10,7 @@ import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { SKILLS } from './skills';
 import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory, withNarration } from './narrator';
 import { auditNarration, avoidNote, retryNote, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
+import { DEFAULT_GEMINI_MODEL, fetchGeminiStatus, type GeminiModelInfo } from './gemini';
 import {
   CREATIVITY_META,
   DEFAULT_MODEL,
@@ -19,6 +20,7 @@ import {
   saveModelName,
   saveNarratorSettings,
   type Creativity,
+  type NarratorProvider,
   type NarratorSettings,
 } from './ollama';
 import { narratorSession, useNarratorSession, type LogEntry } from './session';
@@ -136,6 +138,11 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [model, setModel] = useState(loadModelName);
   const [models, setModels] = useState<string[] | null>(null);
+  const [geminiModels, setGeminiModels] = useState<GeminiModelInfo[]>([
+    { id: DEFAULT_GEMINI_MODEL, label: 'Gemini 4 Hydrogen (Önerilen)' },
+    { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite (Hızlı)' },
+  ]);
+  const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [nset, setNset] = useState<NarratorSettings>(loadNarratorSettings);
   const updateNset = (patch: Partial<NarratorSettings>) => {
     const next = { ...nset, ...patch };
@@ -148,18 +155,39 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
 
   useEffect(() => {
     let alive = true;
+    const ac = new AbortController();
     setConn('checking');
-    listModels()
-      .then((m) => {
+
+    fetchGeminiStatus(ac.signal)
+      .then((status) => {
         if (!alive) return;
-        setModels(m);
-        setConn(m.includes(model) ? 'ok' : 'missing');
+        setGeminiConfigured(status.configured);
+        if (status.models?.length) setGeminiModels(status.models);
+        if (nset.provider === 'gemini') {
+          setConn(status.configured ? 'ok' : 'missing');
+        }
       })
-      .catch(() => alive && setConn('down'));
+      .catch(() => {
+        if (!alive) return;
+        setGeminiConfigured(false);
+        if (nset.provider === 'gemini') setConn('down');
+      });
+
+    if (nset.provider === 'ollama') {
+      listModels()
+        .then((m) => {
+          if (!alive) return;
+          setModels(m);
+          setConn(m.includes(model) ? 'ok' : 'missing');
+        })
+        .catch(() => alive && setConn('down'));
+    }
+
     return () => {
       alive = false;
+      ac.abort();
     };
-  }, [model]);
+  }, [model, nset.provider, nset.geminiModel]);
 
   // Oyun açılınca anlatıcı hikâyeyi kendisi başlatır
   const startStory = () => {
@@ -320,7 +348,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     narratorSession.setSummarizing(true);
     try {
       const chunk = st.history.slice(0, SUMMARIZE_CHUNK);
-      const summary = await summarizeHistory(model, st.summary, chunk);
+      const summary = await summarizeHistory(model, nset, st.summary, chunk);
       if (summary) narratorSession.foldHistory(SUMMARIZE_CHUNK, summary);
     } catch (e) {
       console.warn('Geçmiş özetlenemedi', e);
@@ -397,14 +425,23 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const disabled = s.busy || !!s.pendingDice || timeRunning;
   const connDot =
     conn === 'ok' ? 'bg-emerald-400' : conn === 'checking' ? 'bg-slate-400 animate-pulse' : conn === 'missing' ? 'bg-amber-400' : 'bg-rose-500';
+  const activeGeminiModel = nset.geminiModel || DEFAULT_GEMINI_MODEL;
   const connTitle =
-    conn === 'ok'
-      ? `Bağlı: ${model}`
-      : conn === 'checking'
-        ? 'Ollama denetleniyor…'
-        : conn === 'missing'
-          ? `Ollama açık ama "${model}" modeli yok`
-          : 'Ollama\'ya ulaşılamıyor';
+    nset.provider === 'gemini'
+      ? conn === 'ok'
+        ? `Bağlı: ${activeGeminiModel}`
+        : conn === 'checking'
+          ? 'Gemini denetleniyor…'
+          : conn === 'missing'
+            ? 'GEMINI_API_KEY sunucuda ayarlı değil (Ayarlar > Secrets)'
+            : 'Gemini sunucusuna ulaşılamıyor'
+      : conn === 'ok'
+        ? `Bağlı: ${model}`
+        : conn === 'checking'
+          ? 'Ollama denetleniyor…'
+          : conn === 'missing'
+            ? `Ollama açık ama "${model}" modeli yok`
+            : "Ollama'ya ulaşılamıyor";
 
   return (
     <section
@@ -501,23 +538,67 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             )}
             <span className="text-[10.5px] text-slate-500">{saveMsg || 'Her anlatıdan sonra otomatik kaydedilir.'}</span>
           </div>
-          <label className="block text-[11px] text-slate-400">Ollama modeli</label>
-          <div className="flex gap-1.5">
-            <select
-              value={model}
-              onChange={(e) => {
-                setModel(e.target.value);
-                saveModelName(e.target.value);
-              }}
-              className="flex-1 rounded border border-white/15 bg-black/30 px-1.5 py-1 text-slate-100"
-            >
-              {[...new Set([model, DEFAULT_MODEL, ...(models ?? [])])].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+          <label className="block pt-1 text-[11px] text-slate-400">Anlatıcı sağlayıcısı</label>
+          <div className="flex gap-1">
+            {(
+              [
+                { id: 'ollama', label: 'Ollama (Yerel)' },
+                { id: 'gemini', label: 'Gemini' },
+              ] as { id: NarratorProvider; label: string }[]
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => updateNset({ provider: p.id })}
+                className={`flex-1 rounded border px-1.5 py-1 text-[11px] cursor-pointer ${
+                  nset.provider === p.id
+                    ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
+                    : 'border-white/15 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
+
+          {nset.provider === 'gemini' ? (
+            <>
+              <label className="block pt-1 text-[11px] text-slate-400">Gemini modeli</label>
+              <div className="flex gap-1.5">
+                <select
+                  value={activeGeminiModel}
+                  onChange={(e) => updateNset({ geminiModel: e.target.value })}
+                  className="flex-1 rounded border border-white/15 bg-black/30 px-1.5 py-1 text-slate-100"
+                >
+                  {geminiModels.map((gm) => (
+                    <option key={gm.id} value={gm.id}>
+                      {gm.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="block pt-1 text-[11px] text-slate-400">Ollama modeli</label>
+              <div className="flex gap-1.5">
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    setModel(e.target.value);
+                    saveModelName(e.target.value);
+                  }}
+                  className="flex-1 rounded border border-white/15 bg-black/30 px-1.5 py-1 text-slate-100"
+                >
+                  {[...new Set([model, DEFAULT_MODEL, ...(models ?? [])])].map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
           <div className="text-[10.5px] text-slate-500">{connTitle}</div>
 
           <label className="block pt-1 text-[11px] text-slate-400">Yaratıcılık</label>
@@ -550,7 +631,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             <span>
               <span className="text-[11px] text-slate-200">Düşünme</span>
               <span className="block text-[10.5px] text-slate-500">
-                Açıkken anlatıcı yanıt vermeden önce düşünür: kurallara biraz daha sadık ama 5–10 kat yavaş.
+                Açıkken anlatıcı yanıt vermeden önce düşünür: kurallara daha sadık ama yanıt daha yavaş gelir.
               </span>
             </span>
           </label>
@@ -564,14 +645,25 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
               Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında ilerler. Ne yapacağını
               seçeneklerden seçebilir ya da serbestçe yazabilirsin.
             </div>
-            <button
-              type="button"
-              onClick={startStory}
-              disabled={conn !== 'ok'}
-              className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
-            >
-              Hikâyeyi başlat
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={startStory}
+                disabled={conn !== 'ok'}
+                className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                Hikâyeyi başlat
+              </button>
+              {conn !== 'ok' && nset.provider === 'ollama' && geminiConfigured === true && (
+                <button
+                  type="button"
+                  onClick={() => updateNset({ provider: 'gemini' })}
+                  className="rounded-md border border-sky-400/40 bg-sky-400/15 px-2.5 py-1 text-sky-100 hover:bg-sky-400/25 cursor-pointer"
+                >
+                  Yerel Ollama kapalı — Gemini ile başlat
+                </button>
+              )}
+            </div>
           </div>
         )}
         {s.log.map((e) => (
@@ -611,7 +703,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           }`}
         >
           <div className="font-medium">{encounter.hostile ? 'Tehlike' : 'Karşılaşma'}: {encounter.label}</div>
-          {encounter.foes.length > 0 && (
+          {encounter.hostile && encounter.foes.length > 0 && (
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px]">
               {encounter.foes.map((f, i) => (
                 <span key={i} className={f.state === 'ayakta' ? '' : 'opacity-50 line-through'}>

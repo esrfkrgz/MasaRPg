@@ -47,6 +47,12 @@ export interface Encounter {
   combosUsed?: string[];
   /** Ödül avcıları / muhafızlar (kelle) */
   bounty?: string;
+  /** Devriyenin bağlı olduğu yerleşim kimliği */
+  patrolSid?: string;
+  /** Devriyenin o anki şüphe / görev bağlamı (anlatıcıya gider) */
+  patrolContext?: string;
+  /** Barışçıl karşılaşmada devriyenin kaç kez uyarı verdiği */
+  warnings?: number;
   /** Serüvenin dövüşü (questEngine sonucu işler) */
   sagaId?: number;
 }
@@ -111,6 +117,12 @@ export interface PatrolProfile {
   sid: string;
   race: 'insan' | 'elf' | 'hayvan-soylu';
   look: string;
+  mandate: string;
+  foeTitle: string;
+  hp: number;
+  ac: number;
+  atk: number;
+  dmg: [number, number];
   /** Sahne görseli anahtarı (yaratik_<anahtar>); yoksa çerçeve boş kalır */
   portraitKey: string;
 }
@@ -122,6 +134,13 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       sid: 'yesilkoru',
       race: 'elf',
       look: 'elf korucuları: uzun yaylar ve ince kılıçlar; yaprak desenli deri zırh, yeşil-kahverengi pelerinler; metal zırh ve miğfer giymezler, ormanda neredeyse ses çıkarmadan yürürler',
+      mandate:
+        'Yeşilkoru sınır devriyesi: ormanı ve kutsal koruyu izinsiz yabancılardan, kaçak avcılardan ve goblin izlerinden korurlar. Mesafeli, kuşkucu ve otoriterdirler; yabancıyı hemen durdurup kim olduğunu, burada ne aradığını sorgular, tatmin olmazlarsa ormandan çıkmasını emreder ya da oklarını doğrultur.',
+      foeTitle: 'elf korucu',
+      hp: 13,
+      ac: 14,
+      atk: 5,
+      dmg: [1, 8],
       portraitKey: 'devriye elf',
     },
   },
@@ -131,20 +150,63 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       sid: 'camliyuva',
       race: 'hayvan-soylu',
       look: 'kurt ve ayı soylu avcılar: kulakları ve kuyrukları belli; mızrak ve kısa yay, kürk ve kalın deri giysiler',
+      mandate:
+        'Çamlıyuva avcı devriyesi: doğrudan ve gururlu konuşurlar; kokunu ve izini süzer, av bölgesinde ne aradığını sorar, saygısızlık ya da kaçak avcılık sezerlerse yolunu kesip geri çevirirler.',
+      foeTitle: 'avcı',
+      hp: 14,
+      ac: 13,
+      atk: 5,
+      dmg: [1, 8],
       portraitKey: 'devriye hayvan soylu',
     },
   },
   {
     match: /Altınova/i,
-    profile: { sid: 'altinova', race: 'insan', look: 'insan muhafızlar: zincir zırh, mızrak ve kalkan, kalkanlarında Altınova\'nın arması', portraitKey: 'devriye' },
+    profile: {
+      sid: 'altinova',
+      race: 'insan',
+      look: 'insan muhafızlar: zincir zırh, mızrak ve kalkan, kalkanlarında Altınova\'nın arması',
+      mandate:
+        'Altınova muhafız devriyesi: kuralcı ve otoriterdirler; nereden gelip nereye gittiğini sorar, şüpheli gördüğünü sorgular ve gerekirse eşya kontrolü ya da geri dönme emri dayatırlar.',
+      foeTitle: 'muhafız',
+      hp: 12,
+      ac: 14,
+      atk: 4,
+      dmg: [1, 8],
+      portraitKey: 'devriye',
+    },
   },
   {
     match: /Başakbükü/i,
-    profile: { sid: 'basakbuku', race: 'insan', look: 'köylü bekçiler: dirgen, sopa ve birkaç eski kılıç; kalın yün giysiler, deri yelekler', portraitKey: 'devriye' },
+    profile: {
+      sid: 'basakbuku',
+      race: 'insan',
+      look: 'köylü bekçiler: dirgen, sopa ve birkaç eski kılıç; kalın yün giysiler, deri yelekler',
+      mandate:
+        'Başakbükü köy bekçileri: goblin baskınlarından ötürü gergin ve tetiktedirler; silahlı ya da yaralı bir yabancıyı hemen durdurup niyetini kanıtlamasını isterler.',
+      foeTitle: 'bekçi',
+      hp: 10,
+      ac: 12,
+      atk: 3,
+      dmg: [1, 6],
+      portraitKey: 'devriye',
+    },
   },
   {
     match: /Söğütçay/i,
-    profile: { sid: 'sogutcay', race: 'insan', look: 'köy korucuları: kısa yay ve balta, deri yelek ve kukuletalı pelerin', portraitKey: 'devriye' },
+    profile: {
+      sid: 'sogutcay',
+      race: 'insan',
+      look: 'köy korucuları: kısa yay ve balta, deri yelek ve kukuletalı pelerin',
+      mandate:
+        'Söğütçay sınır korucuları: uyanık ve pratiktirler; yabancıyı durdurup haber ve niyet sorar, kuşku uyandıranı sınır hattından uzak tutarlar.',
+      foeTitle: 'korucu',
+      hp: 11,
+      ac: 13,
+      atk: 4,
+      dmg: [1, 6],
+      portraitKey: 'devriye',
+    },
   },
 ];
 
@@ -153,24 +215,72 @@ export function patrolProfile(nameOrLabel: string): PatrolProfile | null {
   return PATROL_PROFILES.find((p) => p.match.test(nameOrLabel))?.profile ?? null;
 }
 
-export function patrolEncounter(force: string): Encounter {
+export interface PatrolContextOpts {
+  stealth?: boolean;
+  wounded?: boolean;
+  barefoot?: boolean;
+  rep?: number;
+  bounty?: number;
+}
+
+export function patrolEncounter(force: string, opts: PatrolContextOpts = {}): Encounter {
   const n = 3 + rollDie(3);
+  const pp = patrolProfile(force);
+  const foes: Foe[] = [];
+  for (let i = 0; i < n; i++) {
+    foes.push({
+      name: `${pp?.foeTitle ?? 'devriye'} ${i + 1}`,
+      hp: pp?.hp ?? 12,
+      maxHp: pp?.hp ?? 12,
+      ac: pp?.ac ?? 13,
+      atk: pp?.atk ?? 4,
+      dmg: pp?.dmg ?? [1, 8],
+      state: 'ayakta',
+    });
+  }
+  const notes: string[] = [];
+  if (opts.stealth) notes.push('Gizlenerek ilerlediğini fark ettiler; neden saklandığını hesap sorar gibi sorgularlar.');
+  if (opts.barefoot || opts.wounded) {
+    notes.push('Yaralı ya da yalınayak oluşun hemen dikkatlerini çeker; bunu şüpheli ya da kazazede işareti sayıp nereden geldiğini sertçe sorarlar.');
+  }
+  if ((opts.rep ?? 0) <= -10) notes.push('Bölgede ünün kötü; soğuk davranıp topraklarından çıkmanı emrederler.');
+  else if ((opts.rep ?? 0) >= 20) notes.push('Bölgede iyi tanınıyorsun; yine de görev gereği durumu yoklayıp çevrede tehlike olup olmadığını sorarlar.');
+  if ((opts.bounty ?? 0) > 0 && (opts.bounty ?? 0) < 150) {
+    notes.push('Üzerinde ufak bir suç kaydı ya da eşkal şüphesi var; kimliğini ve son işlerini sıkıca sorgularlar.');
+  }
+  const hostileBounty = (opts.bounty ?? 0) >= 150 && !!pp?.sid;
   return {
     kind: 'patrol',
-    label: `${force} devriyesi (${n} silahlı kişi); sana doğru geliyorlar, düşmanca değiller`,
-    hostile: false,
+    label: hostileBounty
+      ? `${force} devriyesi (${n} silahlı kişi) seni tanıdı; "Başına ödül konmuş, silahını bırak!" diye yolunu kesti`
+      : `${force} devriyesi (${n} silahlı kişi); önünü kesip durmanı istiyorlar`,
+    hostile: hostileBounty,
     fighting: false,
     round: 0,
-    foes: [],
-    fleeDc: 10,
-    talkDc: 8,
+    foes,
+    fleeDc: 12,
+    talkDc: hostileBounty ? 15 : 10,
+    bounty: hostileBounty ? pp?.sid : undefined,
+    patrolSid: pp?.sid,
+    patrolContext: notes.join(' '),
   };
 }
 
 export function describeEncounter(e: Encounter): string {
   if (!e.hostile) {
     const pp = e.kind === 'patrol' ? patrolProfile(e.label) : null;
-    return `KARŞILAŞMA: ${e.label}.${pp ? ` Görünüşleri: ${pp.look}.` : ''}`;
+    if (pp) {
+      const parts = [
+        `KARŞILAŞMA: ${e.label}.`,
+        `Görünüşleri: ${pp.look}.`,
+        `Tavırları: ${pp.mandate}`,
+      ];
+      if (e.patrolContext) parts.push(`Durum: ${e.patrolContext}`);
+      if (e.warnings) parts.push('Uyarı: Devriyenin sabrı tükenmek üzere; elleri silahlarında, bir kez daha terslenir ya da emre uymazsan zor kullanacaklar.');
+      parts.push('Kararları: Henüz saldırmadılar ama edilgen değiller; konuşur, durmanı ve cevap vermeni ister, gerekirse geri dönmeni ya da yolu açmanı dayatırlar.');
+      return parts.join(' ');
+    }
+    return `KARŞILAŞMA: ${e.label}.`;
   }
   const foes = e.foes.map((f) => `${f.name} (${f.state === 'ayakta' ? `can ${f.hp}/${f.maxHp}` : f.state})`).join(', ');
   return `KARŞILAŞMA (düşman${e.fighting ? `, dövüş sürüyor, ${e.round}. tur` : ', henüz dövüş başlamadı'}): ${e.label}. ${foes}.`;
