@@ -1,3 +1,4 @@
+import type { ApproachProfile } from './types';
 import {
   HUMAN_FEMALE_NAMES,
   HUMAN_LIFE,
@@ -186,6 +187,13 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
   ],
   maud: [
     {
+      kind: 'getir',
+      title: 'Balık Dönümü sepetleri',
+      text: 'Dul Maud: "Sonbaharda ilk tütsülenmiş balık suya geri bırakılır; dere bize bunu bağışlasın diye. Benim kollarım artık ağ çekmiyor. Bana üç sepet taze balık getir, tütsüyü ben yaparım."',
+      days: 8,
+      gold: [20, 40],
+    },
+    {
       kind: 'arabulucu',
       title: 'Kızıma bir koca',
       text: 'Maud Teyze: "Kızımın gözü oduncu Edwin\'de, Edwin\'in gözü de kızımda; ama ikisi de ağzını açmıyor! Şu çocukla bir konuş, artık bir adım atsın."',
@@ -205,6 +213,14 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
     },
   ],
   lark: [
+    {
+      kind: 'araştır',
+      title: 'Sınırdaki kesik kütükler',
+      text: 'Gözcü Lark: "Elf sınırına yakın yaşlı çamlarda balta izleri buldum. Elfler görürse köyün başı yanar. Kim kesti, nereye taşıdı, öğren; ama yüksek sesle sorma."',
+      days: 10,
+      gold: [30, 55],
+      minTrust: 15,
+    },
     {
       kind: 'koru',
       title: 'Lonca sınavı için eşlik',
@@ -415,11 +431,40 @@ const CHAINS: ChainDef[] = [
   },
 ];
 
+/** Yaklaşırken: işaretler, devriye sıklığı, yalnız dolaşan yerliler */
+const APPROACH: ApproachProfile = {
+  radiusKm: 5,
+  patrolBoost: 1.5,
+  localsPerHour: 30,
+  signs: [
+    { maxKm: 5, text: 'Söğütlerin bazısı budanmış, dalları sepet örmek için kesilmiş.' },
+    { maxKm: 3, text: 'Su kenarında kurumaya serilmiş ağlar ve kıyıya çekilmiş bir sandal var.' },
+    { maxKm: 1.5, text: '{yon} yönünden balık tütsüsü kokusu ve çocuk sesleri geliyor.' },
+  ],
+  locals: [
+    { id: 'sc_balikci', race: 'insan', occupation: 'ağlarını toplayan bir balıkçı', look: 'Paçaları sıvalı, omzunda ıslak bir ağ, sepetinde birkaç balık.', traits: ['sakin', 'pratik'], axes: { cesaret: 0, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 1, sadakat: 1 }, goal: 'Avını köye götürmek.', goalHint: 'Haber sormak istiyor gibi.', role: 'yardımcı', weight: 3 },
+    { id: 'sc_sepetci', race: 'insan', occupation: 'söğüt dalı kesen bir sepetçi', look: 'Kucağında bir demet ince söğüt dalı, elinde küçük bir bıçak.', traits: ['konuşkan', 'meraklı'], axes: { cesaret: 0, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 2, sadakat: 0 }, goal: 'Pazara yetişecek sepetleri örmek.', goalHint: 'İşinde gücünde.', role: 'yardımcı', weight: 2 },
+  ],
+};
+
 export const SOGUTCAY: SettlementContent = {
   id: 'sogutcay',
   race: 'insan',
   governance: 'ihtiyarlar',
   scale: 'köy',
+  stranger: {
+    stance: 'temkinli',
+    summary:
+      'Söğütçay ihtiyarların yönettiği bir balıkçı ve oduncu köyüdür. Yabancıya kötü davranılmaz ama ona da hemen güvenilmez: köprüde biri nereden geldiğini sorar, handa göz üstünde tutulur. İskele, han ve köy yolu açıktır; tomruk ve maden direği deposuna ise tanınmayan sokulmaz, çünkü orada köyün kışlık geliri durur.',
+    gate: 'Kuzey dere köprüsünde oturan bir yaşlı ya da oduncu yabancıyı selamlayıp nereden geldiğini, kime geldiğini sorar; cevap yeterse geçirir.',
+    gateMinutes: 5,
+    places: { manor: 10 },
+    fullAt: 10,
+    refuseBelow: -30,
+    services: { ev: 'kabul' },
+    sponsor: 10,
+    races: 'Az yabancı görür; elfleri ırmak yukarısından tanır, hayvan-soylularla kürk ve balık takası yapar.',
+  },
   maxOpenQuests: 6,
   life: HUMAN_LIFE,
   names: { female: HUMAN_FEMALE_NAMES, male: HUMAN_MALE_NAMES },
@@ -450,4 +495,5 @@ export const SOGUTCAY: SettlementContent = {
     ['garrett', 'dorran', 35],
   ],
   chains: CHAINS,
+  approach: APPROACH,
 };

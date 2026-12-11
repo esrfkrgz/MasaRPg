@@ -1,4 +1,5 @@
-import type { WorldEconomyState } from '../economySimulation';
+import { settlementCenter } from './travel';
+import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import { PLAYER_RESERVE_DAYS, PLAYER_RESERVED_KINDS, type GuildQuest, type GuildRank } from '../guildSimulation';
 import { KM_PER_PX } from '../mapGrid';
 import type { PlayerKnowledge } from '../playerKnowledge';
@@ -212,8 +213,14 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
   else if (p.completed >= 4 && p.rank === 'C') p.rank = 'B';
   economy.guild.playerReserveRank = p.rank;
   if (p.rank !== before) notes.push(`Lonca seni ${p.rank} sınıfına yükseltti; artık daha tehlikeli ve daha kârlı ilanları alabilirsin.`);
-  const rn = shiftReputation(economy, 'altinova', 3);
+  // Lonca Altınova'da; işin dokunduğu yerleşim de (kurt belası, kamp) iyiliği hatırlar
+  const near = questSettlement(q);
+  const rn = shiftReputation(economy, 'altinova', near && near !== 'altinova' ? 1 : 3);
   if (rn) notes.push(rn);
+  if (near && near !== 'altinova') {
+    const rn2 = shiftReputation(economy, near, 3);
+    if (rn2) notes.push(rn2);
+  }
   addRumor(economy, {
     topic: 'stranger_quest',
     origin: 'altinova',
@@ -223,6 +230,7 @@ export function resolveGuildAction(op: GuildOp, want: string | undefined, k: Pla
     actor: actorLabel(c, economy, 'altinova'),
     what: `lonca ilanını bitirmiş (${q.title.toLocaleLowerCase('tr')})`,
     lifeDays: 12,
+    rep: 2,
   });
   notes.push(...gainXp(c, 60 + Math.round(pay / 50), 'lonca ilanı'));
   return { minutes: 10, text: `LONCA (motor): "${q.title}" ilanını teslim ettin ve ${formatMoney(pay)} aldın. ${notes.join(' ')}`, diceLogs: logs };
@@ -299,4 +307,16 @@ export function describeGuild(k: PlayerKnowledge, economy: WorldEconomyState, no
     );
   }
   return lines;
+}
+
+/** Lonca işinin hedefine en yakın yerleşim (12 km içinde), yoksa null */
+function questSettlement(q: { targetX: number; targetY: number }): SettlementId | null {
+  let best: { sid: SettlementId; km: number } | null = null;
+  for (const sid of ['altinova', 'yesilkoru', 'camliyuva', 'basakbuku', 'sogutcay'] as SettlementId[]) {
+    const c = settlementCenter(sid);
+    if (!c) continue;
+    const km = Math.hypot(c.x - q.targetX, c.y - q.targetY) * KM_PER_PX;
+    if (km <= 12 && (!best || km < best.km)) best = { sid, km };
+  }
+  return best?.sid ?? null;
 }

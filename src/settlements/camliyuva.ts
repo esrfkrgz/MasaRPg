@@ -1,3 +1,4 @@
+import type { ApproachProfile } from './types';
 import {
   BEAST_FEMALE_NAMES,
   BEAST_LIFE,
@@ -260,6 +261,15 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
   morwen: [
     {
       kind: 'arabulucu',
+      title: 'Dolunay yeminine tanık',
+      text: 'Morwen Ana: "Ay Ana önünde edilen yeminin bir yabancı tanığı olursa iki klan da onu bozamaz. Dolunay gecesi Kurtpençe ile Vaşakkulak gençleri sınır taşında buluşacak. Orada dur, ikisini de dinle, kimseye kılıç çektirme."',
+      days: 10,
+      gold: [40, 70],
+      minTrust: 20,
+      rewardNote: 'İki klan arasında küçük ama gerçek bir barış.',
+    },
+    {
+      kind: 'arabulucu',
       title: 'Ocak başında iki klan',
       text: 'Morwen Ana: "Vaşakkulakların büyüklerinden birini ot evime getir; Varek değil, yaşlı olanlardan biri. Eski bir yemini hatırlatmanın zamanı geldi."',
       days: 12,
@@ -279,6 +289,13 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
     },
   ],
   bruna: [
+    {
+      kind: 'av',
+      title: 'Av Şenliği\'nin ilk avı',
+      text: 'Hancı Bruna: "Şenlikte Ay Ana\'ya ilk av yabancı elinden sunulursa yılın bereketli geçtiğine inanılır. Bir yaban domuzu ya da geyik getir; ama yasaklı korudan değil, Ay Ana hırsız avı kabul etmez."',
+      days: 8,
+      gold: [30, 55],
+    },
     {
       kind: 'getir',
       title: 'Hanın yeni kazanı',
@@ -568,11 +585,43 @@ const CHAINS: ChainDef[] = [
   },
 ];
 
+/** Yaklaşırken: işaretler, devriye sıklığı, yalnız dolaşan yerliler */
+const APPROACH: ApproachProfile = {
+  radiusKm: 7,
+  patrolBoost: 2,
+  localsPerHour: 50,
+  signs: [
+    { maxKm: 7, text: 'Ağaç gövdelerinde derin pençe izleri var; ama düzenli aralıklarla ve aynı yükseklikte, sınır işareti gibi.' },
+    { maxKm: 5, text: 'Bir dala kurumaya asılmış postlar ve yere kurulmuş, ustaca gizlenmiş bir tuzak.' },
+    { maxKm: 3, text: 'Uzaktan, {yon} yönünden, uzun bir uluma çağrısı yükselip sustu; bir başkası cevap verdi.' },
+    { maxKm: 1.5, text: 'Havada odun dumanı ve kızaran et kokusu var; {yon} yönünden geliyor.' },
+  ],
+  locals: [
+    { id: 'hs_avci', race: 'hayvan-kin', occupation: 'kurt soylu bir avcı', look: 'Kulakları dik, kuyruğu tetikte; elinde mızrak, omzunda bir geyik budu.', traits: ['gururlu', 'doğrudan', 'temkinli'], axes: { cesaret: 2, merhamet: 0, hirs: 0, durustluk: 1, sosyallik: 0, sadakat: 2 }, goal: 'Avını köye getirmek.', goalHint: 'Kokunu alıyor; kim olduğunu merak ediyor.', role: 'izci', weight: 4 },
+    { id: 'hs_tuzakci', race: 'hayvan-kin', occupation: 'tuzaklarını kontrol eden bir tilki soylu tuzakçı', look: 'Kızıl kulaklar, çevik hareketler; belinde ipler ve kapanlar.', traits: ['kurnaz', 'meraklı'], axes: { cesaret: 0, merhamet: 0, hirs: 1, durustluk: 0, sosyallik: 1, sadakat: 1 }, goal: 'Tuzaklarını dolaşıp postları toplamak.', goalHint: 'Tuzaklarına yaklaşmanı istemiyor.', role: 'izci', weight: 3 },
+    { id: 'hs_toplayici', race: 'hayvan-kin', occupation: 'yemiş toplayan bir ayı soylu kadın', look: 'İri yapılı, yuvarlak kulaklı; kucağında yemiş dolu bir sepet.', traits: ['sıcakkanlı', 'açık sözlü'], axes: { cesaret: 1, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 1, sadakat: 1 }, goal: 'Kış için yemiş biriktirmek.', goalHint: 'İşinde gücünde.', role: 'yardımcı', weight: 2 },
+  ],
+};
+
 export const CAMLIYUVA: SettlementContent = {
   id: 'camliyuva',
   race: 'hayvan-soylu',
   governance: 'klan-meclisi',
   scale: 'kasaba',
+  stranger: {
+    stance: 'temkinli',
+    summary:
+      'Çamlıyuva hayvan-soylu bir klan kasabasıdır; yabancıyı önce koklar, sonra konuşur. Çitteki kapıda kim olduğu ve ormanda ne aradığı sorulur, avcı ya da tüccarsa çabuk geçer. Ocak Meydanı, han, tabakhane ve şifacı herkese açıktır; ama Avcılar Locası, gözcü kuleleri ve klan konağı ancak klana iyiliği dokunmuş birine açılır. Söz değil iş sayılır: kasabaya yardım eden çabuk kabul görür.',
+    gate: 'Çitteki nöbetçiler yabancıyı durdurup kokusunu alır, adını ve ormanda ne aradığını sorar. Kaçak avcı ya da goblin kokusu taşıyandan şüphelenir; yoksa içeri alırlar.',
+    gateMinutes: 10,
+    places: { hunters: 20, tavern: 30, manor: 25 },
+    fullAt: 20,
+    refuseBelow: -25,
+    faction: 'avcilar',
+    services: { ev: 'kabul', ders: 'kefil' },
+    sponsor: 15,
+    races: 'İnsanlara temkinli (kaçak avcılar yüzünden), elflere saygılı ama soğuk, goblinlere düşman. Güçlü ve dürüst olana saygı duyar.',
+  },
   maxOpenQuests: 9,
   life: BEAST_LIFE,
   names: { female: BEAST_FEMALE_NAMES, male: BEAST_MALE_NAMES },
@@ -608,4 +657,5 @@ export const CAMLIYUVA: SettlementContent = {
     ['morwen', 'maelis', 25],
   ],
   chains: CHAINS,
+  approach: APPROACH,
 };

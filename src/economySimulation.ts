@@ -487,6 +487,28 @@ export interface WorldEconomyState {
   reputation?: Partial<Record<SettlementId, number>>;
   /** Oyuncunun kötü işlerinin kalıcı lekesi (ünün tavanını düşürür) */
   reputationScar?: Partial<Record<SettlementId, number>>;
+  /** Oyuncunun yerleşim kapısındaki durumu: yoksa henüz kapıdan geçmedi (bkz. strangers.ts) */
+  strangerStatus?: Partial<Record<SettlementId, 'gözetim' | 'kabul'>>;
+  /** Kapıdan çevrildiyse yeniden sorgulanabileceği an (bkz. strangers.ts) */
+  strangerRefused?: Partial<Record<SettlementId, number>>;
+  /** Sınır devriyesinin oyuncu hakkında kapıya ilettiği söz (-10..10) ve anı (bkz. npcMind.ts, strangers.ts) */
+  patrolWord?: Partial<Record<SettlementId, { v: number; at: number }>>;
+  /** Devriyenin yakaladığı yabancının gözaltı süreci (bkz. narrator/custody.ts) */
+  custody?: {
+    sid: SettlementId;
+    stage: 'escort' | 'sorgu' | 'hapis' | 'rehber' | 'kov';
+    at: number;
+    /** Devriyenin kanısı (-10..10) */
+    patrol: number;
+    /** Sorgudaki cevapların toplam etkisi */
+    score: number;
+    answers: number;
+    bound: boolean;
+    until?: number;
+    to?: SettlementId;
+  };
+  /** Ortak geçimli yerleşimlerde birikmiş görev borcu (dakika) */
+  communalOwed?: Partial<Record<SettlementId, number>>;
   /** Oyuncunun partisinde yolculuk eden sakinler (id → katılma anı): simülasyonda "yolda" sayılır */
   withPlayer?: Record<string, number>;
   /** Oyuncunun loncadaki kaydı (narrator/guildPlayer.ts) */

@@ -1,18 +1,33 @@
 import type { MergedMapZone } from '../cityPatch';
-import { WEATHER_META, type WorldEconomyState } from '../economySimulation';
+import { WEATHER_META, type SettlementId, type WorldEconomyState } from '../economySimulation';
+import { describeCustody } from './custody';
+import { describeCommunal } from './communal';
 import { getGameCalendar } from '../gameTime';
-import type { WorldHexEnvironment } from '../hexEnvironment';
+import { applyLivingWorldToCell, type HexCellData, type WorldHexEnvironment } from '../hexEnvironment';
 import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, hexKey, hexToCenter, pixelToHex } from '../mapGrid';
 import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKnowledge } from '../playerKnowledge';
 import { describeCharacter, type PlayerCharacter } from './character';
 import { describeEncounter, patrolProfile, type Encounter } from './combat';
 import { describeTown } from './town';
+import { strangerLore } from '../strangers';
+import { SETTLEMENT_LORE, WORLD_LORE, yearLabel } from '../lore';
 import { describeMarket } from './trade';
 import { describeParty, describeSceneRelations } from './party';
 import { describeBoard, describePlayerQuests } from './quests';
 import { describeGuild } from './guildPlayer';
 import { describeProperty } from './property';
 import { describeProgress } from './progressStep';
+import { describeSecrets } from './secrets';
+import { describeMinds } from './npcMind';
+import { describeApproach } from './approach';
+import { legendOf } from '../natureLife';
+import { describeRoadTraffic } from './roadTraffic';
+
+const LEGEND_SIGN: Record<string, string> = {
+  alpha_wolf: 'yerde olağandışı iri bir kurt izi, bir avucu aşıyor; yanında sürünün izleri. Avcıların anlattığı o kurt bu civarda olmalı',
+  white_stag: 'bir ağacın gövdesinde gümüş gibi beyaz tüyler takılı kalmış; çok iri, çatallı bir geyiğin izi. Masallardaki ak geyik mi?',
+  old_bear: 'bir kayın gövdesi boy hizasının üstüne kadar pençelenmiş, yerde kova büyüklüğünde ayı izleri; yaşlı ve kocaman bir ayı',
+};
 
 /**
  * Anlatıcıya giden durum özeti.
@@ -55,6 +70,108 @@ function canopyLabel(cover: number): string {
   return 'açık arazi';
 }
 
+/**
+ * Mazgalın sayısal özelliklerini (nem, verim, geçit, tehlike, şifalı ot, eğim, yol, tarla işi,
+ * görülmeyen hayvanların izleri, duyulan su) karakterin hissedebileceği sözlere çevirir.
+ * Sayı ya da kaynağın adı anlatıcıya gitmez; yalnızca görülen, duyulan, koklanan.
+ */
+function cellSenses(env: WorldHexEnvironment, base: HexCellData, economy: WorldEconomyState, k: PlayerKnowledge, minutes: number): string[] {
+  if (base.terrain === 'sea' || base.terrain === 'lake') return [];
+  const c = applyLivingWorldToCell(base, economy);
+  const out: string[] = [];
+  const cal = getGameCalendar(minutes);
+  const winter = cal.season === 'winter';
+  const wild = c.terrain !== 'settlement';
+  const hk = pixelToHex(k.x, k.y);
+  const burnt = Boolean(hk && (economy.nature?.burned?.[hexKey(hk.col, hk.row)] ?? 0) > minutes);
+  // Zemin ve nem
+  if (c.moisture >= 75) out.push(winter ? 'toprak donmuş çamur, her yer ıslak' : 'toprak ıslak ve yumuşak, yosun ve eğrelti bol, hava nemli');
+  else if (c.moisture <= 25) out.push(winter ? 'toprak kuru ve sert, ayaz kemikte' : 'toprak kuru, yere düşmüş yapraklar ayak altında çıtırdıyor');
+  // Geçit
+  if (c.accessibility <= 30) out.push('çalılık, dikenler ve devrik gövdeler yürümeyi zorlaştırıyor');
+  else if (c.accessibility >= 75 && wild) out.push('zemin açık, yürümesi kolay');
+  // Eğim
+  if (c.avgNeighborSlopeM >= 60) out.push('arazi dik ve engebeli; her yönde iniş çıkış var');
+  else if (c.avgNeighborSlopeM <= 6 && wild) out.push('arazi neredeyse dümdüz');
+  // Verim (açık arazide)
+  if ((c.terrain === 'plains' || c.terrain === 'farmland') && !winter && !burnt) {
+    if (c.fertility >= 70) out.push('otlar gür, toprak kara ve verimli');
+    else if (c.fertility <= 25) out.push('bitki örtüsü cılız, toprak taşlı');
+  }
+  // Şifalı otlar (ormanda; mevsim dışı değilse)
+  if (c.herbRichnessPct != null && !winter && !burnt) {
+    if (c.herbRichnessPct >= 90 && c.moisture >= 40) out.push('ağaçların dibinde yabani otlar ve şifalı bitkiler bol; havada adaçayı ve kekik kokusu');
+    else if (c.herbRichnessPct < 40) out.push('otlar seyrek, bazı yerlerde yolunmuş gibi; birileri buradan ot toplamış');
+  }
+  // Yol ve tarla işi
+  if (c.roadConditionLabel) out.push(`yolun durumu: ${c.roadConditionLabel.toLocaleLowerCase('tr')}`);
+  if (c.ruralWorkNote) out.push(`tarlalarda: ${c.ruralWorkNote.toLocaleLowerCase('tr')}`);
+  // Görülmeyen ama izi kalan hayvanlar (görüş dışında, ~3 km içinde)
+  const dense = c.forestCover >= 60;
+  const seen = dense ? 1.0 : (SIGHT_PX * 0.6) * KM_PER_PX;
+  const near = economy.wildlifeGroups
+    .map((g) => ({ g, d: Math.hypot(g.x - k.x, g.y - k.y) * KM_PER_PX }))
+    .filter(({ g, d }) => g.count > 0 && d > seen && d <= 3)
+    .sort((a, b) => a.d - b.d);
+  const prey = near.find(({ g }) => g.category !== 'predator');
+  const pred = near.find(({ g }) => g.category === 'predator');
+  const legPrey = prey ? legendOf(economy, prey.g.id) : undefined;
+  const legPred = pred ? legendOf(economy, pred.g.id) : undefined;
+  if (prey) out.push(legPrey ? LEGEND_SIGN[legPrey.kind] : `yerde taze hayvan izleri ve dışkı var (${prey.g.name} geçmiş olmalı)`);
+  if (pred) out.push(legPred ? LEGEND_SIGN[legPred.kind] : `bir ağacın kabuğunda pençe izleri, yerde iri bir yırtıcının izi (${pred.g.name}); yakınlarda dolaşıyor olabilir`);
+  // Orman yangını ve yanık arazi
+  const fire = economy.nature?.wildfire;
+  if (fire && fire.until > minutes) {
+    const p = hexToCenter(fire.col, fire.row);
+    const d = Math.hypot(p.x - k.x, p.y - k.y) * KM_PER_PX;
+    const dir = directionLabel(p.x - k.x, p.y - k.y);
+    if (d <= 1.5) out.push(`${dir} yanda orman yanıyor: alev uğultusu, çatırdayan dallar, göz yakan duman; oraya girmek ölüm demek`);
+    else if (d <= 10) out.push(`${dir} yönünden ağır bir duman kokusu geliyor; gökyüzünün o yanı ${cal.phase === 'night' ? 'kızıl bir ışıkla parlıyor' : 'gri-turuncuya çalmış'}, kül taneleri uçuşuyor`);
+  }
+  if (burnt) out.push('burası yakın zamanda yanmış: yer kül ve kömür, kararmış gövdeler dikiliyor, ne kuş sesi var ne av; ot ve yiyecek bulmak çok zor');
+  // Görülmeyen bir kampın etkisi: iz ve koku, adı yok
+  const camp = c.nearbyCampInfluence;
+  if (camp && camp.distanceKm <= 3 && !k.knownCamps.has(camp.campId)) out.push('rüzgârda keskin, pis bir koku; yerde küçük çıplak ayak izleri ve kemirilmiş kemikler');
+  // Tehlike hissi (kaynağı söylenmez)
+  if (c.danger >= 60) out.push('etraf tekinsiz: kuşlar susmuş, sanki bir şey pusuda');
+  else if (c.danger >= 40) out.push('tedirgin edici bir sessizlik var');
+  // Duyulan su (görüş dışında da)
+  const h = pixelToHex(k.x, k.y);
+  if (h && c.terrain !== 'river' && c.terrain !== 'lake' && c.terrain !== 'sea') {
+    let best: { d: number; t: string; x: number; y: number } | null = null;
+    for (let row = h.row - 2; row <= h.row + 2; row++) {
+      for (let col = h.col - 2; col <= h.col + 2; col++) {
+        const n = env.cells.get(hexKey(col, row));
+        if (!n || (n.terrain !== 'river' && n.terrain !== 'lake' && n.terrain !== 'sea')) continue;
+        const p = hexToCenter(col, row);
+        const d = Math.hypot(p.x - k.x, p.y - k.y);
+        if (!best || d < best.d) best = { d, t: n.terrain, x: p.x, y: p.y };
+      }
+    }
+    if (best && km(best.d) <= 4) {
+      const dir = directionLabel(best.x - k.x, best.y - k.y);
+      out.push(best.t === 'river' ? `${dir} yönünden akan su sesi geliyor` : best.t === 'sea' ? `${dir} yönünden dalga sesi ve tuz kokusu geliyor` : `${dir} yönünden serin, nemli bir esinti geliyor; orada durgun bir su olmalı`);
+    }
+  }
+  if (!out.length) return [];
+  return [`ÇEVRENİN HİSSİ (karakterin gördüğü, duyduğu, kokladığı; anlatıya katabilirsin, her tur hepsini sayma): ${out.join('; ')}.`];
+}
+
+/**
+ * Havanın bedene ve yürüyüşe etkisi: motor yağmurda yavaşlatıp yoruyor, kışın ve gece
+ * üşütüyor, yaz öğlesi susatıyor. Anlatıcı bunu bilsin ki "rahat bir yürüyüş" anlatmasın.
+ */
+function weatherFeel(w: string, season: string, phase: string, inTown: boolean): string {
+  const out: string[] = [];
+  if (w === 'storm') out.push('rüzgâr yüzü kamçılıyor, yağmur pelerinden içeri işliyor; yol çamur, adımlar ağır ve insan çabuk yoruluyor');
+  else if (w === 'rain') out.push('yağmur giysileri ıslatıyor, toprak kayganlaşmış; yürüyüş yavaşlıyor, ıslaklık yoruyor');
+  else if (w === 'snow') out.push(inTown ? 'kar sokakları örtmüş, ayaz kemiğe işliyor' : 'kar her yeri örtmüş, her adımda bata çıka ilerleniyor; nefes buhar oluyor, ayaz kemiğe işliyor; karda izler apaçık kalıyor');
+  if (w !== 'snow' && season === 'winter') out.push('hava dondurucu; ateşsiz ve sıcak giysisiz uzun durulmaz');
+  else if (w === 'clear' && season === 'summer' && phase === 'day') out.push('güneş yakıyor; açıkta yürüyen çabuk susar');
+  else if (phase === 'night' && season !== 'summer' && w !== 'snow') out.push('gece serin, açıkta üşütür');
+  return out.length ? ` Hissi: ${out.join('; ')}.` : '';
+}
+
 export interface BriefInput {
   k: PlayerKnowledge;
   economy: WorldEconomyState;
@@ -70,8 +187,9 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   const cal = getGameCalendar(minutes);
   const weather = WEATHER_META[economy.weather];
   lines.push('Ortak Dil: herkes konuşur, goblinler kırık dökük.');
-  lines.push(`ZAMAN: ${cal.year}. Yıl, ${cal.day}. Gün, saat ${cal.formattedTime} (${cal.phaseLabel.toLocaleLowerCase('tr')}), ${cal.seasonLabel.toLocaleLowerCase('tr')}.`);
-  lines.push(`HAVA: ${weather.label}.`);
+  lines.push(WORLD_LORE);
+  lines.push(`ZAMAN: ${yearLabel(cal.year)}, ${cal.day}. Gün, saat ${cal.formattedTime} (${cal.phaseLabel.toLocaleLowerCase('tr')}), ${cal.seasonLabel.toLocaleLowerCase('tr')}.`);
+  lines.push(`HAVA: ${weather.label}.${weatherFeel(economy.weather, cal.season, cal.phase, Boolean(k.currentSettlement))}`);
 
   // Konum
   const hex = pixelToHex(k.x, k.y);
@@ -114,6 +232,8 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     }
   }
 
+  if (cell) for (const l of cellSenses(env, cell, economy, k, minutes)) lines.push(l);
+
   // Görülen canlılar
   const wildSight = dense ? 1.0 / KM_PER_PX : sightPx * 0.6;
   const animals = economy.wildlifeGroups
@@ -123,6 +243,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     .slice(0, 4)
     .map(({ g, d }) => `${g.name} (${countWords(g.count)}, ${directionLabel(g.x - k.x, g.y - k.y)}, ~${fmtKm(km(d))}${g.category === 'predator' ? ', yırtıcı' : ''})`);
   lines.push(`GÖRÜNEN CANLILAR: ${animals.length ? animals.join('; ') : 'yok'}.`);
+  for (const l of describeRoadTraffic(k, economy, zones, minutes, dense ? HEX_WIDTH * 1.2 : SIGHT_PX, Boolean(cell?.roadConditionLabel || cell?.terrain === 'road'))) lines.push(l);
 
   // Görüş alanındaki goblin kampları (yalnızca bilinenler)
   const camps = economy.goblinCamps
@@ -148,8 +269,32 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     .map((s) => (s.here ? `${s.name} (buradasın)` : `${s.name} (${s.dir}, kuş uçuşu ~${fmtKm(s.d)})`));
   if (known.length) lines.push(`BİLDİĞİN YERLEŞİMLER: ${known.join('; ')}.`);
 
+  // Yakındaki yerleşimlerin yabancıya bakışı: yerliler bilir, kimse buna aykırı söz vermez
+  if (!k.currentSettlement) {
+    const near = zones
+      .filter((z) => z.city)
+      .map((z) => {
+        const c = getZoneCenter(z);
+        return { sid: z.city!.id as SettlementId, d: Math.hypot(c.x - k.x, c.y - k.y) };
+      })
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 2)
+      .map((x) => strangerLore(x.sid))
+      .filter(Boolean);
+    if (near.length) {
+      lines.push(
+        `YAKINDAKİ YERLEŞİMLERİN YABANCIYA BAKIŞI (bölgenin yerlileri bunu bilir, karakter bilmeyebilir; kişiler buna aykırı söz vermez, kapıdan kolayca girileceğini vaat etmez): ${near.join(' | ')}`
+      );
+    }
+  }
+
+  // Bir yerleşimin çevresindeysen fark edilen işaretler (iz, işaret, ses, duman)
+  for (const l of describeApproach(k, zones)) lines.push(l);
+
+  if (k.currentSettlement && SETTLEMENT_LORE[k.currentSettlement]) lines.push(`YERLİLERİN BİLDİĞİ: ${SETTLEMENT_LORE[k.currentSettlement]}`);
   for (const l of describeTown(k, economy, minutes)) lines.push(l);
   if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
+  for (const l of describeCommunal(economy, k.currentSettlement)) lines.push(l);
   for (const l of describeBoard(k, economy)) lines.push(l);
   for (const l of describeGuild(k, economy, minutes)) lines.push(l);
   for (const l of describePlayerQuests(economy, minutes, k)) lines.push(l);
@@ -159,6 +304,8 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   if (encounter) lines.push(describeEncounter(encounter));
   const patrolSid = encounter?.kind === 'patrol' ? patrolProfile(encounter.label)?.sid ?? null : null;
   for (const l of describeSceneRelations(k, patrolSid)) lines.push(l);
+  for (const l of describeMinds({ k, economy, zones, character, minutes })) lines.push(l);
+  for (const l of describeCustody(economy, minutes)) lines.push(l);
 
   if (k.travel) {
     const m = travelMinutesLeft(k.travel);
@@ -170,6 +317,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
   lines.push(describeCharacter(character));
   for (const l of describeProperty(character, k, minutes)) lines.push(l);
   for (const l of describeProgress(character, k, economy, minutes)) lines.push(l);
+  for (const l of describeSecrets(character, k.currentSettlement)) lines.push(l);
   lines.push('KARAKTERİN BİLDİKLERİ:');
   for (const b of character.background) lines.push(`- ${b}`);
 

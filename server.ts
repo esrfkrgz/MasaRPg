@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type, type Content, type Schema } from '@google/genai';
 
@@ -235,6 +236,41 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   return { status: 500, message: `Gemini hatası: ${msg}` };
 }
 
+// Üretim modunda yerel anlatıcı (Ollama) için: /ollama/... isteklerini 127.0.0.1:11434'e aktarır.
+// (Geliştirme modunda aynı işi vite.config.ts içindeki proxy yapar.)
+function attachProdOllamaProxy(app: express.Express) {
+  app.use('/ollama', (req, res) => {
+    const targetPath = req.url && req.url.startsWith('/') ? req.url : `/${req.url ?? ''}`;
+    const proxyReq = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: 11434,
+        path: targetPath,
+        method: req.method,
+        headers: { ...req.headers, host: '127.0.0.1:11434' },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode ?? 200, proxyRes.headers);
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on('error', () => {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (targetPath.startsWith('/api/tags')) {
+        res.status(200).end(JSON.stringify({ models: [], offline: true }));
+      } else {
+        res.status(503).end(JSON.stringify({ error: "Ollama'ya bağlanılamadı (127.0.0.1:11434)." }));
+      }
+    });
+    req.on('aborted', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  });
+}
+
 function attachProdSaves(app: express.Express) {
   const SAVE_ROOT = path.resolve(import.meta.dirname, 'kayitlar');
   const SAVE_DIRS = { oto: 'otomatik', el: 'manuel' } as const;
@@ -442,6 +478,7 @@ async function main() {
     app.use(vite.middlewares);
   } else {
     attachProdSaves(app);
+    attachProdOllamaProxy(app);
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {

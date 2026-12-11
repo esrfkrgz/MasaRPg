@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Encounter } from './narrator/combat';
 import { PortraitModal, type PortraitPerson } from './PortraitView';
@@ -168,7 +168,7 @@ function SpeakerCard({ now }: { now: number }) {
   );
 }
 
-export function ScenePortraits({ now }: { now: number }) {
+export function ScenePortraits({ now, op = 0.9 }: { now: number; op?: number }) {
   useSceneVersion();
   // Karşılaşma motorda tutulur; anlatıcı oturumu her değiştiğinde yeniden okunur
   useNarratorSession();
@@ -177,24 +177,50 @@ export function ScenePortraits({ now }: { now: number }) {
   const speaking = !!s && now - s.at <= SPEAKER_TTL_MIN;
   const groups = encounter ? creatureGroups(encounter) : [];
   if (!speaking && !groups.length) return null;
-  return (
-    <div className="shrink-0 mb-1.5 flex items-end gap-2 rounded-lg border border-white/10 bg-[rgba(18,22,27,var(--anl-op,0.9))] p-1.5">
-      {speaking && <SpeakerCard now={now} />}
-      {groups.length > 0 && (
-        <div className={`flex items-end gap-1.5 ${speaking ? 'border-l border-white/10 pl-2' : 'flex-1'}`}>
-          {!speaking && encounter && (
-            <div className="mr-auto min-w-0 self-start pr-1">
-              <div className={`text-[9px] uppercase tracking-wider ${encounter.hostile ? 'text-rose-300/80' : 'text-sky-300/80'}`}>
-                {encounter.hostile ? (encounter.fighting ? `Dövüş · ${encounter.round}. tur` : 'Tehlike') : 'Karşılaşma'}
-              </div>
-              <div className="line-clamp-3 text-[10.5px] leading-snug text-slate-300">{cap(encounter.label)}</div>
+
+  const cardBackground = `rgba(18, 22, 27, ${op})`;
+  const cardBorder = op < 0.4 ? 'rgba(0, 0, 0, 0)' : 'rgba(255, 255, 255, 0.1)';
+  const cardTextShadow = op < 0.4 ? '0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9)' : undefined;
+
+  const cards: React.ReactNode[] = [];
+  if (speaking) {
+    cards.push(
+      <div
+        key="speaker"
+        className="shrink-0 rounded-lg border p-1.5"
+        style={{ backgroundColor: cardBackground, borderColor: cardBorder, ...(cardTextShadow ? { textShadow: cardTextShadow } : {}) }}
+      >
+        <SpeakerCard now={now} />
+      </div>
+    );
+  }
+  if (groups.length > 0) {
+    cards.push(
+      <div
+        key="encounter"
+        className="shrink-0 rounded-lg border p-1.5"
+        style={{ backgroundColor: cardBackground, borderColor: cardBorder, ...(cardTextShadow ? { textShadow: cardTextShadow } : {}) }}
+      >
+        {!speaking && encounter && (
+          <div className="mr-auto min-w-0 self-start pr-1">
+            <div className={`text-[9px] uppercase tracking-wider ${encounter.hostile ? 'text-rose-300/80' : 'text-sky-300/80'}`}>
+              {encounter.hostile ? (encounter.fighting ? `Dövüş · ${encounter.round}. tur` : 'Tehlike') : 'Karşılaşma'}
             </div>
-          )}
+            <div className="line-clamp-3 text-[10.5px] leading-snug text-slate-300">{cap(encounter.label)}</div>
+          </div>
+        )}
+        <div className={`flex items-end gap-1.5 ${speaking ? 'border-l border-white/10 pl-2' : ''}`}>
           {groups.slice(0, 3).map((g) => (
             <CreatureCard key={g.key} g={g} enc={encounter!} />
           ))}
         </div>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ position: 'absolute', right: 'calc(var(--ov-r, 0px) + 12px)', bottom: 'calc(var(--ov-b, 0px) + 12px)', width: 340, zIndex: 30, display: 'flex', flexDirection: 'column-reverse', gap: 8 }}>
+      {cards}
     </div>
   );
 }

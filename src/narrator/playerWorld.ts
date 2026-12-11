@@ -138,6 +138,7 @@ export function announceTitle(t: TitleDef, w: WorldCtx): string {
       actor: w.character.name,
       what: t.label,
       lifeDays: 60,
+      rep: t.fear ? -3 : 3,
     });
     prog(w.character).marks.push({ sid, text: t.fear ? `${getSettlementName(sid)} halkı "${t.label}" adını fısıltıyla anıyor` : `${getSettlementName(sid)} ozanları "${t.label}" türküsünü söylüyor`, price: t.price ?? 0, at: w.minutes });
   }
@@ -209,6 +210,7 @@ export function applyDeedsToWorld(deeds: Deed[], w: WorldCtx): string[] {
       actor: actorLabel(w.character, w.economy, near.sid),
       what: DEED_RUMOR[pick],
       lifeDays: DEED_REP[pick] <= -5 ? 30 : 15,
+      rep: d,
     });
     notes.push(`TANIKLAR: ${DEED_LABEL[pick]} görüldü; ${getSettlementName(near.sid)} ahalisi bunu konuşacak.`);
   }
@@ -310,6 +312,7 @@ export function afterCombat(e: Encounter, won: boolean, w: WorldCtx): AfterComba
           place: camp.name,
           actor: actorLabel(c, economy, camp.nearestCityId),
           lifeDays: 30,
+          rep: Math.min(12, freed * 2),
         });
         notes.push(...gainXp(c, freed * 15, 'esirleri kurtarmak'));
       }
@@ -342,6 +345,7 @@ export function afterCombat(e: Encounter, won: boolean, w: WorldCtx): AfterComba
         place: camp?.regionLabel ?? getSettlementName(near.sid),
         actor: actorLabel(c, economy, near.sid),
         lifeDays: 20,
+        rep: Math.min(6, goblins),
       });
       const rn = shiftReputation(economy, near.sid, Math.min(6, goblins));
       if (rn) notes.push(rn);
@@ -358,6 +362,7 @@ export function afterCombat(e: Encounter, won: boolean, w: WorldCtx): AfterComba
         actor: actorLabel(c, economy, near.sid),
         what: `${dead.length > 1 ? `${dead.length} ${what}` : `bir ${what}`} öldürmüş`,
         lifeDays: 15,
+        rep: what === 'ayı' ? 4 : 2,
       });
       const rn = shiftReputation(economy, near.sid, what === 'ayı' ? 4 : 2);
       if (rn) notes.push(rn);
@@ -413,7 +418,7 @@ function defeatAftermath(e: Encounter, w: WorldCtx): AfterCombat {
       (city?.landmarks.find((l) => l.id === 'tavern')?.id as LandmarkId | undefined);
     if (lm) setPlaceState({ sid: near.sid, id: lm });
     c.hp = Math.max(c.hp, 3);
-    const lost = e.kind === 'goblin' ? robbedPurse(c, camp) : '';
+    const lost = e.kind === 'goblin' || e.kind === 'kisi' ? robbedPurse(c, camp) : '';
     return {
       notes: [
         `BULUNDUN: Yoldan geçen biri seni baygın buldu ve ${getSettlementName(near.sid)} yerleşimine taşıdı. ${lm === 'infirmary' ? 'Şifahanede' : 'Handa'} bir yatakta uyandın; yaraların sarılmış (can ${c.hp}/${c.maxHp}). Eşyaların yanında.${lost}`,
@@ -422,7 +427,9 @@ function defeatAftermath(e: Encounter, w: WorldCtx): AfterCombat {
     };
   }
   // Ölü sanıldın: eşyaların üzerinde kalır; goblinler yalnızca kesene el atmış olabilir
-  const lost = e.kind === 'goblin' ? robbedPurse(c, camp) : '';
+  const lost = e.kind === 'goblin' || e.kind === 'kisi' ? robbedPurse(c, camp) : '';
+  if (e.kind === 'kisi')
+    return { notes: [`Seni yere serip bıraktılar; uyandığında saatler geçmişti, her yerin ağrıyor. Eşyaların üzerinde.${lost}`], minutes: 180 };
   return {
     notes: [
       e.kind === 'goblin'

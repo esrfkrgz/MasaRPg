@@ -1,4 +1,7 @@
 import { isAdultMode } from './adultMode';
+import { skillCheck } from './skills';
+import { formatMoney } from './items';
+import type { PlayerCharacter } from './character';
 import { addMemory, memoryLine } from './personalMemory';
 import { adultPersonNote } from './adultContent';
 import type { SettlementId, WorldEconomyState } from '../economySimulation';
@@ -16,6 +19,8 @@ import type { InstantResult } from './actions';
 import { candidateLine, candidatesHere, findCompanion, getParty, isInParty, residentCompanion, type InviteTarget } from './party';
 import { RESIDENTS } from '../residents';
 import { resolveFootstepSurface, soundEngine } from '../soundEngine';
+import { raceOf, speechStyle } from './speech';
+import { checkEntry, describeStranger, placeNeed, reviewStatus, standingIn, type Companionish } from '../strangers';
 
 /**
  * Yerleşimde dolaşmak ve kişilerle konuşmak.
@@ -45,6 +50,13 @@ function placesOf(sid: SettlementId): CityLandmark[] {
 function entryPlace(sid: SettlementId): LandmarkId | null {
   const ls = placesOf(sid);
   return (ls.find((l) => l.id === 'walls') ?? ls.find((l) => l.id === 'streets') ?? ls[0])?.id ?? null;
+}
+
+/** Partideki yoldaşlar, yabancı kuralları için (kefil / sürgün) */
+export function partyList(): Companionish[] {
+  return Object.values(getParty().companions)
+    .filter((c) => c.status === 'partide')
+    .map((c) => ({ id: c.id, name: c.name, homeSid: c.home.road ? undefined : c.home.sid }));
 }
 
 /** Kayıt için: kişiyle son konuşma anları */
@@ -190,12 +202,16 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
   lines.push('');
   lines.push(`YERLEŞİM: ${city.name} (${city.type}, ~${city.population.toLocaleString('tr-TR')} nüfus).`);
   lines.push(`BULUNDUĞUN MEKÂN: ${here.name} (${here.subtitle}). ${here.description}`);
+  const lost = reviewStatus(economy, sid, partyList());
+  if (lost) lines.push(lost.trim());
+  const standing = standingIn(economy, sid, partyList()).value;
   lines.push(
     `GİDİLEBİLECEK MEKÂNLAR ("mekan" eylemiyle, "yer" alanına kimliği yaz): ${placesOf(sid)
       .filter((l) => l.id !== lm)
-      .map((l) => `${l.id} = ${l.name}`)
+      .map((l) => `${l.id} = ${l.name}${standing < placeNeed(sid, l.id) ? ' (sana kapalı)' : ''}`)
       .join('; ')}.`
   );
+  for (const l of describeStranger(economy, sid, lm === entryPlace(sid), partyList())) lines.push(l);
 
   for (const l of describeCityState(economy, sid)) lines.push(l);
 
@@ -233,6 +249,7 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
       parts.push(`${p.occupation}, ${p.age} yaş${p.kin ? `, ${p.kin}` : ''}`);
       parts.push(`görünüşü ve ünü: ${p.publicImage.length > 180 ? `${p.publicImage.slice(0, 177)}…` : p.publicImage}`);
       parts.push(`mizacı: ${p.traits.join(', ')}`);
+      if (raceOf(p.kin) !== 'insan') parts.push(`konuşma tarzı: ${speechStyle(raceOf(p.kin))}`);
       if (n) {
         parts.push(`ruh hâli: ${moodLabel(n.mood).label.toLocaleLowerCase('tr')}`);
         parts.push(`sana karşı: ${trustWord(n.trust)}`);
@@ -298,6 +315,14 @@ export function describeCityState(economy: WorldEconomyState, sid: SettlementId)
   const parts: string[] = [];
   for (const c of s.crises ?? []) if (CRISIS_TEXT[c.kind]) parts.push(CRISIS_TEXT[c.kind]);
   if (s.festival) parts.push(`${s.festival.name} şenliği sürüyor: müzik, süslü sokaklar, kalabalık`);
+  const refs = (economy.refugees ?? []).filter((r) => r.to === sid && r.count > 0);
+  if (refs.length) {
+    const n = refs.reduce((a, r) => a + r.count, 0);
+    parts.push(
+      `${refs.map((r) => getSettlementName(r.from)).join(' ve ')} tarafından goblin korkusuyla kaçmış ${n > 30 ? 'kalabalık bir' : 'birkaç aile'} köylü sığınmış: bohçalarıyla duvar diplerinde, ahırlarda yatıyorlar; içlerinden biri gördüklerini anlatmaya hazır, yardım bekliyorlar`
+    );
+  }
+  if ((s.crimeRate ?? 0) >= 45 || s.crises?.some((c) => c.kind === 'crime_wave')) parts.push('kalabalıkta kesesine sahip çıkan çok; yankesiciler iş başında, muhafızlar sık dolaşıyor');
   const unrest = s.unrest ?? 0;
   if (unrest > 60 && !s.crises?.some((c) => c.kind === 'riot')) parts.push('halk çok huzursuz, her köşede öfkeli konuşmalar');
   else if (unrest > 35) parts.push('halk arasında homurtu var');
@@ -347,8 +372,41 @@ export function matchPlace(k: PlayerKnowledge, text: string): LandmarkId | null 
   return null;
 }
 
+/**
+ * Kapı: kapısı olan yerleşime girip henüz sorgulanmamış oyuncu bir hizmet (pazar, iş, lonca, görev…)
+ * isterse önce sorgulanır. Çevrilirse `blocked` döner; geçerse sorgu metni `note` olarak döner.
+ */
+export function admitAtGate(k: PlayerKnowledge, economy: WorldEconomyState): { blocked: InstantResult | null; note: string } {
+  const sid = k.currentSettlement;
+  const lm = getPlace(k);
+  if (!sid || !lm) return { blocked: null, note: '' };
+  const entry = entryPlace(sid);
+  const name = placesOf(sid).find((l) => l.id === lm)?.name ?? lm;
+  const gate = checkEntry(economy, sid, lm, name, lm === entry, partyList());
+  if (!gate.ok) return { blocked: { minutes: gate.minutes, text: gate.text }, note: '' };
+  return { blocked: null, note: gate.text.trim() };
+}
+
+/**
+ * Kalabalık yerde (pazar, meyhane, liman, kervansaray) yankesici: şehrin suç oranı ve
+ * hırsızlık dalgası ihtimali artırır. Sezgi zarıyla fark edilir.
+ */
+function pickpocket(economy: WorldEconomyState, sid: SettlementId, lm: string, c: PlayerCharacter): { text: string; log: { text: string; success: boolean } } | null {
+  if (!/market|tavern|harbor|caravanyard|streets|slavemarket/.test(lm) || (c.money ?? 0) < 20) return null;
+  const s = economy.settlements[sid];
+  if (!s) return null;
+  const wave = (s.crises ?? []).some((x) => x.kind === 'crime_wave');
+  const p = ((s.crimeRate ?? 0) / 100) * 0.2 + (wave ? 0.15 : 0) + (s.festival ? 0.05 : 0);
+  if (Math.random() >= p) return null;
+  const chk = skillCheck(c, null, 'sezgi', wave ? 14 : 12, economy.lastSimMinutes ?? 0, { label: 'Yankesici', words: ['Fark etti', 'Kaçırdı'] });
+  if (chk.ok) return { text: 'YANKESİCİ: kalabalıkta biri omzuna sürtünüp geçerken kesene uzanan bir eli yakaladın; sıska bir oğlan elini kurtarıp insanların arasında kayboldu. Kesen yerinde.', log: chk.log };
+  const lost = Math.max(5, Math.round(c.money * (0.1 + Math.random() * 0.15)));
+  c.money -= lost;
+  return { text: `YANKESİCİ: kalabalıkta biri sana çarpıp özür diledi; az sonra kesenin hafiflediğini fark ettin. ${formatMoney(lost)} gitmiş, hırsız çoktan kaybolmuş.${wave ? ' Bu şehirde son günlerde hırsızlık almış yürümüş.' : ''}`, log: chk.log };
+}
+
 /** Yerleşim içinde başka bir mekâna yürü. */
-export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: string): InstantResult {
+export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: string, character?: PlayerCharacter): InstantResult {
   const sid = k.currentSettlement;
   const cur = getPlace(k);
   if (!sid || !cur) return { minutes: 0, text: 'MEKÂN: Bir yerleşimin içinde değilsin; burada gidilecek bir mekân yok.' };
@@ -362,6 +420,8 @@ export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: 
     return { minutes: 0, text: `MEKÂN: "${want}" diye bir yer yok. Gidilebilecek yerler: ${ls.map((l) => l.name).join(', ')}.` };
   }
   if (target.id === cur) return { minutes: 0, text: `MEKÂN: Zaten ${target.name} içindesin.` };
+  const gate = checkEntry(economy, sid, target.id, target.name, cur === entryPlace(sid), partyList());
+  if (!gate.ok) return { minutes: gate.minutes, text: gate.text };
   place = { sid, id: target.id };
   const destSurface = resolveFootstepSurface({ settlementId: sid, landmarkId: target.id, weather: economy.weather });
   soundEngine.playFootstep('cobble', { volume: 0.42 });
@@ -371,11 +431,13 @@ export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: 
   const minutes = pop > 8000 ? 15 : pop > 3000 ? 10 : 5;
   const people = peopleHere(economy, sid, target.id);
   const faces = people.map((p) => (k.met.has(p.id) ? p.name : `bir ${p.occupation.toLocaleLowerCase('tr')}`));
+  const pick = character ? pickpocket(economy, sid, target.id, character) : null;
   return {
-    minutes,
-    text: `MEKÂN: ${minutes} dakika yürüyüp ${target.name} içine geldin. ${target.description}${
+    minutes: minutes + gate.minutes,
+    text: `${gate.text}MEKÂN: ${minutes} dakika yürüyüp ${target.name} içine geldin. ${target.description}${
       faces.length ? ` Burada göze çarpanlar: ${faces.join(', ')}.` : ''
-    }`,
+    }${pick ? ` ${pick.text}` : ''}`,
+    ...(pick ? { diceLog: pick.log } : {}),
   };
 }
 

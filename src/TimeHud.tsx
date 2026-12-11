@@ -1,3 +1,4 @@
+import { START_YEAR_YS } from './lore';
 import { Moon, Pause, Play, Sun, Sunrise, Sunset } from 'lucide-react';
 import type { WeatherId } from './economySimulation';
 import { GameCalendarState, GameSpeed } from './gameTime';
@@ -53,13 +54,13 @@ export function TimeHud({
 
   return (
     <div
-      className={`flex items-center gap-2 rounded-lg bg-[#12161b]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 text-xs text-slate-100 shadow-lg ${className}`}
+      className={`flex items-center gap-2 rounded-lg bg-[#12161b]/88 border border-white/15 px-3 py-1.5 text-xs text-slate-100 shadow-lg ${className}`}
     >
       {/* Calendar & Clock Metadata (unboxed text with typographic separators, tabular numerals) */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
         <PhaseIcon className={`w-3.5 h-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
         <span className="font-mono tabular-nums font-medium text-slate-100">
-          {calendar.year}. Yıl
+          {START_YEAR_YS + calendar.year} Y.S.
         </span>
         <span aria-hidden="true" className="text-slate-500">
           ·

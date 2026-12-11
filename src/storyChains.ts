@@ -32,6 +32,8 @@ export interface StoryChainState {
 
 /** Hikâyenin bir kaç günde değil, mevsimler boyunca açılması için aşamalar arası en kısa süre. */
 const MIN_GAP_DAYS = 90;
+/** Oyuncu yerleşimle ilgiliyken aşamalar arası en kısa süre */
+const INVOLVED_GAP_DAYS = 30;
 
 export interface ChainContext {
   rand: () => number;
@@ -53,17 +55,20 @@ export function stepStoryChains(state: WorldEconomyState, now: number, cal: Game
     const next = def.stages[cs.stage + 1];
     if (!next) continue;
 
+    // Oyuncu bu yerleşimi tanıyorsa (kapıdan geçti ya da adı duyuldu) hikâye onun gözünün önünde açılır:
+    // aşamalar daha sık gelir ve ilk aşamanın işi de ona teklif edilir.
+    const involved = state.strangerStatus?.[def.settlementId] !== undefined || Math.abs(state.reputation?.[def.settlementId] ?? 0) >= 10;
     // Aşamayı hızlandıracak işi teklif et (aynı iş açıkken ya da beklemedeyken tekrar açılmaz)
     if (next.quest && (cs.questCooldownUntil ?? 0) <= now) {
       const key = `zincir:${def.id}:${next.id}`;
       const open = (state.npcQuests ?? []).some((q) => q.concernKey === key && (q.status === 'açık' || q.status === 'oyuncuda'));
-      if (!open && cs.stage >= 0) {
+      if (!open && (cs.stage >= 0 || involved)) {
         const q = postStoryQuest(state, next.quest.giverId, next.quest.template, key, now, ctx.rand);
         if (q) cs.questCooldownUntil = q.expiresAt + 30 * DAY;
       }
     }
 
-    if (cs.stage >= 0 && now - (cs.lastStageAt ?? 0) < MIN_GAP_DAYS * DAY) continue;
+    if (cs.stage >= 0 && now - (cs.lastStageAt ?? 0) < (involved ? INVOLVED_GAP_DAYS : MIN_GAP_DAYS) * DAY) continue;
     const w = chainWorld(state, def, now, cal, ctx);
     if (ctx.rand() >= next.chance(w) * 0.6) continue;
     enterStage(state, def, cs, w, now);

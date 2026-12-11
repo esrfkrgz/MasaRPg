@@ -8,6 +8,7 @@ import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, ty
 import { getPlace, peopleHere } from './town';
 import { addSkillXp, healWounds, priceFactor, skillCheck } from './skills';
 import { soundEngine } from '../soundEngine';
+import { addOwed, communalPolicy, dutyHours, isCommonShare, owedIn, payDuty, sharesAllowed } from './communal';
 
 /**
  * Ticaret: alım, satım ve gündelik iş.
@@ -109,10 +110,11 @@ export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c
   if (!sid || !lm) return [];
   const lines: string[] = [];
   const goods = sellsHere(sid, lm, economy);
+  const com = communalPolicy(sid);
   if (goods.length) {
     lines.push(
       `BURADA SATILANLAR ("al" eylemiyle; fiyatları motor belirler, başka fiyat söyleme): ${goods
-        .map((i) => `${i.name} ${formatMoney(Math.round(buyPrice(economy, sid, i) * priceFactor(c, sid, false)))}${supplyOf(economy, sid, i) === 'kit' ? ' (az kalmış)' : supplyOf(economy, sid, i) === 'yok' ? ' (el altından, karaborsa)' : ''}`)
+        .map((i) => com && isCommonShare(i) ? `${i.name} (ortak ambardan, parasız; görev karşılığı)` : `${i.name} ${formatMoney(Math.round(buyPrice(economy, sid, i) * priceFactor(c, sid, false)))}${supplyOf(economy, sid, i) === 'kit' ? ' (az kalmış)' : supplyOf(economy, sid, i) === 'yok' ? ' (el altından, karaborsa)' : ''}`)
         .join('; ')}.`
     );
     const missing = ITEMS.filter((i) => !i.noBuy && (SELLS[lm] ?? []).includes(i.kind) && supplyOf(economy, sid, i) === 'yok' && !goods.includes(i));
@@ -125,6 +127,12 @@ export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c
     }
   }
   if (!goods.length && SELLS[lm] && crisesOf(economy, sid).has('riot')) lines.push('PAZAR KAPALI: isyan yüzünden tezgâhlar kapatılmış, kepenkler inik.');
+  if (com) {
+    lines.push(
+      `GÖREV: burada gündelik iş "görev"dir ("calis" eylemi): önce ambar borcun düşer, emeğin karşılığının yalnızca küçük bir kısmı (~${formatMoney(Math.max(1, Math.round(wagePerHour(c, economy, sid) * com.wageShare)))}/saat) dış ticaret için para olarak verilir (odun taşımak, kanal temizlemek, şifahanede yardım).`
+    );
+    return lines;
+  }
   lines.push(
     `İŞ: yerleşimde gündelik iş bulunabilir ("calis" eylemi, saat başı ~${formatMoney(wagePerHour(c, economy, sid))}; yük taşımak, temizlik, ayak işleri).`
   );
@@ -229,6 +237,25 @@ export function resolveBuy(
     return { minutes: 1, text: `ALIŞVERİŞ (motor): Burada "${want}" satılmıyor. Satılanlar: ${goods.map((i) => i.name).join(', ')}.` };
   }
   const n = Math.max(1, Math.min(10, Math.round(count || 1)));
+  // Ortak geçim: temel yiyecek ve içecek ambardan parasız, görev karşılığı
+  const com = communalPolicy(sid);
+  if (com && isCommonShare(item)) {
+    const allowed = sharesAllowed(economy, sid, com, n);
+    if (allowed <= 0) {
+      return { minutes: 2, text: `ORTAK AMBAR (motor): Ambar bekçisi sana pay vermedi; önce birikmiş görevini yapmanı istiyor (görev borcun: ${dutyHours(owedIn(economy, sid))}). "calis" ile görev yapınca yeniden pay alabilirsin.` };
+    }
+    const storedC = !item.service && !item.ac && !item.wear;
+    const fitC = storedC ? Math.min(allowed, Math.max(0, carryLimit(c) - c.inventory.length)) : allowed;
+    if (fitC <= 0) return { minutes: 1, text: `ORTAK AMBAR (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Payını hemen yiyebilir ya da önce bir şey bırakabilirsin.` };
+    moveStock(economy, sid, item, -fitC);
+    addOwed(economy, sid, fitC * com.dutyPerShare);
+    const doneC: string[] = [];
+    for (let i = 0; i < fitC; i++) doneC.push(applyItem(c, item, now, sid));
+    return {
+      minutes: 3,
+      text: `ORTAK AMBAR (motor): ${com.store} payını verdi: ${fitC > 1 ? `${fitC} × ` : ''}${item.name}. Para istenmedi; karşılığında ${dutyHours(fitC * com.dutyPerShare)} görev yazıldı (toplam görev borcun: ${dutyHours(owedIn(economy, sid))}).${fitC < n ? ` İstediğinin hepsini vermediler (${fitC < allowed ? 'taşıyamazdın' : 'önce görevini yapmalısın'}).` : ''} ${[...new Set(doneC)].join('; ')}.`,
+    };
+  }
   let factor = sellerFactor(economy, sid, lm, kisi);
   const h = bargain ? haggle(c, now) : null;
   if (h) factor += h.factor;
@@ -323,7 +350,9 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   if (!k.currentSettlement) return { minutes: 0, text: 'İŞ (motor): Burada iş verecek kimse yok; bir yerleşimde olmalısın.' };
   const m = Math.max(60, Math.min(8 * 60, Math.round((minutes || 240) / 60) * 60));
   const hours = m / 60;
-  const pay = wagePerHour(c, economy, k.currentSettlement) * hours;
+  const com = communalPolicy(k.currentSettlement);
+  const pay = Math.round(wagePerHour(c, economy, k.currentSettlement) * hours * (com ? com.wageShare : 1));
+  const duty = com && economy ? payDuty(economy, k.currentSettlement, m) : 0;
   c.money += pay;
   c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + hours * 6);
   // Mekâna göre iş biraz zanaat öğretir (en çok 3. düzeye kadar)
@@ -336,6 +365,6 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   }
   return {
     minutes: m,
-    text: `İŞ (motor): ${hours} saat gündelik işte çalıştın (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'}) ve ${formatMoney(pay)} kazandın. Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,
+    text: `${com ? 'GÖREV' : 'İŞ'} (motor): ${hours} saat ${com ? 'görev yaptın' : 'gündelik işte çalıştın'} (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'})${com ? `. Emeğin ortaklığa sayıldı${duty > 0 ? `; ambar borcundan ${dutyHours(duty)} düştü (kalan: ${dutyHours(owedIn(economy!, k.currentSettlement))})` : ''}; dış ticaret için eline ${formatMoney(pay)} verildi` : ` ve ${formatMoney(pay)} kazandın`}. Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,
   };
 }

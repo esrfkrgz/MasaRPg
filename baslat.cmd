@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
-title MasaRPg - Gelistirme Sunucusu
+title MasaRPg - Sunucu (hizli surum)
 cd /d "%~dp0"
 
 echo ============================================
@@ -33,13 +33,24 @@ if not exist "node_modules\vite" (
   )
 )
 
+echo [BILGI] Oyun derleniyor (npm run build)... birkac saniye surer.
+call npm run build
+if errorlevel 1 (
+  echo.
+  echo [HATA] Derleme basarisiz oldu.
+  pause
+  exit /b 1
+)
+echo.
+
 echo [BILGI] Sunucu baslatiliyor: http://localhost:3000
 echo [BILGI] Tarayici 6 saniye icinde acilacak. Kapatmak icin bu pencerede Ctrl+C.
 echo.
 
 start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 6; Start-Process 'http://localhost:3000'"
 
-call npm run dev
+set NODE_ENV=production
+call npx tsx server.ts
 
 echo.
 echo [BILGI] Sunucu durdu.

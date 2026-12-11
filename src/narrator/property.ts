@@ -1,3 +1,4 @@
+import { serviceBlock } from '../strangers';
 import type { WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { getSettlementName } from '../settlementPolitics';
@@ -5,7 +6,7 @@ import { WALLED_CITIES, type LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
 import { canCarry, carryLimit, groupInventory, type PlayerCharacter } from './character';
 import { foldText, formatMoney, itemByName } from './items';
-import { getPlace } from './town';
+import { getPlace, partyList } from './town';
 
 /**
  * Eşya bırakmak, han odasında ve satın alınan evde depo.
@@ -231,6 +232,8 @@ export function buyHouse(c: PlayerCharacter, k: PlayerKnowledge, economy: WorldE
   const sid = k.currentSettlement;
   if (!sid) return { minutes: 0, text: 'EV (motor): Ev ancak bir yerleşimde alınır.' };
   if (houseIn(c, sid)) return { minutes: 0, text: `EV (motor): ${getSettlementName(sid)} içinde zaten bir evin var.` };
+  const block = serviceBlock(economy, sid, 'ev', partyList());
+  if (block) return { minutes: 0, text: block };
   const base = HOUSE_PRICE[sid];
   if (!base) return { minutes: 0, text: 'EV (motor): Burada satılık ev yok.' };
   const s = economy.settlements[sid];

@@ -195,6 +195,9 @@ const SILHOUETTES: Record<Race, string> = {
   insan: svgUrl(HEAD),
   elf: svgUrl(HEAD + '<path d="M21 36 8 26l14 16z"/><path d="M43 36l13-10-14 16z"/>'),
   'hayvan-soylu': svgUrl(HEAD + '<path d="M20 30 18 12l10 13z"/><path d="M44 30l2-18-10 13z"/>'),
+  cüce: svgUrl('<ellipse cx="32" cy="44" rx="13" ry="13"/><path d="M19 48c2 14 24 14 26 0l-4 18H23z"/><path d="M6 96c0-18 10-28 26-28s26 10 26 28z"/>'),
+  ork: svgUrl(HEAD + '<path d="M25 46l-2 6 4-2z"/><path d="M39 46l2 6-4-2z"/>'),
+  kuzeyli: svgUrl('<ellipse cx="32" cy="34" rx="13" ry="15"/><path d="M4 94c0-22 12-36 28-36s28 14 28 36z"/>'),
 };
 
 export function silhouetteUrl(race: Race = 'insan'): string {

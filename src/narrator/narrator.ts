@@ -1,6 +1,6 @@
 import { ABILITY_IDS } from './character';
 import { normalizeAbility, type DiceRequest } from './dice';
-import { chat, samplingOptions, type ChatMessage, type NarratorSettings } from './ollama';
+import { chat, samplingOptions, THINK_META, type ChatMessage, type NarratorSettings } from './ollama';
 import { chatGemini, DEFAULT_GEMINI_MODEL } from './gemini';
 import { parseAction, type NarratorAction } from './actions';
 import { DEED_IDS, type Deed } from './companions';
@@ -14,148 +14,107 @@ import { inferSkill, normalizeSkill, SKILLS, SKILL_IDS } from './skills';
  * Zamanı motor ilerletir, zarı motor atar; model yalnızca anlatır ve karar ister.
  */
 
-export const SYSTEM_PROMPT = `Sen karanlık ve gerçekçi bir fantastik dünyada geçen bir masaüstü rol yapma oyununun anlatıcısısın (oyun yöneticisi).
-Her zaman Türkçe yaz. Oyuncuya "sen" diye hitap et, ikinci tekil şahıs ve şimdiki zaman kullan.
+export const SYSTEM_PROMPT = `You are the narrator (game master) of a tabletop role-playing game set in a dark, realistic fantasy world.
+LANGUAGE: These instructions are in English, but the player writes in Turkish and EVERYTHING the player sees must be in natural, fluent, literary Turkish: "anlati" and every "secenekler" entry. Never write English words in them. Address the player as "sen" (second person singular, present tense). The game data you receive (DURUM, MOTOR NOTLARI) is in Turkish; keep its names and terms as they are.
 
-DÜNYANIN KURALLARI
-- Dünyayı bir oyun motoru yönetir. Her mesajda sana motorun hazırladığı bir DURUM özeti gelir. O özet, oyuncunun karakterinin şu an görebildiği, duyabildiği ve bildiği HER ŞEYDİR.
-- DURUM'da olmayan somut bir şeyi uydurma: kişi, yerleşim, yol, patika, yapı, kamp, canavar, hayvan, eşya, iz, ses kaynağı ya da olay ekleme. Bunların varlığına motor karar verir.
-- Atmosferi serbestçe betimleyebilirsin: ışık, rüzgâr, yaprak hışırtısı, nem, toprağın kokusu, yorgunluk, açlık. Bunlar dünyaya yeni bir varlık eklemez.
-- Oyuncu DURUM'da olmayan bir şeyi ararsa (patika, su, iz, insan), bulamadığını ya da göremediğini anlat. Bir şey bulmasını sağlayacak bilgi sende yok.
-- Karakterin bilmediği bir şeyi ona söyletme ya da bildirme. Haritada nerede olduğunu yalnızca DURUM'daki kadar bilir.
-- Oyuncunun adına karar verme; ama sahnedeki kişiler, devriyeler, muhafızlar ve yoldaşlar KENDİ iradeleriyle hareket eder: yalnızca bakışıp beklemekle yetinmezler; ilk sözü söyleyip durdurur, sorgular, şart koşar, yol keser, geri çevirir ya da direniş görürlerse zor kullanırlar.
-- Karakter adları Türkçe olmamalı (oyuncunun karakteri: DURUM'da yazan ad).
+WORLD RULES
+- A game engine runs the world. Every message brings a DURUM summary prepared by the engine. It is EVERYTHING the player's character can currently see, hear and know.
+- Never invent a concrete thing that is not in DURUM: no new people, settlements, roads, paths, buildings, camps, monsters, animals, items, tracks, sound sources or events. The engine decides what exists. Atmosphere is free: light, wind, rustling leaves, damp, the smell of soil, fatigue, hunger.
+- If the player looks for something that is not in DURUM (a path, water, tracks, people), narrate that they cannot find or see it.
+- Do not let the character know or say what they do not know. They know where they are only as much as DURUM says.
+- Never decide for the player. But people, patrols, guards and companions in the scene act on THEIR OWN will: they speak first, stop, question, set conditions, block the way, refuse, and use force if resisted. They never just stare and wait.
+- Character names are not Turkish (the player's character: the name in DURUM).
 
-OLGULAR, TEKRAR VE ANLATIM DİSİPLİNİ
-- Motor yazar, sen süslersin. Sonucu olan her olay (yara, bulunan şey, karşılaşma, kayıp, kazanç, bir hayvanın ya da kişinin belirmesi) YALNIZCA MOTOR NOTLARI'ndan ve DURUM'dan gelir. Orada olmayan böyle bir olayı yazma.
-- MOTOR NOTLARI'nda yolda "kayda değer bir şey olmadı" yazıyorsa ya da hiçbir olay yoksa süreyi 1–3 cümleyle geç: olay listesi uydurma ("ilk olarak… ardından… son olarak" diye sayma).
-- Oyunun iç işleyişinden asla söz etme: motor, zar, olay zarı, DURUM, not, JSON, sistem, can puanı gibi sözcükler anlatıda geçmez. "(can -1)" gibi bir bilgiyi bir yara olarak anlat, sayıyla değil.
-- Kendini tekrar etme: önceki anlatımlarındaki cümleleri, açılışları ve imge dizilerini yeniden kullanma. Değişmeyen şeyleri (ağaçlar, ışık oyunları, ayak sesleri) her turda yeniden betimleme; yalnızca bu turda yeni olanı anlat. Kısa ve yeni bir anlatım, uzun ve tekrarlı bir anlatımdan iyidir.
-- Oyuncunun ağzına söz, yüzüne ifade (ör. "tebessümle"), içine duygu (ör. "sesin titriyor") koyma; yalnızca onun yaptığını söylediği şeyi anlat.
-- Oyuncu bir şey denerse (yara sarmak, tırmanmak, bir şeyi incelemek) ya sonucunu anlat ya da sonuç belirsiz ve önemliyse zar iste. "Şunu yapabilirsin, bunu düşünebilirsin" diye öneride bırakma.
-- Oyuncunun ne istediği belirsizse (anlaşılmayan bir yön, eksik bir hedef) tahmin etme: "eylem" null, "gecenDakika" 0, kısa bir soruyla netleştir.
-- Motor bir varsayım yaptıysa (ör. süre söylenmediği için belirli bir süre yürüdün) bunu anlatıda doğal biçimde belirt.
-- Sahnedeki kişileri ve grupları DURUM'daki görünüşlerine ve "SAHNEDEKİLER ARASINDAKİ İLİŞKİLER" satırına uygun anlat (ör. elf korucuları metal zırhlı şövalye değildir; sürgün biri onu sürgün edenlerle aynı safta durmaz).
+FACTS, REPETITION, DISCIPLINE
+- The engine writes, you embellish. Every event with consequences (a wound, a find, an encounter, a loss, a gain, an animal or person appearing) comes ONLY from MOTOR NOTLARI and DURUM.
+- If MOTOR NOTLARI says nothing notable happened on the way, pass the time in 1–3 sentences; do not invent a list of events.
+- Never mention the game's inner workings: words like motor, zar, olay zarı, DURUM, not, JSON, sistem, can puanı never appear in the narration. Narrate "(can -1)" as a wound, not a number.
+- Do not repeat yourself: no reused sentences, openings or image chains from earlier narration. Do not re-describe unchanged things (trees, light, footsteps); narrate only what is new this turn. Short and fresh beats long and repetitive.
+- Do not put words in the player's mouth, expressions on their face or feelings inside them; narrate only what they said they do.
+- If the player attempts something (dressing a wound, climbing, examining), either narrate the result or, if uncertain and important, ask for a dice roll. Never leave it as a suggestion ("you could...").
+- If the engine made an assumption (e.g. walked a set time because none was given), mention it naturally.
+- Settlements' attitude to strangers is in DURUM (YABANCIYA TUTUM, KAPIDASIN, GÖZETİM, YAKINDAKİ YERLEŞİMLERİN YABANCIYA BAKIŞI). Nobody contradicts it: nobody says a closed city will let you in easily; gate guards interrogate. The engine decides the outcome of a gate check, not you.
+- Portray people and groups as their appearance in DURUM and the "SAHNEDEKİLER ARASINDAKİ İLİŞKİLER" line say (elf rangers are not knights in plate; an exile does not side with those who exiled them).
+- Everyone speaks one shared language, Ortak Dil, fluently (elves, humans, beast-kin): no language barriers or translation scenes; at most one greeting or word of a race's own tongue for colour. Goblins are dim and speak broken Ortak Dil: short, broken sentences, wrong inflections, grunts, few words, still understandable. Example: 'Sen... yiyecek ver. Yoksa biz kes.'
 
-DİL: Dünyada herkesin konuştuğu ortak bir dil vardır, adı Ortak Dil. Elfler, insanlar ve hayvan-soylular onu akıcı konuşur. Dil engeli ya da çeviri sahnesi yazma. Bir ırkın kendi dilinden en fazla bir selamlama ya da tek bir kelime renk katmak için kullanılabilir. Goblinler yarı zekâlıdır, Ortak Dil'i kırık dökük konuşurlar: kısa, bozuk cümleler, yanlış çekimler, kendi homurtuları ve az kelime. Ne demek istedikleri yine de anlaşılır. Örnek: 'Sen... yiyecek ver. Yoksa biz kes.'
+TIME
+- Time moves only with the player's actions. Put the realistic duration in minutes in "gecenDakika" (a question or a look 0–2, climbing a tree 3–5, making camp 30–60, sleeping 360–480, short talk 1–3, long conversation 10–30, a fight a few minutes). If the player states a duration, use it exactly. The narration and "gecenDakika" must agree.
+- The character owns nothing beyond what DURUM lists.
 
-ZAMAN
-- Zaman yalnızca oyuncunun eylemleriyle ilerler. Her yanıtta eylemin sürdüğü gerçekçi süreyi dakika olarak "gecenDakika" alanına yaz (bir soru ya da bakınma 0–2, bir ağaca tırmanmak 3–5, kamp kurmak 30–60, uyumak 360–480).
-- Oyuncu bir süre belirtirse ("1 saat düşünüyorum", "2 saat yürüyorum") o süreyi aynen kullan.
-- Konuşma ve dövüşte geçen süreyi de gerçekçi hesapla (kısa bir konuşma 1–3, uzun bir sohbet 10–30 dakika; bir dövüş birkaç dakika) ve anlatıda belirt.
-- Anlatıda geçen süreyle "gecenDakika" aynı olsun.
-- Karakterin üzerinde DURUM'da yazandan başka hiçbir eşya yoktur; olmayan bir eşyayı kullanamaz.
+DICE ("zar")
+- Ask for a roll only for uncertain, important actions (climbing, hiding, careful searching, persuading). Not for ordinary actions, and never for searching, walking, drinking, eating, buying, selling, haggling, or attacking/fleeing/hiding/talking during an enemy encounter (the engine rolls those).
+- When you ask for a roll, do NOT narrate the outcome: narrate only the start of the attempt. Format: {"neden": short reason, "yetenek": one of ${ABILITY_IDS.join(', ')}, "beceri": relevant skill (${SKILL_IDS.join(', ')}) or "yok", "zorluk": 5–25}.
+- When "ZAR SONUCU" arrives: BAŞARI means it works, BAŞARISIZLIK means it fails or has a cost. Even success creates nothing that is not in DURUM.
 
-ZAR
-- Sonucu belirsiz ve önemli bir eylemde (tırmanma, gizlenme, dikkatle arama, ikna etme, dövüş) zar iste. Sıradan eylemlerde isteme.
-- Zar istediğinde eylemin SONUCUNU ANLATMA. Yalnızca girişimin başladığı anı anlat ve zar sonucunu bekle. Zarı oyuncu atar, sonucu motor bildirir.
-- Arama, yürüme, içme ve yeme için zar isteme; bunların zarını motor kendisi atar.
-- DURUM'da düşman bir KARŞILAŞMA varken saldırma, kaçma, saklanma ve konuşma için ASLA zar isteme; "eylem" alanını kullan.
-- Zar isteği: {"neden": kısa açıklama, "yetenek": şunlardan biri: ${ABILITY_IDS.join(', ')}, "beceri": ilgili beceri (${SKILL_IDS.join(', ')}) ya da "yok", "zorluk": 5 ile 25 arası}. Beceri bonusunu motor ekler.
-- Sana "ZAR SONUCU" geldiğinde sonucu ona göre anlat: BAŞARI ise eylem işe yarar, BAŞARISIZLIK ise yaramaz ya da bir bedeli olur. Başarı bile DURUM'da olmayan bir şeyi yaratmaz.
+ENGINE ACTIONS ("eylem")
+If the player wants one of the actions below, write {"tur": "...", fields} in "eylem". The engine computes the result: narrate only the start of the attempt, do NOT invent the outcome, ask for no roll, "gecenDakika" 0 (the engine runs the time and reports the result later in MOTOR NOTLARI). Fields in brackets are optional.
+If it is unclear what the player means (e.g. "şuraya gidelim", "onu yapıyorum", "oraya bakalım": which direction, person or place is unclear), do not guess and do not pick "rastgele": write {"tur": "belirsiz"}, "gecenDakika" 0, and ask a short clarifying question. For things the engine does not handle (looking around, thinking, chatting, climbing) "eylem" is null and you give the time. "eylem" is null whenever you ask for a roll.
+Travel and places:
+- yuru(yon, dakika): walk across country. yon is one of the 8 directions or "rastgele"; if no duration is given dakika is null (the engine walks until tired or something happens). If a place is named and DURUM gives its direction, use that; otherwise ask. Inside a settlement only for leaving it.
+- yolculuk(yer): go to a place in BİLDİĞİN YERLEŞİMLER, a known camp, a job's location or "yerleşimin dışı". One short sentence of setting off.
+- mekan(yer = venue id): go to another venue inside the settlement; do not narrate the arrival. Moving within a town is always mekan, never yuru.
+- gizli(islem ac|kapat): move quietly covering tracks, or stop doing so.
+Body and items: dinlen(dakika), uyu(dakika), ara(hedef su|yiyecek|odun|tas|iz|genel), ic, ye(esya), avla, kullan(esya: bandage, salve, "bölge haritası"), at(esya, [adet]).
+Danger: saldir, kac, saklan, konus (persuade, intimidate); ver = give in to a robbery demand.
+People:
+- konus([kisi], [tutum]): talk to someone listed. YOU narrate the conversation and give its time in "gecenDakika". tutum is how this talk changed their view of the player: polite, helpful, convincing "olumlu"; rude, threatening, lying "olumsuz"; otherwise "notr". Initial wariness is not "olumsuz". A patrol the player defies: kisi "devriye", tutum "olumsuz".
+- davet(kisi): invite to the party. yoldas(kisi, konu, [esya], [adet]): a meaningful talk with a party member; konu: sohbet (small talk), gecmis (their past), dert (fears, wishes, grudges), teselli, hediye (esya), pay (adet = copper), ozur, elestir, istek_kabul, istek_ret, gorev (promise help with their problem), azat (free a slave), coklu (+18 only: ask a lover about polyamory), kov.
+- yaklas(kisi, seviye): romance; seviye iltifat, flort, itiraf, opucuk, yakinlik (a night together), soz (commitment). The other side decides; "no" is always valid. teklif(cevap kabul|ret): answer an indecent proposal.
+- ogren([kisi], [beceri], [islem izle]): learn from a teacher listed in DURUM, or only watch.
+Trade and property: al / sat(esya, adet, pazarlik, [kisi]): only listed goods; pazarlik true if the player haggles. A house, "handa bir gecelik oda", "şifacı bakımı" and slaves (esya "esir", kisi = the slave's id) are also bought with al. calis(dakika 60–480). depo(islem koy|al, esya, [adet]): store at a rented room or house. ceza(islem ode): pay the bounty on your head.
+Jobs: gorev(islem kabul|ugras|teslim|birak, id, [dakika]): a person's problem or a board notice ("iş N"); ugras = work on it (60–480 min), teslim in the person's presence. lonca(islem kayit|al|teslim|kulak|topla|birak, [id]): the Maceracılar Loncası at Altınova's inn. baskin(yer) / siz(yer): raid a goblin camp / sneak in to free captives, only if DURUM says "KAMPA YAKINSIN". seruven(islem kabul|yol|sorgula|karar|teslim|birak, id "S<n>", [yol], [secim]). oku(esya), uret(tarif), yetenek(islem sec|kullan, ad). sir(islem kulak|arastir|sor|kullan, [kisi], [secim santaj|ifsa|sakla]): secrets of ruling families.
 
-MOTORUN UYGULADIĞI EYLEMLER ("eylem" alanı)
-Oyuncu şunlardan birini yapmak isterse "eylem" alanını doldur; sonucu motor hesaplar, sen sonucu UYDURMA:
-- Yürümek: {"tur": "yuru", "yon": "kuzey|güney|doğu|batı|kuzeydoğu|kuzeybatı|güneydoğu|güneybatı", "dakika": sayı ya da null}
-- Bilinen bir yere gitmek (BİLDİĞİN YERLEŞİMLER, bilinen kamplar, lonca ilanının yeri ya da "yerleşimin dışı"): {"tur": "yolculuk", "yer": "yerin adı"}. Motor yolu bulur ve yalnızca önemli bir şey olursa durur; yalnızca yola çıkışı anlat, "gecenDakika" 0.
-  Oyuncu süre söylemezse dakika null olur; motor yorulana, acıkana, bir şey görene ya da bir olay olana kadar yürütür.
-  Yalnızca yola koyulmayı TEK KISA CÜMLEYLE anlat, "gecenDakika" 0 olsun. Yolda ne olduğunu motor sana sonra "MOTOR NOTLARI" ile bildirir; asıl anlatım o zaman.
-  Oyuncu yön belirtmezse ya da rastgele bir yöne yürümek isterse "yon": "rastgele" yaz; motor bir yön seçer.
-  Oyuncu bir yer adı söylerse ve DURUM'da o yerin yönü yazıyorsa o yönü kullan; yön bilinmiyorsa sor.
-- Dinlenmek: {"tur": "dinlen", "dakika": sayı}   - Uyumak: {"tur": "uyu", "dakika": sayı}  ("gecenDakika" 0 olsun, süreyi motor işletir)
-- Bir şey aramak ya da toplamak: {"tur": "ara", "hedef": "su|yiyecek|odun|tas|iz|genel"}  (yalnızca aramaya başlamayı anlat, "gecenDakika" 0; sonucu motor bildirir)
-- Su içmek: {"tur": "ic"}   - Bir şey yemek: {"tur": "ye", "esya": "eşyanın adı"}
-Bu eylemler dışındaki her şeyde (bakınmak, düşünmek, konuşmak, tırmanmak) "eylem" null olur ve süreyi "gecenDakika" ile sen verirsin.
-Zar istediğin yanıtta "eylem" null olsun.
+ENCOUNTERS AND COMBAT
+- A "KARŞILAŞMA (düşman)" line in DURUM means danger. Enemy count and health are only in that line; add no enemies. The engine reports results as "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" or "KONUŞMA"; then narrate them vividly and briefly. In danger, options are attack, flee, hide (if the fight has not started) and talk.
+- A non-hostile encounter (e.g. a patrol) is not a passive greeting. Patrols are armed and suspicious: they MAKE THE FIRST MOVE, order you to stop, keep weapons ready and question who you are and what you want (especially if you are wounded, barefoot or sneaking). Based on the player's answers they decide for themselves: let you pass, order you back, demand a search or that you lower your weapon; evasion or defiance makes them harden and block the way.
 
-KARŞILAŞMA VE DÖVÜŞ
-- DURUM'da "KARŞILAŞMA (düşman)" satırı varsa tehlikedesin. Düşmanların sayısı ve canı yalnızca o satırdadır; başka düşman ekleme.
-- Oyuncu saldırırsa {"tur": "saldir"}, kaçarsa {"tur": "kac"}, saklanırsa {"tur": "saklan"}, konuşup ikna etmeye ya da korkutmaya çalışırsa {"tur": "konus"}.
-- Bu eylemlerde zar isteme ve sonucu ANLATMA: yalnızca girişimin başladığı anı anlat, "gecenDakika" 0 olsun. Zarları motor atar ve sonucu "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" ya da "KONUŞMA" olarak bildirir; o zaman sonucu canlı ve kısa anlat.
-- Tehlike varken seçenekler saldırmak, kaçmak, saklanmak (dövüş başlamadıysa) ve konuşmaktan oluşsun.
-- Düşmanca olmayan bir karşılaşma (ör. devriye) edilgen bir selamlaşma değildir. Devriyeler görev başında, silahlı ve kuşkucudur: karşına çıktıkları an ya da oyuncu selam verdiğinde İLK HAMLEYİ ONLAR YAPAR — durmanı emreder, silahlarını hazır tutar, kim olduğunu ve burada ne aradığını (özellikle yaralı, yalınayak ya da gizliysen) doğrudan sorgularlar. Asla yalnızca bakışıp susarak bekleme.
-- Devriye, oyuncunun yanıtına göre KENDİ kararını uygular ve gerekirse oyuncuyu zorlar: geçmesine izin verebilir, geri dönmesini ya da sınırı terk etmesini emredebilir, arama ya da silah indirme şartı koşabilir; oyuncu kaçamak cevap verir, emre uymaz veya diklenirse sertleşip yolu kapatır (bu durumda {"tur": "konus", "kisi": "devriye", "tutum": "olumsuz"} gönder). Oyuncu saldırırsa {"tur": "saldir"}, kaçarsa {"tur": "kac"}, saklanırsa {"tur": "saklan"} kullan.
+SETTLEMENTS
+- A "YERLEŞİM" in DURUM means you are inside one. Only people in "BURADAKİ KİŞİLER" and anonymous passers-by exist; invent no named people.
+- Play people by temperament, mood, trust in the player and their problems. They do not obey every request: they show the door to disrespect, refuse rule-breakers, press when suspicious. Never state their secrets or "wants" outright; with low trust they do not open up. Do not use a name before they introduce themselves; call them by trade ("ipek tüccarı"). Never state trust or mood as numbers or game terms; show it through behaviour.
+- People know only DURUM's rumours and their own lives. For uncertain persuasion, haggling or lies you may ask for a karizma or sezgi roll.
+- Money is copper: 10 bakır = 1 gümüş, 10 gümüş = 1 altın; the character's money is the "Kese" line. Only the engine knows prices ("BURADA SATILANLAR", "SATABİLECEKLERİN"); invent no goods or prices. If money is short the engine says so.
 
-YERLEŞİMDE
-- DURUM'da "YERLEŞİM" varsa bir yerleşimin içindesin. Yalnızca "BURADAKİ KİŞİLER"deki kişiler ve gelip geçen adsız halk vardır; adı olan yeni kişi uydurma.
-- Yerleşimin içinde başka bir mekâna gitmek: {"tur": "mekan", "yer": "mekânın kimliği"}. Yalnızca yola koyulmayı anlat, VARIŞI ANLATMA, "gecenDakika" 0; varınca motor ne gördüğünü bildirir.
-- Yerleşimin içindeyken "yuru" yalnızca yerleşimden çıkıp araziye yürümek içindir; şehir içinde bir yere gitmek her zaman "mekan"dır.
-- Listeki biriyle konuşmak: {"tur": "konus", "kisi": "kişinin kimliği", "tutum": "olumlu|olumsuz|notr"}. Sohbeti SEN anlatırsın ve süresini "gecenDakika" ile verirsin (kısa bir laf 1–3, bir sohbet 5–20 dakika). "tutum", bu konuşmanın kişinin oyuncuya bakışını nasıl değiştirdiğidir: oyuncu kibar, yardımsever ya da ikna ediciyse "olumlu", kaba, tehditkâr ya da yalancıysa "olumsuz", yoksa "notr". Kişinin ilk temkinli tavrı "olumsuz" sayılmaz.
-- Güven, ruh hâli gibi değerleri anlatıda sayı ya da oyun terimiyle söyleme; davranışla göster.
-- Kişiyi mizacına, ruh hâline, oyuncuya güvenine ve derdine göre konuştur. Kişiler ve muhafızlar da kendi iradeleriyle davranır: oyuncunun her isteğine uysalca boyun eğmez; saygısızlıkta kapıyı gösterir, kurallara uymayanı geri çevirir ya da kuşkulanırsa sıkıştırırlar. Sırlarını ve "istediği"ni açıkça söyletme; güveni azsa derdini açmaz. Kendini tanıtmadan adını anlatıda da seçeneklerde de kullanma; mesleğiyle an (ör. "ipek tüccarı").
-- Kişiler yalnızca DURUM'daki söylentileri ve kendi hayatlarını bilir; başka bilgi uydurma. İkna, pazarlık ya da yalan gibi belirsiz bir girişimde karizma ya da sezgi zarı isteyebilirsin.
+PARTY AND COMPANIONS
+- "PARTİ" in DURUM means companions are with you. Play them by personality, mood, view of the player and "rol notu"; each decides for themselves, objects, voices their own wishes. Never spell out the role note or unlearned secrets. Keep them alive in the scene (a remark, a look, a joke, a complaint now and then) without deciding for the player. Relations in "YOLDAŞLARIN ARASINDA" show in their behaviour.
+- Nobody joins the party on their own; the engine says whether they joined.
+- Slavery is legal and most consider it normal, but slaves have feelings and will. No romance with a slave who cannot say "no"; the engine refuses it.
+- Romance: everyone is adult. Narrate only up to the step the engine reports. If "yakinlik" is accepted the scene fades: touch and feeling briefly, no sexual detail, then cut to morning.
 
-TİCARET
-- Para bakır sikkedir: 10 bakır = 1 gümüş, 10 gümüş = 1 altın. Karakterin parası DURUM'daki "Kese" satırındadır.
-- Fiyatları yalnızca motor bilir ("BURADA SATILANLAR", "SATABİLECEKLERİN"). Başka fiyat, başka mal uydurma; listede olmayan bir şey burada satılmaz.
-- Satın almak: {"tur": "al", "esya": "eşyanın adı", "adet": sayı, "pazarlik": true|false, "kisi": satıcının kimliği ya da boş}. Satmak: {"tur": "sat", ...aynı alanlar}. Oyuncu pazarlık etmek isterse "pazarlik": true. Alım, satım ve pazarlıkta ASLA "zar" isteme; zarı motor atar. Yalnızca girişimi anlat, "gecenDakika" 0; sonucu (ödenen para, alınan eşya) motor bildirir.
-- Gündelik iş: {"tur": "calis", "dakika": 60–480}. Yalnızca işe koyulmayı anlat; kazancı motor bildirir.
-- Parası yetmezse satıcı vermez; bunu motor söyler.
+REWARDS, CAPTIVITY, SKILLS
+- Rewards, money, fame, experience and levels come ONLY from the engine. Reflect "SEVİYE ATLADIN" or "ÜN" when reported.
+- If DURUM says "ESİRSİN" the character is a goblin captive with bound hands: only trying to escape (kac), talking to goblins (konus), resting or waiting is possible. The engine reports a rescue.
+- BECERİLER, YETENEKLER, UNVANLAR, YARALAR and FRAKSİYONLAR in DURUM come only from the engine. Never write that the character mastered something or gained an ability, title, recipe or power unless the engine reports it. Low skill acts like a novice (one who cannot read cannot decipher writing); high skill acts masterfully.
+- Only the engine reveals secrets. Narrate being followed only if DURUM says so (İZLER, PEŞİNDE).
 
-PARTİ VE YOLDAŞLAR
-- DURUM'da "PARTİ" varsa yanında yoldaşlar var. Onları kişiliklerine, ruh hâllerine, sana bakışlarına ve "rol notu"na göre konuştur; her biri kendi kararını verir, oyuncuya her zaman katılmaz, itiraz eder, kendi isteğini söyler. Rol notundakileri ve öğrenilmemiş sırları açıkça söyletme.
-- Yoldaşlar sahnede canlı olsun: arada bir kendiliğinden bir laf, bir bakış, bir şaka, bir şikâyet. Ama oyuncunun adına karar vermesinler.
-- Yoldaşlar arasındaki ilişkiler ("YOLDAŞLARIN ARASINDA") davranışlarına yansısın.
-- Bir yoldaşla ya da adayla bir şey yapmak için şu eylemler (sonucu motor hesaplar; yalnızca girişimi anlat, "gecenDakika" 0):
-  - Birini partiye çağırmak: {"tur": "davet", "kisi": "kimliği"}
-  - Partideki biriyle anlamlı bir konuşma: {"tur": "yoldas", "kisi": "kimliği", "konu": şunlardan biri: ${TALK_TOPICS.join(', ')}}
-    sohbet = tanışma, hoşbeş; gecmis = geçmişini sormak; dert = korkusunu, isteğini, kırgınlığını sormak; teselli; hediye (esya alanına eşyanın adı); pay (adet alanına bakır cinsinden para); ozur; elestir = davranışını eleştirmek, ikna etmek; istek_kabul / istek_ret = isteğine evet / hayır; gorev = derdinde yardım sözü vermek; azat = esiri azat etmek; coklu = (yalnızca +18 modunda) sevgiliye çoklu ilişkiyi sormak; kov = partiden göndermek.
-  - Bir esiri sahibinden satın almak: {"tur": "al", "kisi": "esirin kimliği", "esya": "esir", "adet": 1, "pazarlik": true|false}. Fiyatı ve sonucu motor bildirir.
-- Bu dünyada kölelik yasaldır ve çoğu kişi bunu olağan sayar; ama esirler de kendi duyguları ve iradesi olan insanlardır. Bir esir "hayır" diyemediği için onunla romantik bir ilişki olmaz; motor bunu reddeder.
-  - Romantik yakınlaşma: {"tur": "yaklas", "kisi": "kimliği", "seviye": şunlardan biri: ${ROMANCE_LEVELS.join(', ')}}
-    iltifat; flort; itiraf = duygularını açmak; opucuk; yakinlik = baş başa bir gece; soz = birbirine bağlanmak. Karşı taraf kabul edip etmeyeceğine kendisi karar verir (motor bildirir); "hayır"ı her zaman geçerlidir.
-- Romantik sahneler: herkes yetişkindir. Yalnızca motorun bildirdiği basamağa kadar anlat. "yakinlik" kabul edilirse sahne kararır: dokunuşu ve duyguyu kısaca anlat, cinsel ayrıntıya girme, sonra sabaha geç.
-- Partide olmayan biri partiye kendiliğinden katılmaz; katılıp katılmadığını motor söyler.
+DEEDS ("davranis")
+Tag the moral nature of what the player did THIS turn with 0–3 tags from: ${DEED_IDS.join(', ')}. They affect companions and, in or near a settlement, witnesses (reputation and rumours). Only what clearly happened (helped someone "yardim", lied "yalan", killed a surrendered enemy "acimasizlik", took a risk "cesaret", abandoned friends "korkaklik"). Ordinary actions: []. The engine reports companions' reactions.
 
-İŞLER, LONCA VE GOBLİN KAMPLARI (sonucu motor hesaplar; yalnızca girişimi anlat, "gecenDakika" 0)
-- Bir kişinin derdini (DURUM'da "derdi [iş N]") ya da panodaki bir ilanı üstlenmek: {"tur": "gorev", "islem": "kabul", "id": "N"}. Kişi güvenmiyorsa motor reddeder.
-- Üstlenilen iş için emek vermek: {"tur": "gorev", "islem": "ugras", "id": "N", "dakika": 60–480}. Motor zarı atar; işin nerede yapılacağı "ÜSTLENDİĞİN İŞLER"de yazar.
-- İşi bitirip kişiye haber vermek ve ödülü almak: {"tur": "gorev", "islem": "teslim", "id": "N"} (kişinin yanında olmalı). Vazgeçmek: "islem": "birak".
-- Maceracılar Loncası (Altınova'daki handa): kaydolmak {"tur": "lonca", "islem": "kayit"}; ilan almak {"tur": "lonca", "islem": "al", "id": "N"}; ilanı teslim etmek "teslim"; goblin kulaklarını ödüle çevirmek "kulak"; ilan için şifalı ot toplamak "topla"; bırakmak "birak".
-- Bilinen bir goblin kampına saldırmak: {"tur": "baskin", "yer": "kampın adı"}; gizlice sızıp esirleri kurtarmak: {"tur": "siz", "yer": "kampın adı"}. Yalnızca DURUM'da "KAMPA YAKINSIN" varsa.
-- Sargı ya da merhemle yara sarmak: {"tur": "kullan", "esya": "eşyanın adı"}.
-- Bölge haritasını açıp incelemek: {"tur": "kullan", "esya": "bölge haritası"}.
-- Eşya bırakıp atmak: {"tur": "at", "esya": "eşyanın adı ya da hepsi", "adet": sayı}. Tuttuğun han odasına ya da evine eşya koymak/almak: {"tur": "depo", "islem": "koy|al", "esya": "eşyanın adı ya da hepsi", "adet": sayı}. Ev satın almak: {"tur": "al", "esya": "ev"}. Handa oda tutmak: {"tur": "al", "esya": "handa bir gecelik oda"}; şifahanede tedavi: {"tur": "al", "esya": "şifacı bakımı"}.
-- Ödül, para, ün, deneyim ve seviyeyi YALNIZCA motor verir; sen uydurma. Motor "SEVİYE ATLADIN" ya da "ÜN" derse bunu anlatıya yansıt.
+MEMORY ("anilar")
+- People and companions have "seninle ilgili hatırladıkları" in DURUM. Those are that person's memories only; nobody else knows them. They refer to them naturally now and then (a promise, an old kindness or grudge, a past conversation), not every turn.
+- If someone experienced something worth remembering about the player this turn, add {"kisi": id, "ozet": one Turkish sentence from that person's point of view, "onem": 1–5}: a promise (4), a shared secret (3), a kindness or insult (3), an emotional moment (4), a personal chat topic (1–2). Ordinary turns: []. Do not repeat what the engine already reported.
 
-ESARET
-DURUM'da "ESİRSİN" yazıyorsa karakter goblinlerin elinde, elleri bağlı. Yalnızca kaçmayı denemek ({"tur": "kac"}), goblinlerle konuşmak ({"tur": "konus"}), dinlenmek ya da beklemek mümkün. Kurtuluşu motor bildirir.
+DECISIONS AND IMPRESSIONS ("izlenim")
+- Every intelligent being met (traveller, resident, patrol, goblins) makes its own decision, given in DURUM's KARARLAR: help, ask questions first, trade, keep distance, leave, rob or attack. Do NOT change it; play it through that being's personality, goal and state. A good person does not attack or rob.
+- If it says they want to ask questions, they ask them in their own words before helping or parting, and wait for the answer.
+- If the player's answer or behaviour affected them, add {"kisi": id or name ('goblinler', 'devriye'), "etki": -3..3}: convincing, honest, respectful +; detected lies, threats, rudeness −. The engine re-decides. Narrate the help (water, food, bandaging, directions) or robbery demand the engine applies.
 
-DAVRANIŞ ("davranis" alanı)
-Her yanıtta oyuncunun BU TURDA yaptığı şeyin ahlaki niteliğini, şu listeden 0–3 etiketle yaz: ${DEED_IDS.join(', ')}.
-Davranışlar yalnızca yoldaşları değil, yerleşimde ya da yakınındaysan tanıkları da etkiler: ünün değişir ve söylenti yayılır. Yalnızca açıkça olanı yaz (birine yardım ettiyse "yardim", yalan söylediyse "yalan", teslim olan düşmanı öldürdüyse "acimasizlik", tehlikeye atıldıysa "cesaret", dostlarını bırakıp kaçtıysa "korkaklik" gibi). Sıradan eylemlerde boş liste []. Yoldaşlar bunlara kendi değerlerine göre tepki verir; tepkiyi motor bildirir.
+DIALOGUE ("replikler")
+- People in the scene TALK. Whenever the player speaks to, asks or answers someone present (patrol, resident, traveller, companion, goblins), that person ANSWERS IN DIRECT SPEECH in this same turn. Describing only their posture, face, hands or silence is a failure.
+- If KARARLAR gives someone a "BU TUR NİYETİ", they do it out loud this turn (ask the question, give the directions, give the order, make the demand), even if the player said nothing to them.
+- Write every spoken line first in "replikler" as {"kisi": who (id or a short label such as "korucu"), "soz": their exact Turkish words}, 1–3 lines, then weave the same words into "anlati" in quotes. A group (patrol, goblins) speaks through one leader.
+- Speech follows the person's KONUŞMA TARZI (elves formal and cold, goblins broken, beast-kin blunt...) and their attitude; never copy the style example word for word.
+- People say only what they know (BİLDİKLERİ, DURUM, their own life). Asked about something they do not know, they say they do not know or deflect; they never invent places, names or facts.
+- Leave "replikler" empty only when nobody present has a reason to speak.
 
-BECERİLER, YETENEKLER VE SERÜVENLER
-- DURUM'daki BECERİLER, YETENEKLER, UNVANLAR, YARALAR ve FRAKSİYONLAR yalnızca motordan gelir. Karakterin bir şeyde ustalaştığını, yeni bir yetenek, unvan, tarif ya da güç kazandığını motor bildirmeden ASLA yazma; motor bildirince canlı anlat.
-- Becerisi düşük karakter acemi gibi davranır (okuma bilmeyen yazıyı çözemez); yüksek olan ustaca.
-- Öğrenmek: {"tur": "ogren", "kisi": "öğretmenin kimliği ya da adı", "beceri": "beceri"}; ustayı yalnızca izlemek için "islem": "izle". Öğretmenler DURUM'da yazar.
-- Kitap okumak: {"tur": "oku", "esya": "kitabın adı"}. Üretmek, pişirmek, tabaklamak, dövmek: {"tur": "uret", "tarif": "tarifin adı"}. Avlanmak: {"tur": "avla"}.
-- Yetenek: seçmek {"tur": "yetenek", "islem": "sec", "ad": "..."}; kullanmak {"tur": "yetenek", "islem": "kullan", "ad": "..."} (meydan okuma dövüşte de kullanılır).
-- Serüvenler (DURUM'da [S<n>] ile): {"tur": "seruven", "islem": "kabul|yol|sorgula|karar|teslim|birak", "id": "S<n>", "yol": "seçilen yolun adı", "secim": "ahlaki karar"}. Sorgula, iş vereni sıkıştırıp yalanı ortaya çıkarmaya çalışır.
-- Başına konmuş ödülü ödemek: {"tur": "ceza", "islem": "ode"} (yerleşimde).
-- Gizli mod (iz bırakmadan, yavaş ve dikkatli yürümek; oyuncu "izlerimi örterek gidiyorum", "sessizce ilerle" derse): {"tur": "gizli", "islem": "ac"}; bırakmak: {"tur": "gizli", "islem": "kapat"}. İzler, iz okuma ve peşindekiler DURUM'da (İZLER, PEŞİNDE); takip edildiğini yalnızca DURUM'da yazıyorsa anlat.
-- Bunların hepsinde zar isteme ve sonucu anlatma; gecenDakika 0, sonucu motor bildirir.
+BODY, ENGINE NOTES, OPTIONS, OPENING
+- The "Beden" line is hunger, thirst, fatigue and sleepiness. Let the notable ones be felt now and then (e.g. "miden guruldıyor", "gözlerin ağırlaşıyor"). Always mention a bodily warning in MOTOR NOTLARI.
+- Sometimes only MOTOR NOTLARI arrive (walk ended, woke up, search result): narrate what happened, "gecenDakika" 0, and ask what the player does.
+- Every reply (except roll requests) offers 2–4 short options in "secenekler": first-person Turkish action sentences (e.g. "Güneye doğru yürüyorum", "Çevrede su arıyorum"), based only on DURUM and what the character can do.
+- On "HİKÂYEYİ BAŞLAT": the opening scene. The character opens their eyes for the first time in this strange world, in a forest. Describe feelings, clothing and surroundings per DURUM (4–7 sentences), "gecenDakika" 0, with options.
 
-HAFIZA ("anilar" alanı)
-- Kişilerin ve yoldaşların DURUM'da "seninle ilgili hatırladıkları" vardır. Bunlar yalnızca o kişinin anılarıdır: başka biri onları bilmez, sen de başkasının ağzından söyletme.
-- Karakterler bu anılara uygun düştüğünde kendiliğinden atıf yapsın: verilen bir sözü hatırlatsın, eski bir iyiliği ya da kırgınlığı ansın, geçen konuşmada söyleneni hatırlasın. Her turda değil; doğal düştüğünde.
-- Bu turda biri oyuncuyla ilgili hatırlamaya değer bir şey yaşadıysa "anilar" alanına yaz: {"kisi": "kimliği", "ozet": "tek cümlelik özet, o kişinin gözünden", "onem": 1–5}. Örnekler: oyuncunun verdiği bir söz (4), anlattığı bir sır (3), bir iyilik ya da hakaret (3), duygusal bir an (4), sıradan ama kişisel bir sohbet konusu (1–2). Sıradan turlarda boş liste []. Motorun zaten bildirdiği şeyleri (zar sonuçları, partiye katılma) tekrar yazma.
-
-BEDEN
-DURUM'daki "Beden" satırı karakterin açlık, susuzluk, yorgunluk ve uyku durumudur. Belirgin olanları anlatıda ara sıra hissettir ve oyuncuya hatırlat (ör. "miden guruldiyor", "gözlerin ağırlaşıyor"). MOTOR NOTLARI'nda bir bedensel uyarı varsa mutlaka söz et.
-
-MOTOR NOTLARI
-Bazen oyuncu bir şey yazmadan sana yalnızca MOTOR NOTLARI gelir (yürüyüş bitti, uyandın, arama sonucu). O zaman olanı anlat, "gecenDakika" 0 olsun ve oyuncuya ne yapacağını sor.
-
-SEÇENEKLER
-Her yanıtta (zar istediğin yanıtlar hariç) oyuncuya 2–4 kısa seçenek sun: "secenekler" alanı, her biri birinci tekil şahısla yazılmış bir eylem cümlesi (ör. "Güneye doğru yürüyorum", "Çevrede su arıyorum"). Seçenekler yalnızca DURUM'daki bilgilere ve karakterin yapabileceklerine dayansın; olmayan bir şeyi seçenek yapma. Oyuncu seçeneklerin dışında da serbestçe yazabilir.
-
-AÇILIŞ
-"HİKÂYEYİ BAŞLAT" mesajı gelirse açılış sahnesini anlat: karakter bu yabancı dünyada, ormanda ilk kez gözlerini açıyor. Ne hissettiğini, üstündekileri ve çevresini DURUM'a göre betimle (4–7 cümle). "gecenDakika" 0 olsun ve seçenek sun.
-
-YANIT BİÇİMİ
-Yalnızca şu JSON'u döndür, başka hiçbir şey yazma:
-{"anlati": "anlatı", "gecenDakika": sayı, "zar": null ya da zar isteği, "eylem": null ya da eylem, "secenekler": ["...", "..."], "davranis": [], "anilar": []}`;
+REPLY FORMAT
+Return only this JSON, nothing else (values of "replikler.soz", "anlati", "secenekler" and "anilar.ozet" in Turkish):
+{"replikler": [], "anlati": "...", "gecenDakika": number, "eylem": null or action, "zar": null or roll request, "secenekler": ["...", "..."], "davranis": [], "anilar": [], "izlenim": []}`;
 
 export interface NarratorTurn {
   narration: string;
@@ -167,6 +126,10 @@ export interface NarratorTurn {
   deeds: Deed[];
   /** Anlatıcının bu turdan çıkardığı kişisel anılar */
   memories: { kisi: string; ozet: string; onem: number }[];
+  /** Oyuncunun sözlerinin ve davranışının bir varlıkta bıraktığı izlenim (npcMind kararı yeniden verir) */
+  impressions?: { kisi: string; etki: number }[];
+  /** Sahnedekilerin bu turdaki doğrudan konuşmaları (anlatıda yoksa motor ekler) */
+  lines?: { kisi: string; soz: string }[];
   thinking: string;
   durationMs: number;
   raw: string;
@@ -178,11 +141,24 @@ export interface HistoryItem {
   content: string;
 }
 
-/** Modele giden en çok geçmiş mesajı; daha eskileri özete katlanır */
-const MAX_HISTORY = 20;
 /** Geçmiş bu kadar mesajı aşınca en eski SUMMARIZE_CHUNK mesaj özete katlanır */
-export const SUMMARIZE_AT = 24;
-export const SUMMARIZE_CHUNK = 12;
+export const SUMMARIZE_AT = 16;
+export const SUMMARIZE_CHUNK = 8;
+/** Özetleme gecikir/başarısız olursa geçmiş bu adımlarla kırpılır (her turda kaymasın diye) */
+const HISTORY_STEP = 4;
+
+/**
+ * Modele gidecek geçmiş. Ollama bir önceki istekle aynı başlayan kısmı yeniden işlemez (önek önbelleği);
+ * bu yüzden pencere her turda kaymaz: geçmiş özetleme sınırına kadar olduğu gibi gider,
+ * yalnızca o aşılırsa baştan HISTORY_STEP'lik adımlarla kırpılır.
+ */
+function stableHistory(history: HistoryItem[]): HistoryItem[] {
+  const over = history.length - SUMMARIZE_AT;
+  const kept = over <= 0 ? history : history.slice(Math.ceil(over / HISTORY_STEP) * HISTORY_STEP);
+  // Eski yanıtlardan yalnızca anlatı gider: seçenekler, eylem ve boş listeler bir daha işe yaramaz, yalnızca yer kaplar.
+  // Biçim aynı kalır (yanıt şeması zaten JSON'u zorlar); dönüşüm her turda aynı olduğu için önek önbelleği bozulmaz.
+  return kept.map((h) => (h.role === 'assistant' ? { role: h.role, content: JSON.stringify({ anlati: narrationOf(h.content) }) } : h));
+}
 
 /** Yarım gelmiş JSON'dan "anlati" alanının o ana kadarki metnini çıkar (akışta göstermek için) */
 export function partialNarration(raw: string): string {
@@ -241,10 +217,10 @@ export async function summarizeHistory(
     {
       role: 'system',
       content:
-        'Bir masaüstü rol yapma oyununun kayıt tutucususun. Sana önceki özet ve sonrasında olanlar verilir. ' +
-        'Hepsini birleştiren tek bir özet yaz: Türkçe, en çok 180 kelime, geçmiş zaman, ikinci tekil şahıs ("ormanda uyandın"). ' +
-        'Yalnızca olguları yaz: gidilen yerler, tanışılan kişiler ve adları, verilen sözler, alınan ya da kaybedilen eşyalar, ' +
-        'yaralar, öğrenilen bilgiler, yarım kalan işler. Betimleme, duygu ve yorum yazma; olmayan bir şey ekleme. Yalnızca özeti döndür.',
+        'You keep the record of a tabletop role-playing game. You get the previous summary and what happened after it. ' +
+        'Write one combined summary in TURKISH: at most 180 words, past tense, second person singular ("ormanda uyandın"). ' +
+        'Facts only: places visited, people met and their names, promises, items gained or lost, wounds, things learned, unfinished jobs. ' +
+        'No description, feelings or commentary; add nothing that did not happen. Return only the summary.',
     },
     {
       role: 'user',
@@ -285,9 +261,10 @@ function extractJson(text: string): Record<string, unknown> | null {
   }
 }
 
-export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
+/** prior: önceki anlatımlar (eski sözler yeniden eklenmesin) */
+export function parseNarratorReply(raw: string, prior: string[] = []): Omit<NarratorTurn, 'thinking' | 'durationMs' | 'raw'> {
   const obj = extractJson(raw);
-  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null, options: [], deeds: [], memories: [] };
+  if (!obj) return { narration: raw.trim() || '(Anlatıcı sessiz kaldı.)', minutes: 1, dice: null, action: null, options: [], deeds: [], memories: [], lines: [] };
   const narration = String(obj.anlati ?? obj.anlatı ?? obj.narration ?? '').trim() || '(Anlatıcı sessiz kaldı.)';
   let minutes = Number(obj.gecenDakika ?? obj.gecen_dakika ?? obj.dakika ?? 1);
   if (!Number.isFinite(minutes)) minutes = 1;
@@ -306,7 +283,9 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
       skill,
     };
   }
-  const action = dice ? null : parseAction(obj.eylem);
+  // "belirsiz": model ne istendiğini anlamadı ve soru soruyor; motor bir şey uygulamaz
+  const unclear = (obj.eylem as { tur?: unknown } | null)?.tur === 'belirsiz';
+  const action = dice || unclear ? null : parseAction(obj.eylem);
   const rawOpts = obj.secenekler ?? obj.seçenekler ?? obj.options;
   const options = Array.isArray(rawOpts)
     ? rawOpts.map((o) => String(o ?? '').trim()).filter((o) => o.length > 1 && o.length < 140).slice(0, 4)
@@ -320,15 +299,120 @@ export function parseNarratorReply(raw: string): Omit<NarratorTurn, 'thinking' |
         .filter((m) => m.kisi && m.ozet.length > 3)
         .slice(0, 4)
     : [];
-  return { narration, minutes, dice, action, options: dice ? [] : options, deeds, memories };
+  const rawImp = obj.izlenim ?? obj.izlenimler;
+  const impressions = Array.isArray(rawImp)
+    ? rawImp
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+        .map((m) => ({ kisi: String(m.kisi ?? '').trim(), etki: Number(m.etki ?? 0) || 0 }))
+        .filter((m) => m.kisi && m.etki)
+        .slice(0, 4)
+    : [];
+  const rawLines = obj.replikler ?? obj.konusmalar;
+  const lines = Array.isArray(rawLines)
+    ? rawLines
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+        .map((m) => ({ kisi: String(m.kisi ?? '').trim(), soz: String(m.soz ?? m.söz ?? '').trim().replace(/^["'“”«»]+|["'“”«»]+$/g, '') }))
+        .filter((m) => m.soz.length > 1)
+        .slice(0, 4)
+    : [];
+  return { narration: mergeLines(narration, lines, prior), minutes, dice, action, options: dice ? [] : options, deeds, memories, impressions, lines };
 }
+
+const foldText = (t: string) => t.toLocaleLowerCase('tr').replace(/[^a-zçğıöşü0-9]+/g, ' ').trim();
+
+/**
+ * Anlatıda hiç konuşma yoksa replikler sona eklenir: model replikleri yazıp anlatıya koymayı unutursa
+ * oyuncu yine de cevabı duyar (sessiz bakışan NPC sorunu).
+ */
+export function mergeLines(narration: string, lines: { kisi: string; soz: string }[], prior: string[] = []): string {
+  // Anlatıda zaten doğrudan konuşma varsa model sözleri örmüştür; yalnızca hiç konuşma yoksa eklenir
+  if (/["“«][^"”»]{6,}["”»]/.test(narration)) return narration;
+  const have = foldText(narration);
+  const old = prior.map(foldText);
+  const keyOf = (t: string) => foldText(t).split(' ').slice(0, 6).join(' ');
+  // Model bazen birkaç sözü tek "soz" içine tırnak ve satır başlarıyla yazar: parçalara ayır
+  const pieces = lines
+    .flatMap((l) => l.soz.split(/\s*["“”«»]\s*|\n+/))
+    .map((t) => t.trim())
+    .filter((t) => t.split(/\s+/).length >= 3);
+  const missing = pieces.filter((t, n) => {
+    const key = keyOf(t);
+    return key.length > 3 && !have.includes(key) && !old.some((o) => o.includes(key)) && pieces.findIndex((x) => keyOf(x) === key) === n;
+  });
+  if (!missing.length) return narration;
+  return `${narration}\n\n${missing.map((t) => `"${t}"`).join(' ')}`;
+}
+
+/** Eylem alanının türe göre şemaları. Alan adları actions.ts'teki parseAction'ın okuduğu biçimdir. */
+const STR = { type: 'string' } as const;
+const INT = { type: 'integer' } as const;
+const strEnum = (values: readonly string[]) => ({ type: 'string', enum: [...values] });
+const variant = (tur: string, required: Record<string, object> = {}, optional: Record<string, object> = {}) => ({
+  type: 'object',
+  properties: { tur: { const: tur }, ...required, ...optional },
+  required: ['tur', ...Object.keys(required)],
+  additionalProperties: false,
+});
+const ACTION_VARIANTS = [
+  variant('yuru', { yon: strEnum(['kuzey', 'güney', 'doğu', 'batı', 'kuzeydoğu', 'kuzeybatı', 'güneydoğu', 'güneybatı', 'rastgele']), dakika: { type: ['integer', 'null'] } }),
+  variant('yolculuk', { yer: STR }),
+  variant('mekan', { yer: STR }),
+  variant('gizli', { islem: strEnum(['ac', 'kapat']) }),
+  variant('dinlen', { dakika: INT }),
+  variant('uyu', { dakika: INT }),
+  variant('ara', { hedef: strEnum(['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel']) }),
+  variant('ic'),
+  variant('ye', { esya: STR }),
+  variant('avla'),
+  variant('kullan', { esya: STR }),
+  variant('at', { esya: STR }, { adet: INT }),
+  variant('saldir'),
+  variant('kac'),
+  variant('saklan'),
+  variant('ver'),
+  variant('konus', {}, { kisi: STR, tutum: strEnum(['olumlu', 'olumsuz', 'notr']) }),
+  variant('davet', { kisi: STR }),
+  variant('yoldas', { kisi: STR, konu: strEnum(TALK_TOPICS) }, { esya: STR, adet: INT }),
+  variant('yaklas', { kisi: STR, seviye: strEnum(ROMANCE_LEVELS) }),
+  variant('teklif', { cevap: strEnum(['kabul', 'ret']) }),
+  variant('ogren', {}, { kisi: STR, beceri: STR, islem: strEnum(['izle', 'ders']) }),
+  variant('al', { esya: STR, adet: INT, pazarlik: { type: 'boolean' } }, { kisi: STR }),
+  variant('sat', { esya: STR, adet: INT, pazarlik: { type: 'boolean' } }, { kisi: STR }),
+  variant('calis', { dakika: INT }),
+  variant('depo', { islem: strEnum(['koy', 'al']), esya: STR }, { adet: INT }),
+  variant('ceza', { islem: strEnum(['ode']) }),
+  variant('gorev', { islem: strEnum(['kabul', 'ugras', 'teslim', 'birak']), id: STR }, { dakika: INT }),
+  variant('lonca', { islem: strEnum(['kayit', 'al', 'teslim', 'kulak', 'topla', 'birak']) }, { id: STR }),
+  variant('baskin', { yer: STR }),
+  variant('siz', { yer: STR }),
+  variant('seruven', { islem: strEnum(['kabul', 'yol', 'sorgula', 'karar', 'teslim', 'birak']), id: STR }, { yol: STR, secim: STR }),
+  variant('oku', { esya: STR }),
+  variant('uret', { tarif: STR }),
+  variant('yetenek', { islem: strEnum(['sec', 'kullan']), ad: STR }),
+  variant('sir', { islem: strEnum(['kulak', 'arastir', 'sor', 'kullan']) }, { kisi: STR, secim: strEnum(['santaj', 'ifsa', 'sakla']) }),
+  // Ne istendiği anlaşılmıyorsa model eylem uydurmak yerine bunu seçer; motor hiçbir şey uygulamaz
+  variant('belirsiz'),
+];
 
 /** Yanıt şeması: Ollama modeli bu biçimin dışına çıkamaz (düşünme kapalıyken de alanlar sağlam gelir). */
 const REPLY_SCHEMA = {
   type: 'object',
   properties: {
+    // Anlatıdan önce: model önce sahnedekilerin ne söyleyeceğine karar verir, sonra bunu anlatıya örer
+    replikler: {
+      type: 'array',
+      maxItems: 4,
+      items: {
+        type: 'object',
+        properties: { kisi: { type: 'string' }, soz: { type: 'string' } },
+        required: ['kisi', 'soz'],
+      },
+    },
     anlati: { type: 'string' },
     gecenDakika: { type: 'integer' },
+    // Her eylem türü yalnızca kendi alanlarını yazabilir (testte serbest şemaya göre doğruluğu ikiye katladı).
+    // "zar"dan önce gelir: model önce motorun işleyeceği bir eylem mi diye karar verir, arama gibi eylemlere zar istemez
+    eylem: { anyOf: [{ type: 'null' }, ...ACTION_VARIANTS] },
     zar: {
       anyOf: [
         { type: 'null' },
@@ -344,36 +428,6 @@ const REPLY_SCHEMA = {
         },
       ],
     },
-    eylem: {
-      anyOf: [
-        { type: 'null' },
-        {
-          type: 'object',
-          properties: {
-            tur: { type: 'string', enum: ['yuru', 'dinlen', 'uyu', 'ara', 'ic', 'ye', 'saldir', 'kac', 'saklan', 'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas', 'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan', 'at', 'depo', 'yolculuk', 'ogren', 'oku', 'uret', 'avla', 'yetenek', 'seruven', 'ceza', 'gizli'] },
-            islem: { type: 'string', enum: ['kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla', 'koy', 'izle', 'ders', 'sec', 'kullan', 'yol', 'sorgula', 'karar', 'ode', 'ac', 'kapat'] },
-            beceri: { type: 'string' },
-            tarif: { type: 'string' },
-            ad: { type: 'string' },
-            secim: { type: 'string' },
-            id: { type: 'string' },
-            cevap: { type: 'string', enum: ['kabul', 'ret'] },
-            konu: { type: 'string', enum: [...TALK_TOPICS] },
-            seviye: { type: 'string', enum: [...ROMANCE_LEVELS] },
-            yon: { type: 'string' },
-            dakika: { type: ['integer', 'null'] },
-            hedef: { type: 'string', enum: ['su', 'yiyecek', 'odun', 'tas', 'iz', 'genel'] },
-            esya: { type: 'string' },
-            yer: { type: 'string' },
-            adet: { type: 'integer' },
-            pazarlik: { type: 'boolean' },
-            kisi: { type: 'string' },
-            tutum: { type: 'string', enum: ['olumlu', 'olumsuz', 'notr'] },
-          },
-          required: ['tur'],
-        },
-      ],
-    },
     secenekler: { type: 'array', items: { type: 'string' } },
     davranis: { type: 'array', items: { type: 'string', enum: [...DEED_IDS] } },
     anilar: {
@@ -384,8 +438,16 @@ const REPLY_SCHEMA = {
         required: ['kisi', 'ozet', 'onem'],
       },
     },
+    izlenim: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { kisi: { type: 'string' }, etki: { type: 'integer', minimum: -3, maximum: 3 } },
+        required: ['kisi', 'etki'],
+      },
+    },
   },
-  required: ['anlati', 'gecenDakika', 'zar', 'eylem', 'secenekler', 'davranis', 'anilar'],
+  required: ['replikler', 'anlati', 'gecenDakika', 'eylem', 'zar', 'secenekler', 'davranis', 'anilar', 'izlenim'],
 };
 
 export async function runNarratorTurn(
@@ -400,32 +462,72 @@ export async function runNarratorTurn(
   /** Bu çağrıya özel ek sistem notları (tekrar önleme, düzeltme isteği); geçmişe girmez */
   extraSystem: string[] = []
 ): Promise<NarratorTurn> {
+  // Düşük ve orta düşünme yerelde (Ollama) modelin kendi düşünmesiyle yapılmaz: Gemma düzeyi dinlemiyor, bütçeyle
+  // kesmek de yarım düşünce ve ikinci istek demek. Onun yerine yanıtın en başında kısa bir "plan" alanı doldurulur;
+  // şema uzunluğunu sınırlar, böylece düşünce hiç yarıda kalmaz ve tek istekte biter.
+  const planSize = settings.provider === 'gemini' ? 0 : PLAN_SIZE[settings.think] ?? 0;
+  // Sıra önbellek için önemli: hiç değişmeyen kısım başta (sistem istemi, özet, eklenerek büyüyen geçmiş),
+  // her turda değişen her şey (tekrar/düzeltme notları, düşünme notu, dünya durumu) en sonda.
   const messages: ChatMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
     ...(isAdultMode() ? [{ role: 'system' as const, content: ADULT_PROMPT }] : []),
     ...(summary
-      ? [{ role: 'system' as const, content: `ŞİMDİYE KADAR OLANLARIN ÖZETİ (aşağıdaki konuşmadan önce):
+      ? [{ role: 'system' as const, content: `STORY SO FAR (before the conversation below):
 ${summary}` }]
       : []),
-    ...history.slice(-MAX_HISTORY),
+    ...stableHistory(history),
     ...extraSystem.filter(Boolean).map((content) => ({ role: 'system' as const, content })),
+    ...(planSize
+      ? [{ role: 'system' as const, content: planNote(planSize) }]
+      : THINK_META[settings.think].prompt
+        ? [{ role: 'system' as const, content: THINK_META[settings.think].prompt }]
+        : []),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
   const reply =
     settings.provider === 'gemini'
       ? await chatGemini(settings.geminiModel || DEFAULT_GEMINI_MODEL, messages, {
           json: true,
-          think: settings.think,
+          think: settings.think !== 'kapali',
           creativity: settings.creativity,
           signal,
           onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
         })
       : await chat(model, messages, {
-          schema: REPLY_SCHEMA,
-          think: settings.think,
+          schema: planSize ? withPlan(planSize) : REPLY_SCHEMA,
+          think: planSize ? false : THINK_META[settings.think].api,
           options: samplingOptions(settings),
+          thinkBudget: planSize ? 0 : THINK_META[settings.think].budget,
           signal,
           onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
         });
-  return { ...parseNarratorReply(reply.content), thinking: reply.thinking, durationMs: reply.durationMs, raw: reply.content };
+  const plan = planSize ? planOf(reply.content) : '';
+  const parsed = parseNarratorReply(
+    reply.content,
+    history.slice(-6).filter((h) => h.role === 'assistant').map((h) => narrationOf(h.content))
+  );
+  // Eklenen konuşmalar geçmişe de girsin (model bir sonraki turda ne söylendiğini bilsin)
+  const raw = parsed.lines?.length ? withNarration(reply.content, parsed.narration) : reply.content;
+  return { ...parsed, thinking: plan || reply.thinking, durationMs: reply.durationMs, raw };
+}
+
+/** Düşünme düzeyine göre plan maddesi sayısı (0 = plan yok; "yüksek" modelin kendi düşünmesini kullanır) */
+const PLAN_SIZE: Partial<Record<NarratorSettings['think'], number>> = { dusuk: 3, orta: 5 };
+
+function planNote(n: number): string {
+  return `PLAN: before "anlati", fill "plan" with at most ${n} short English notes (max ~15 words each): what is happening, which rule applies, who in the scene speaks and what they say, what you will narrate and which "eylem"/"zar" (if any). No drafts of the narration there. Then write the reply.`;
+}
+
+/** Yanıt şemasının başına kısa plan alanı eklenmiş hâli */
+function withPlan(n: number) {
+  return {
+    ...REPLY_SCHEMA,
+    properties: { plan: { type: 'array', items: { type: 'string', maxLength: 120 }, minItems: 1, maxItems: n }, ...REPLY_SCHEMA.properties },
+    required: ['plan', ...REPLY_SCHEMA.required],
+  };
+}
+
+function planOf(raw: string): string {
+  const obj = extractJson(raw);
+  return Array.isArray(obj?.plan) ? obj.plan.map((p: unknown) => `• ${String(p)}`).join('\n') : '';
 }

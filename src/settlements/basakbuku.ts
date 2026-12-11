@@ -1,3 +1,4 @@
+import type { ApproachProfile } from './types';
 import {
   HUMAN_FEMALE_NAMES,
   HUMAN_LIFE,
@@ -208,6 +209,14 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
   ],
   mabel: [
     {
+      kind: 'getir',
+      title: 'Ocak\'a ilk ekmek',
+      text: 'Ebe Mabel: "Yeni gelin evinin ocağı Ocak ruhuna ilk ekmekle tanıtılır. Değirmenden taze un, dereden temiz su ve Söğütçay\'dan bir dal söğüt getir; ekmeği ben yoğururum, ocak sana da hayır duası eder."',
+      days: 8,
+      gold: [20, 40],
+      rewardNote: 'Ocak ruhunun hayır duası: köy halkı sana evlerinden biri gibi bakar.',
+    },
+    {
       kind: 'aile',
       title: 'Bir ebe çırağı',
       text: 'Mabel Nine: "Ellerim artık titriyor. Köyde ebeliği öğrenmek isteyen bir kız var mı, bir sor. Kimse yoksa Söğütçay\'a da sorarsın."',
@@ -227,6 +236,13 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
     },
   ],
   nell: [
+    {
+      kind: 'bul',
+      title: 'Yolcu\'nun tabağı',
+      text: 'Arıcı Nell: "Hasattan sonra yol kenarına Yolcu için bir tabak bırakırız. Bu yıl tabak sabaha boş değil, kırık bulundu. Kim kırdı? Yolcu kızgın mı, yoksa biri bizimle alay mı ediyor? Öğren bana."',
+      days: 8,
+      gold: [20, 45],
+    },
     {
       kind: 'ulak',
       title: 'Bal Altınova pazarına',
@@ -503,11 +519,37 @@ const CHAINS: ChainDef[] = [
   },
 ];
 
+/** Yaklaşırken: işaretler, devriye sıklığı, yalnız dolaşan yerliler */
+const APPROACH: ApproachProfile = {
+  radiusKm: 5,
+  patrolBoost: 1.5,
+  localsPerHour: 30,
+  signs: [
+    { maxKm: 5, text: 'Ağaçlar arasında kesilmiş kütükler ve sürüklenmiş dal izleri; birileri buradan odun topluyor.' },
+    { maxKm: 3, text: 'Rüzgâr {yon} yönünden horoz sesi ve köpek havlaması getiriyor.' },
+    { maxKm: 1.5, text: '{yon} yönünde ekili tarlalar, çitler ve paçavradan bir korkuluk görünüyor; çitlerin bazısı yeni onarılmış.', stop: true },
+  ],
+  locals: [
+    { id: 'bb_ciftci', race: 'insan', occupation: 'tarladan dönen bir köylü', look: 'Elinde çapa, yüzü güneşten yanmış; seni görünce bir an duraksadı.', traits: ['kuşkulu', 'çalışkan'], axes: { cesaret: -1, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 0, sadakat: 1 }, goal: 'Hava kararmadan eve dönmek.', goalHint: 'Goblin korkusuyla tetikte.', role: 'yardımcı', weight: 3 },
+    { id: 'bb_odunsu', race: 'insan', occupation: 'çalı çırpı toplayan bir köylü kadın', look: 'Sırtında bir bağ çalı, belinde bıçak.', traits: ['ürkek', 'dürüst'], axes: { cesaret: -1, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 0, sadakat: 1 }, goal: 'Ocak için yakacak toplamak.', goalHint: 'Seni görünce ürktü.', role: 'yardımcı', weight: 2 },
+  ],
+};
+
 export const BASAKBUKU: SettlementContent = {
   id: 'basakbuku',
   race: 'insan',
   governance: 'muhtarlık',
   scale: 'köy',
+  stranger: {
+    stance: 'açık',
+    summary:
+      'Başakbükü küçük bir çiftçi köyüdür: kapı, sur ya da sorgu yoktur, yabancı misafir sayılır ama herkes onu fark eder ve hakkında konuşur. Hana ve tarlalara rahatça girilir; değirmen muhtarlığın ve köyün ortak malıdır, tanınmayan birinin orada dolaşması hoş karşılanmaz. Bir iş görüp karnını doyuran yabancıya köy çabuk ısınır.',
+    places: { manor: 10 },
+    fullAt: 5,
+    refuseBelow: -40,
+    sponsor: 10,
+    races: 'Elf ve hayvan-soyluları merakla karşılar; goblin baskınları yüzünden yeşil derili her şeyden korkar.',
+  },
   maxOpenQuests: 6,
   life: HUMAN_LIFE,
   names: { female: HUMAN_FEMALE_NAMES, male: HUMAN_MALE_NAMES },
@@ -540,4 +582,5 @@ export const BASAKBUKU: SettlementContent = {
     ['nell', 'garrett', 35],
   ],
   chains: CHAINS,
+  approach: APPROACH,
 };

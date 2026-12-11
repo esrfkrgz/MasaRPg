@@ -2,18 +2,20 @@ import { formatMoney } from './items';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
-import { getEncounter, inferCombatAction, inferTradeAction, type InstantResult, type NarratorAction } from './actions';
+import { getEncounter, inferCombatAction, inferTradeAction, inferWalkAction, type InstantResult, type NarratorAction } from './actions';
 import type { Encounter } from './combat';
 import type { Deed } from './companions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { SKILLS } from './skills';
 import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory, withNarration } from './narrator';
-import { auditNarration, avoidNote, retryNote, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
+import { auditNarration, peoplePresent, speaksTo, avoidNote, retryNote, splitSentences, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
 import { DEFAULT_GEMINI_MODEL, fetchGeminiStatus, type GeminiModelInfo } from './gemini';
 import {
   CREATIVITY_META,
-  DEFAULT_MODEL,
+
+  KNOWN_MODELS,
+  modelLabel,
   listModels,
   loadModelName,
   loadNarratorSettings,
@@ -22,6 +24,8 @@ import {
   type Creativity,
   type NarratorProvider,
   type NarratorSettings,
+  THINK_META,
+  type ThinkLevel,
 } from './ollama';
 import { narratorSession, useNarratorSession, type LogEntry } from './session';
 import { soundEngine } from '../soundEngine';
@@ -49,6 +53,10 @@ interface Props {
   onDeeds?: (deeds: Deed[]) => void;
   /** Anlatıcının çıkardığı kişisel anılar */
   onMemories?: (ms: { kisi: string; ozet: string; onem: number }[]) => void;
+  /** Oyuncunun sözlerinin bir varlıkta bıraktığı izlenim */
+  onImpressions?: (ms: { kisi: string; etki: number }[]) => void;
+  /** Anlatı altta: yazı solda, durum/seçenekler/giriş sağ sütunda */
+  wide?: boolean;
   className?: string;
 }
 
@@ -78,7 +86,7 @@ function Entry({ e }: { e: LogEntry }) {
   if (e.kind === 'narrator') {
     return (
       <div className="mr-4 text-slate-100 leading-relaxed">
-        <div className="whitespace-pre-wrap font-serif text-[calc(13px*var(--anl-fs,1))]">{e.text}</div>
+        <div className="whitespace-pre-wrap font-serif text-[calc(15px*var(--anl-fs,1))] leading-[1.65]">{e.text}</div>
         {e.thinking && (
           <button
             type="button"
@@ -128,7 +136,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   );
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, now, className = '' }: Props) {
+export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, onImpressions, now, wide = false, className = '' }: Props) {
   const [saveMsg, setSaveMsg] = useState('');
   useNarratorSession();
   const encounter = getEncounter();
@@ -227,35 +235,62 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         .slice(-8)
         .map((l) => l.text);
       const avoid = avoidNote(recent);
-      const ask = (extra: string[]) =>
+      // Dünya durumu bir kez hazırlanır (sahnedekilerin kararları bu sırada verilir); yeniden istekte de aynısı gider
+      const brief = getBrief();
+      const addressed = userText.startsWith('EYLEM:') && peoplePresent(brief) && speaksTo(userText);
+      const ask = (extra: string[], stream = true) =>
         runNarratorTurn(
           model,
           nset,
           narratorSession.get().history,
-          getBrief(),
+          brief,
           input,
           ac.signal,
           narratorSession.get().summary,
-          (t) => narratorSession.setStreaming(t),
+          stream ? (t) => narratorSession.setStreaming(t) : undefined,
           extra
         );
       let turn = await ask(avoid ? [avoid] : []);
       narratorSession.setStreaming('');
+      // Eylemi yalnızca oyuncu seçer: açılışta ya da kendiliğinden anlatımda modelin önerdiği eylem işletilmez
+      // (yoksa sonuç yeniden anlatım ister, model yine eylem verir ve anlatıcı hiç durmaz)
+      const playerTurn = !!userText && userText !== 'HİKÂYEYİ BAŞLAT';
+      const noAuto = <T extends { action: unknown }>(t: T): T => (playerTurn ? t : { ...t, action: null });
+      turn = noAuto(turn);
       // Anlatı denetçisi: tekrar, iç işleyiş sızıntısı, sonuçsuz eylem. Sorun varsa bir kez yeniden iste.
-      const guardCtx = (t: typeof turn) => ({ playerActed: userText.startsWith('EYLEM:'), hasDice: !!t.dice, hasAction: !!t.action, engineText: userText });
+      const guardCtx = (t: typeof turn) => ({
+        playerActed: userText.startsWith('EYLEM:'),
+        hasDice: !!t.dice,
+        hasAction: !!t.action,
+        engineText: userText,
+        addressed: addressed && !t.dice,
+        spoke: (t.lines?.length ?? 0) > 0,
+      });
       let issues = auditNarration(turn.narration, recent, guardCtx(turn));
-      if (issues.length && !ac.signal.aborted) {
-        console.info('[anlatı denetçisi] yeniden isteniyor:', issues.map((i) => i.detail).join('; '));
-        const second = await ask([avoid, retryNote(issues)].filter(Boolean));
+      let fixNote = '';
+      // Tekrar, iç işleyiş ve uydurma gelişme yerinde düzeltilir (o cümleler ayıklanır); yeniden yazdırmak
+      // yalnızca anlatı eksikse gerekir: cevapsız kalan konuşma, sonucu anlatılmayan eylem ya da ayıklayınca
+      // geriye neredeyse hiçbir şey kalmaması.
+      const strippable = (k: string) => k === 'meta' || k === 'uydurma' || k === 'tekrar';
+      const dropOf = (list: typeof issues) => list.filter((i) => strippable(i.kind)).flatMap((i) => i.sentences ?? []);
+      const tooThin = (t: string) => splitSentences(t).length < 2 || t.length < 120;
+      const needRetry = issues.some((i) => !strippable(i.kind)) || (dropOf(issues).length > 0 && !turn.action && tooThin(stripSentences(turn.narration, dropOf(issues))));
+      if (issues.length) console.info(`[anlatı denetçisi] ${needRetry ? 'yeniden isteniyor' : 'yerinde düzeltiliyor'}:`, issues.map((i) => i.detail).join('; '));
+      if (needRetry && !ac.signal.aborted) {
+        // İlk metin ekranda kalır; yeni yanıt akışla değil, bitince tek seferde yerine geçer
+        narratorSession.setStreaming(turn.narration, true);
+        const second = noAuto(await ask([avoid, retryNote(issues)].filter(Boolean), false));
         narratorSession.setStreaming('');
         const issues2 = auditNarration(second.narration, recent, guardCtx(second));
-        if (issues2.length <= issues.length) {
+        const worse = (l: typeof issues) => l.filter((i) => !strippable(i.kind)).length * 10 + l.length;
+        if (worse(issues2) <= worse(issues)) {
           turn = { ...second, durationMs: turn.durationMs + second.durationMs, thinking: second.thinking };
           issues = issues2;
         }
+        fixNote = ` · düzeltildi (${issues.length ? 'kısmen' : 'tam'})`;
       }
       // Hâlâ iç işleyiş sızıyorsa o cümleleri ayıkla
-      const drop = issues.filter((i) => i.kind === 'meta' || i.kind === 'uydurma').flatMap((i) => i.sentences ?? []);
+      const drop = dropOf(issues);
       if (drop.length) {
         turn.narration = stripSentences(turn.narration, drop);
         turn.raw = withNarration(turn.raw, turn.narration);
@@ -276,9 +311,21 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           turn.dice = null;
         }
       }
+      // Yürümek isteyen oyuncu için model eylem vermeyi unuttuysa yürüyüşü motor başlatır (yoksa yalnızca zaman geçer)
+      if (!turn.action && !getEncounter() && userText.startsWith('EYLEM:')) {
+        const lastWalk = [...narratorSession.get().log]
+          .reverse()
+          .find((l) => l.kind === 'engine' && / yönüne yürümeye başladın/.test(l.text));
+        const inferred = inferWalkAction(userText.slice(6), lastWalk ? lastWalk.text.split(' yönüne')[0].toLocaleLowerCase('tr') : null);
+        if (inferred) {
+          turn.action = inferred;
+          turn.dice = null;
+        }
+      }
       // Motorun işleteceği bir eylem başlıyorsa yalnızca kısa bir giriş: asıl anlatım sonuç gelince
+      // (yürüyüşte tek cümle: yolda olanları sonuç anlatımı verir, yoksa yürüyüş iki kez anlatılır)
       if (turn.action && onAction(turn.action, true).kind !== 'none') {
-        const short = trimStartNarration(turn.narration);
+        const short = trimStartNarration(turn.narration, turn.action.tur === 'yuru' || turn.action.tur === 'yolculuk' ? 1 : 2);
         if (short !== turn.narration) {
           turn.narration = short;
           turn.raw = withNarration(turn.raw, short);
@@ -287,10 +334,11 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       narratorSession.pushHistory(input, turn.raw);
       narratorSession.addLog('narrator', turn.narration, {
         thinking: turn.thinking,
-        meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn`,
+        meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn${fixNote}`,
       });
       if (turn.deeds.length && userText.startsWith('EYLEM:')) onDeeds?.(turn.deeds);
       if (turn.memories?.length) onMemories?.(turn.memories);
+      if (turn.impressions?.length || userText.startsWith('EYLEM:')) onImpressions?.(turn.impressions ?? []);
       if (turn.action && onAction(turn.action, true).kind === 'none') {
         // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): motor yalnızca kaydı tutar, anlatıcının süresi geçerli
         onAction(turn.action);
@@ -414,7 +462,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       <button
         type="button"
         onClick={() => setCollapsed(false)}
-        className={`flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#12161b]/90 backdrop-blur-md px-3 py-1.5 text-xs text-amber-100 shadow-lg hover:bg-[#1a2028] cursor-pointer ${className}`}
+        className={`flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#12161b]/90 px-3 py-1.5 text-xs text-amber-100 shadow-lg hover:bg-[#1a2028] cursor-pointer ${className}`}
       >
         <BookOpen className="w-3.5 h-3.5" /> Anlatıcı
         {s.pendingDice && <Dices className="w-3.5 h-3.5 text-amber-300 animate-pulse" />}
@@ -436,18 +484,80 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             ? 'GEMINI_API_KEY sunucuda ayarlı değil (Ayarlar > Secrets)'
             : 'Gemini sunucusuna ulaşılamıyor'
       : conn === 'ok'
-        ? `Bağlı: ${model}`
+        ? `Bağlı: ${modelLabel(model)}`
         : conn === 'checking'
           ? 'Ollama denetleniyor…'
           : conn === 'missing'
             ? `Ollama açık ama "${model}" modeli yok`
             : "Ollama'ya ulaşılamıyor";
 
+  const log = (
+        <div ref={scrollRef} className="flex-1 min-h-0 min-w-0 overflow-y-auto px-4 py-3 space-y-3.5">
+          {!s.busy && !s.log.some((e) => e.kind === 'narrator') && (
+            <div className="text-[11px] text-slate-500 leading-snug space-y-2">
+              <div>
+                Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında ilerler. Ne yapacağını
+                seçeneklerden seçebilir ya da serbestçe yazabilirsin.
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={startStory}
+                  disabled={conn !== 'ok'}
+                  className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  Hikâyeyi başlat
+                </button>
+                {conn !== 'ok' && nset.provider === 'ollama' && geminiConfigured === true && (
+                  <button
+                    type="button"
+                    onClick={() => updateNset({ provider: 'gemini' })}
+                    className="rounded-md border border-sky-400/40 bg-sky-400/15 px-2.5 py-1 text-sky-100 hover:bg-sky-400/25 cursor-pointer"
+                  >
+                    Yerel Ollama kapalı — Gemini ile başlat
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {s.log.map((e) => (
+            <Entry key={e.id} e={e} />
+          ))}
+          {s.busy && s.streaming && (
+            <div className="mr-4 text-slate-100 leading-relaxed">
+              <div className="whitespace-pre-wrap font-serif text-[calc(15px*var(--anl-fs,1))] leading-[1.65]">
+                {s.streaming}
+                {!s.fixing && <span className="ml-0.5 inline-block w-1.5 animate-pulse text-amber-300">▍</span>}
+              </div>
+            </div>
+          )}
+          {s.summarizing && !s.busy && (
+            <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
+              <Loader2 className="w-3 h-3 animate-spin" /> Eski olaylar özetleniyor…
+            </div>
+          )}
+          {s.busy && (
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> {s.fixing ? 'Anlatı düzeltiliyor…' : s.streaming ? 'Anlatıcı yazıyor…' : 'Anlatıcı düşünüyor…'}
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="ml-auto rounded border border-white/15 px-1.5 text-slate-400 hover:bg-white/10 cursor-pointer"
+              >
+                Durdur
+              </button>
+            </div>
+          )}
+        </div>
+  );
+
   return (
     <section
       aria-label="Anlatıcı"
-      className={`flex flex-col w-[min(94vw,400px)] rounded-lg border border-white/15 bg-[#12161b]/92 backdrop-blur-md text-xs text-slate-200 shadow-xl ${className}`}
+      className={`flex flex-col w-[min(94vw,400px)] rounded-lg border border-white/15 bg-[#12161b]/92 text-xs text-slate-200 shadow-xl ${wide ? 'flex-row!' : ''} ${className}`}
     >
+      {wide && log}
+      <div className={wide ? 'w-[400px] shrink-0 min-h-0 flex flex-col overflow-y-auto border-l border-white/10 [&>*]:shrink-0' : 'contents'}>
       <header className="relative flex items-center gap-2 border-b border-white/10 px-3 py-2">
         {/* Görünmez taşıma tutamacı: başlığın en solundan tutup sürükle */}
         <span aria-hidden title="Sürükleyerek taşı" className="absolute inset-y-0 left-0 w-3 cursor-move touch-none" />
@@ -590,9 +700,10 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
                   }}
                   className="flex-1 rounded border border-white/15 bg-black/30 px-1.5 py-1 text-slate-100"
                 >
-                  {[...new Set([model, DEFAULT_MODEL, ...(models ?? [])])].map((m) => (
+                  {[...new Set([...KNOWN_MODELS.map((k) => k.name), model, ...(models ?? [])])].map((m) => (
                     <option key={m} value={m}>
-                      {m}
+                      {modelLabel(m)}
+                      {models && !models.includes(m) ? ' (kurulu değil)' : ''}
                     </option>
                   ))}
                 </select>
@@ -621,80 +732,29 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           </div>
           <div className="text-[10.5px] text-slate-500">{CREATIVITY_META[nset.creativity].hint}.</div>
 
-          <label className="flex items-start gap-2 pt-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={nset.think}
-              onChange={(e) => updateNset({ think: e.target.checked })}
-              className="mt-0.5 accent-amber-400"
-            />
-            <span>
-              <span className="text-[11px] text-slate-200">Düşünme</span>
-              <span className="block text-[10.5px] text-slate-500">
-                Açıkken anlatıcı yanıt vermeden önce düşünür: kurallara daha sadık ama yanıt daha yavaş gelir.
-              </span>
-            </span>
-          </label>
+          <div className="pt-1 text-[11px] text-slate-200">Düşünme</div>
+          <div className="flex gap-1">
+            {(Object.keys(THINK_META) as ThinkLevel[]).map((lv) => (
+              <button
+                key={lv}
+                type="button"
+                onClick={() => updateNset({ think: lv })}
+                className={`flex-1 rounded border px-1.5 py-0.5 text-[10.5px] ${
+                  nset.think === lv
+                    ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
+                    : 'border-white/15 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {THINK_META[lv].label}
+              </button>
+            ))}
+          </div>
+          <div className="text-[10.5px] text-slate-500">{THINK_META[nset.think].hint}.</div>
+
         </div>
       )}
 
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-2.5">
-        {!s.busy && !s.log.some((e) => e.kind === 'narrator') && (
-          <div className="text-[11px] text-slate-500 leading-snug space-y-2">
-            <div>
-              Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında ilerler. Ne yapacağını
-              seçeneklerden seçebilir ya da serbestçe yazabilirsin.
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={startStory}
-                disabled={conn !== 'ok'}
-                className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-amber-100 hover:bg-amber-400/25 disabled:opacity-40 cursor-pointer disabled:cursor-default"
-              >
-                Hikâyeyi başlat
-              </button>
-              {conn !== 'ok' && nset.provider === 'ollama' && geminiConfigured === true && (
-                <button
-                  type="button"
-                  onClick={() => updateNset({ provider: 'gemini' })}
-                  className="rounded-md border border-sky-400/40 bg-sky-400/15 px-2.5 py-1 text-sky-100 hover:bg-sky-400/25 cursor-pointer"
-                >
-                  Yerel Ollama kapalı — Gemini ile başlat
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {s.log.map((e) => (
-          <Entry key={e.id} e={e} />
-        ))}
-        {s.busy && s.streaming && (
-          <div className="mr-4 text-slate-100 leading-relaxed">
-            <div className="whitespace-pre-wrap font-serif text-[calc(13px*var(--anl-fs,1))]">
-              {s.streaming}
-              <span className="ml-0.5 inline-block w-1.5 animate-pulse text-amber-300">▍</span>
-            </div>
-          </div>
-        )}
-        {s.summarizing && !s.busy && (
-          <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
-            <Loader2 className="w-3 h-3 animate-spin" /> Eski olaylar özetleniyor…
-          </div>
-        )}
-        {s.busy && (
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {s.streaming ? 'Anlatıcı yazıyor…' : 'Anlatıcı düşünüyor…'}
-            <button
-              type="button"
-              onClick={() => abortRef.current?.abort()}
-              className="ml-auto rounded border border-white/15 px-1.5 text-slate-400 hover:bg-white/10 cursor-pointer"
-            >
-              Durdur
-            </button>
-          </div>
-        )}
-      </div>
+      {!wide && log}
 
       {encounter && (
         <div
@@ -778,6 +838,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           <Send className="w-4 h-4" />
         </button>
       </form>
+      </div>
     </section>
   );
 }

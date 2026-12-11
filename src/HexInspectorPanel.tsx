@@ -137,7 +137,7 @@ export function HexInspectorPanel({
   if (!hoveredCell && !activeCluster) {
     return (
       <aside
-        className={`w-[320px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/90 backdrop-blur-md border border-white/15 px-3.5 py-2.5 text-xs text-slate-300 shadow-2xl ${className}`}
+        className={`w-[320px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/90 border border-white/15 px-3.5 py-2.5 text-xs text-slate-300 shadow-2xl ${className}`}
       >
         <div className="flex items-center gap-2 text-slate-200 font-semibold">
           <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -170,7 +170,7 @@ export function HexInspectorPanel({
 
     return (
       <aside
-        className={`w-[336px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/92 backdrop-blur-md border border-white/15 p-3.5 text-xs text-slate-100 shadow-2xl space-y-2.5 ${className}`}
+        className={`w-[336px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/92 border border-white/15 p-3.5 text-xs text-slate-100 shadow-2xl space-y-2.5 ${className}`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -341,7 +341,7 @@ export function HexInspectorPanel({
 
   return (
     <aside
-      className={`w-[336px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/92 backdrop-blur-md border border-white/15 p-3.5 text-xs text-slate-100 shadow-2xl space-y-2.5 ${className}`}
+      className={`w-[336px] max-w-[calc(100vw-24px)] rounded-xl bg-[#12161b]/92 border border-white/15 p-3.5 text-xs text-slate-100 shadow-2xl space-y-2.5 ${className}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">

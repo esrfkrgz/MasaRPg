@@ -17,8 +17,10 @@ import { sagaCombatResult, sagaTracks } from './questEngine';
 import { addBounty, addWound, bountyIn, hasPerk, raceTraits, skillCheck, skillLevel, type SkillId } from './skills';
 import { applyFoodBuff, rawMeatNote, seasonalForage } from './crafting';
 import { isStealth, layTrail, readOtherTracks, stealthCheck, STEALTH_SPEED } from './trails';
-import { members } from './party';
+import { meetLocal, members } from './party';
+import { approachPatrolMult, nearestApproach, newSigns, rollLocal } from './approach';
 import { afterCombat } from './playerWorld';
+import { onPersonEncounterEnded } from './npcMind';
 import { destroyGoblinCampByPlayer, rescueCampCaptives, type SettlementId } from '../economySimulation';
 import { addReputation, getReputation } from '../settlementPolitics';
 import { addRumor } from '../rumorNetwork';
@@ -88,6 +90,8 @@ export type NarratorAction =
   | { tur: 'yetenek'; islem: 'sec' | 'kullan'; ad: string }
   | { tur: 'seruven'; islem: SagaOp; id?: string; yol?: string; secim?: string }
   | { tur: 'ceza'; islem: 'ode' }
+  | { tur: 'sir'; islem: string; kisi?: string; secim?: string }
+  | { tur: 'ver' }
   | { tur: 'gizli'; acik: boolean };
 
 export type SearchTarget = 'su' | 'yiyecek' | 'odun' | 'tas' | 'iz' | 'genel';
@@ -155,6 +159,24 @@ export function inferCombatAction(text: string): NarratorAction | null {
   return null;
 }
 
+/**
+ * Oyuncu yürümek istedi ama anlatıcı yürüyüş eylemi vermedi mi ("güneye yürümeye devam ediyorum")?
+ * Yön yazılmamışsa ve "devam" deniyorsa son yürüyüşün yönü kullanılır.
+ */
+export function inferWalkAction(text: string, lastDir: string | null): NarratorAction | null {
+  const s = fold(text);
+  if (!/(yuru|ilerle|yol al|devam)/.test(s)) return null;
+  if (/(dur(uyorum|urum|ayim)|bekl|dinlen|otur|uyu|kamp|ara(st|y|r)|bak(iyorum|arim)|gozle|topla|konus|sor)/.test(s)) return null;
+  const key = Object.keys(DIR_VECTORS)
+    .sort((a, b) => b.length - a.length)
+    .find((d) => s.includes(d));
+  const yon = key ?? (/(devam|ilerle|yuru)/.test(s) ? lastDir : null);
+  if (!yon) return null;
+  const m = s.match(/(\d+)\s*(dk|dakika|saat|sa\b)/);
+  const dakika = m ? Number(m[1]) * (m[2].startsWith('sa') ? 60 : 1) : 30;
+  return { tur: 'yuru', yon, dakika };
+}
+
 /** Pazarda model zar isterse oyuncunun yazdığından alım/satım eylemini çıkar */
 export function inferTradeAction(text: string): NarratorAction | null {
   const s = fold(text);
@@ -194,7 +216,12 @@ export function parseAction(raw: unknown): NarratorAction | null {
     const islem: SagaOp = /kabul|ustlen/.test(op) ? 'kabul' : /sorgu|arastir|sor/.test(op) ? 'sorgula' : /karar|sec/.test(op) ? 'karar' : /teslim|bitir|haber/.test(op) ? 'teslim' : /birak|vazgec/.test(op) ? 'birak' : 'yol';
     return { tur: 'seruven', islem, id: o.id != null ? String(o.id) : undefined, yol: o.yol ? String(o.yol) : o.beceri ? String(o.beceri) : undefined, secim: o.secim ? String(o.secim) : o.seçim ? String(o.seçim) : undefined };
   }
+  if (tur === 'sir' || tur.startsWith('sirlar') || tur.startsWith('santaj')) {
+    const op = tur.startsWith('santaj') ? 'santaj' : fold(String(o.islem ?? o.işlem ?? 'kulak'));
+    return { tur: 'sir', islem: op, kisi: o.kisi ? String(o.kisi) : undefined, secim: o.secim ? String(o.secim) : o.seçim ? String(o.seçim) : undefined };
+  }
   if (tur.startsWith('ceza') || tur.startsWith('kefaret')) return { tur: 'ceza', islem: 'ode' };
+  if (tur === 'ver' || tur.startsWith('teslim') || tur.startsWith('boyun')) return { tur: 'ver' };
   if (tur.startsWith('gizli') || tur.startsWith('hareket') || tur === 'mod') {
     const op = fold(String(o.islem ?? o.işlem ?? o.mod ?? ''));
     const off = o.acik === false || o.açık === false || /kapa|birak|bitir|kaldir|normal|hayir/.test(op);
@@ -603,6 +630,15 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   }
   w.prevTypes = new Set(vis.keys());
 
+  // Bir yerleşimin çevresi: işaretler (yönsüz yürüyüşte belirgin olanında durulur)
+  const ap = nearestApproach(k, zones);
+  if (ap) {
+    for (const s of newSigns(k, ap)) {
+      if (s.stop && !w.route) return { stop: s.text, diceLog: null };
+      note(w, s.text);
+    }
+  }
+
   // Tehlike: yakın goblin kampı ve mazgalın tehlikesi (yalnızca simülasyonda var olan kamplardan)
   const danger = cell?.danger ?? 0;
   let campNear: { camp: (typeof economy.goblinCamps)[number]; d: number } | null = null;
@@ -613,7 +649,8 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
   }
   const sneak = isStealth(character) ? 0.5 : 1;
   const goblinP = sneak * (campNear ? 0.05 * (1 - campNear.d / 6) * (0.5 + (campNear.camp.aggression ?? 50) / 100) + (danger / 100) * 0.01 : 0);
-  const patrolP = ((cell?.patrolEncounterPct ?? 0) / 100) * 0.025;
+  // Yerleşime yaklaştıkça devriye sıklaşır (settlements/*.ts approach.patrolBoost)
+  const patrolP = ((cell?.patrolEncounterPct ?? 0) / 100) * 0.025 * approachPatrolMult(ap);
   const threat = rollDie(100);
   if (campNear && threat <= Math.round(goblinP * 100)) {
     encounter = goblinEncounter(campNear.camp);
@@ -642,6 +679,16 @@ function walkStep(ctx: ActionCtx, w: WalkState): WalkStepOutcome {
       if (encounter.hostile) soundEngine.playSfx('combat_alert');
       return { stop: `Yaklaşan ayak sesleri: ${encounter.label}.`, diceLog: `Karşılaşma zarı: d100 = ${threat} · devriye` };
     }
+  }
+
+  // Yerleşimin çevresinde kendi başına dolaşan bir yerli (avcı, gözcü, otacı…)
+  const local = !campNear && ap ? rollLocal(ap, ctx.minutes, WALK_STEP_MIN) : null;
+  if (local && ap) {
+    const c = meetLocal(k, ctx.minutes, ap.sid, local);
+    return {
+      stop: `Yolda biriyle karşılaştın: ${c.occupation}. ${c.look} O da seni fark etti ve durdu; ne yapacağına kendisi karar veriyor. (Konuşmak için "konus", kisi: ${c.id}.)`,
+      diceLog: `Karşılaşma zarı: yerleşim çevresi · ${local.occupation}`,
+    };
   }
 
   // Yakındaki hayvanlar
@@ -693,7 +740,8 @@ export function walkSummary(w: WalkState, ctx?: { k: PlayerKnowledge }): string 
       ? `; hedefe kuş uçuşu ~${(Math.hypot(w.dest.x - ctx.k.x, w.dest.y - ctx.k.y) * KM_PER_PX).toFixed(1).replace('.', ',')} km kaldı (devam etmek için yine "yolculuk")`
       : '';
   const notes = w.notes?.length ? `. Yolda: ${w.notes.join(' ')}` : '';
-  return `${head}${left}${notes}`;
+  // Notlar noktayla biter; çağıran ". " ekler, çift nokta olmasın
+  return `${head}${left}${notes}`.replace(/[.!?…]+\s*$/, '');
 }
 
 // ---------------------------------------------------------------------------
@@ -759,6 +807,7 @@ export function finishCombatOut(ctx: ActionCtx, e: Encounter, out: { minutes: nu
       const w = addWound(ctx.character, ctx.minutes, rollDie(100) <= 35);
       if (w) after.notes.push(w);
     }
+    onPersonEncounterEnded(e);
     if (e.sagaId != null) {
       const sn = sagaCombatResult(ctx.character, e.sagaId, won);
       if (sn) after.notes.push(sn);
@@ -824,7 +873,9 @@ export function sneakRescue(ctx: ActionCtx, want?: string): InstantResult {
       subjectId: `kurtarma:${camp.id}`,
       place: camp.name,
       lifeDays: 30,
+      rep: Math.min(10, freed * 2),
     });
+    if (freed > 0) addReputation(ctx.economy, camp.nearestCityId as SettlementId, Math.min(10, freed * 2));
     const notes = [...chk.notes, ...gainXp(c, 30 + freed * 15, 'esir kurtarmak')];
     return {
       minutes: 60,
@@ -869,7 +920,19 @@ export function resolveSearch(ctx: ActionCtx, target: SearchTarget): InstantResu
   const dc = SEARCH_DC[target] + (night ? (nightSight ? 2 : 4) : 0);
   const skill: SkillId | null = target === 'iz' ? 'iz' : target === 'yiyecek' ? 'otlar' : target === 'su' ? 'yon' : null;
   const scent = target === 'iz' && members().some((m) => raceTraits(m.race).includes('koku_izi')) ? 1 : 0;
-  const extra = scent + (character.prog?.pet ? 1 : 0) + (target === 'su' && hasPerk(character, 'yol_bilen') ? 2 : 0);
+  // Mazgalın zenginliği: şifalı ot dokusu ve verim yiyecek aramayı kolaylaştırır ya da zorlaştırır
+  const herbs = cell && cell.terrain === 'forest' ? Math.round((ctx.economy.hexHerbRichness?.[cell.key] ?? 1) * 100) : null;
+  const rich =
+    target === 'yiyecek' || target === 'genel'
+      ? herbs != null
+        ? herbs >= 90 ? 2 : herbs < 40 ? -2 : 0
+        : cell && (cell.terrain === 'plains' || cell.terrain === 'farmland')
+          ? cell.fertility >= 70 ? 1 : cell.fertility <= 25 ? -1 : 0
+          : 0
+      : 0;
+  // Yanmış mazgal: kül ve kararmış gövde, yiyecek ve ot neredeyse yok
+  const burnt = cell && (ctx.economy.nature?.burned?.[cell.key] ?? 0) > ctx.minutes && (target === 'yiyecek' || target === 'genel') ? -4 : 0;
+  const extra = burnt + scent + rich + (character.prog?.pet ? 1 : 0) + (target === 'su' && hasPerk(character, 'yol_bilen') ? 2 : 0);
   const chk = skillCheck(character, skill, 'sezgi', dc, ctx.minutes, { label: `Arama (${target})`, extra, words: ['Başarı', 'Başarısızlık'], crisis: 'keskin_goz' });
   soundEngine.playSfx('search_rustle', 0.85);
   const ok = chk.ok;

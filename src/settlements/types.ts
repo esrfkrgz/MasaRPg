@@ -14,7 +14,7 @@ import type { LandmarkId } from '../worldData';
  * paket yazmaktan ibarettir.
  */
 
-export type Race = 'insan' | 'elf' | 'hayvan-soylu';
+export type Race = 'insan' | 'elf' | 'hayvan-soylu' | 'cüce' | 'ork' | 'kuzeyli';
 
 export type Governance = 'lordluk' | 'konsey' | 'klan-meclisi' | 'muhtarlık' | 'ihtiyarlar';
 
@@ -221,7 +221,124 @@ export interface SettlementContent {
   /** Başlangıç ilişkileri: [a, b, değer, gizli mi] */
   pairs: [string, string, number, boolean?][];
   chains: ChainDef[];
+  /** Yerleşimin yabancılara tutumu (kapı, gözetim, kapalı mekânlar) */
+  stranger: StrangerPolicy;
+  /** Yerleşim içinde temel ihtiyaçların göreve bağlı ortak karşılanması (yoksa her şey parayla) */
+  communal?: CommunalPolicy;
+  /** Yerleşime yaklaşırken çevrede görülenler ve karşılaşılanlar (bkz. narrator/approach.ts) */
+  approach?: ApproachProfile;
 }
+
+/** Yerleşimin çevresinde, kendi başına dolaşan bir yerli (avcı, izci, otacı…) */
+export interface ApproachLocal {
+  id: string;
+  occupation: string;
+  look: string;
+  traits: string[];
+  axes: { cesaret: number; merhamet: number; hirs: number; durustluk: number; sosyallik: number; sadakat: number };
+  goal: string;
+  goalHint: string;
+  role: string;
+  weight: number;
+  /** Kişinin ırkı (yoldaş kaydındaki gibi: 'elf', 'insan', 'hayvan-kin') */
+  race: string;
+}
+
+/**
+ * Yerleşime yaklaşma: oyuncu yaklaştıkça işaretler belirir, devriye ve yalnız yerliler sıklaşır.
+ * Motor yalnızca sayıları uygular; metinler anlatıcıya gider. Metinler yerleşimin adını anmaz
+ * (oyuncu henüz bilmiyor olabilir); "{yon}" yerleşimin bulunduğu yönle değiştirilir.
+ */
+export interface ApproachProfile {
+  /** Yerleşimin sınırına bu kadar km yakınken varlığı sezilmeye başlar (işaretlerin maxKm'si de sınıra göredir) */
+  radiusKm: number;
+  /** Devriye sıklığı çarpanı: sınırda 1, merkeze yaklaştıkça 1 + patrolBoost'a çıkar */
+  patrolBoost: number;
+  /** Merkeze en yakınken saatte yalnız bir yerliyle karşılaşma olasılığı (%); uzaklaştıkça azalır */
+  localsPerHour: number;
+  locals: ApproachLocal[];
+  /** Yaklaşma işaretleri: maxKm'den yakında fark edilir. stop: yönsüz yürüyüşte durup bakmaya değer */
+  signs: { maxKm: number; text: string; stop?: boolean }[];
+}
+
+/**
+ * Yerleşimin yabancıya bakışı. Motor yalnızca `places`, `fullAt`, `refuseBelow`, `sponsor`
+ * ve `exiles` sayılarını uygular; metinler anlatıcıya gider.
+ * "Duruş" = yerleşimdeki ün + kefil katkısı (bkz. strangers.ts).
+ */
+export interface StrangerPolicy {
+  stance: 'açık' | 'temkinli' | 'kapalı';
+  /** Anlatıcı ve NPC'ler için tek paragraf: yabancıya nasıl bakılır */
+  summary: string;
+  /** İlk gelişte kapıda olan (boşsa kapı sorgusu yok) */
+  gate?: string;
+  /** Kapı sorgusunun süresi (dakika) */
+  gateMinutes?: number;
+  /** Gözetim altındaki yabancının yanına verilen kişi (boşsa eskort yok) */
+  watcher?: string;
+  /** Mekân başına gereken en düşük duruş; listede olmayan mekân herkese açık */
+  places: Partial<Record<LandmarkId, number>>;
+  /** Bu duruşa ulaşınca gözetim kalkar, yabancı "kabul" edilir */
+  fullAt: number;
+  /** Duruş bunun altındaysa kapıdan çevrilir */
+  refuseBelow: number;
+  /** Güvenilen bir yerlinin (partide ya da güveni ≥40) kefaleti duruşa ne ekler */
+  sponsor: number;
+  /** Bu kişiler partideyse duruşa eklenen (eksi) değer ve sebebi */
+  exiles?: Record<string, { penalty: number; note: string }>;
+  /** Başka ırklara bakış (anlatıcı için) */
+  races?: string;
+  /** Bu yerleşimin bağlı olduğu topluluk (narrator/skills FactionId); o gruptaki ünün duruşa katkısı olur */
+  faction?: string;
+  /** Hangi hizmet için en az ne gerekir; yoksa hizmet herkese açık (bkz. strangers.ts serviceNeed) */
+  services?: Partial<Record<StrangerService, StrangerStatus | 'kefil'>>;
+  /** Sınır devriyesi kayıp bir yabancıyı salmaz, şehre götürür ve orada sorgulatır (bkz. narrator/custody.ts) */
+  custody?: CustodyPolicy;
+}
+
+/**
+ * Gözaltı: devriye kayıp yabancıyı şehre götürür, bir yetkili sorgular; sonucu motor zarla verir
+ * (kalma izni, insan şehrine rehberle gönderme, sınırdan kovma ya da hapis).
+ */
+export interface CustodyPolicy {
+  /** Sorguyu yapan yetkili (resident id'si varsa adı oradan da bilinir) */
+  authority: { id?: string; name: string; title: string; speech: string };
+  /** Sorgunun yapıldığı yer (anlatıcı için) */
+  where: string;
+  /** Yetkilinin sırayla sorduğu sorular */
+  questions: string[];
+  /** Hapis süresi aralığı (gün) */
+  jailDays: [number, number];
+  /** Hücre (anlatıcı için) */
+  cell: string;
+  /** Yabancıyı insan şehrine götüren rehber (anlatıcı için) */
+  guide: string;
+  /** Rehberin götürebileceği yerleşimler; en yakını seçilir */
+  guideTo: SettlementId[];
+  /** Kovulan ya da gönderilen yabancı kaç gün kapıdan alınmaz */
+  banDays: number;
+}
+
+/**
+ * Ortak geçim: yerleşim içinde temel ihtiyaçlar (yemek, su) paraya değil göreve bağlı.
+ * Ambar, kapıdan geçmiş herkese verir; her pay için görev borcu yazılır, "calis" ile ödenir.
+ */
+export interface CommunalPolicy {
+  /** Anlatıcı için: para ve görev nasıl işler */
+  summary: string;
+  /** Ambarın adı ve yeri */
+  store: string;
+  /** Her payın görev karşılığı (dakika) */
+  dutyPerShare: number;
+  /** Bu kadar görev borcu birikirse ambar önce görevini yapmanı ister (dakika) */
+  maxOwed: number;
+  /** Gündelik işte ücretin ne kadarı para olarak verilir (0..1); gerisi ortaklığa sayılır */
+  wageShare: number;
+}
+
+/** Yabancı politikasının kısıtlayabileceği hizmetler */
+export type StrangerService = 'ev' | 'ders' | 'pano' | 'oda';
+export type StrangerStatus = 'gözetim' | 'kabul';
 
 export const DAY = 24 * 60;
 
@@ -310,9 +427,61 @@ export const BEAST_MALE_NAMES = [
   'Grisk', 'Harlo', 'Korran', 'Asker', 'Bodvar', 'Corvo', 'Drask', 'Erro', 'Fask', 'Hakon', 'Lukka', 'Mordo',
 ];
 
-export const LIFE_BY_RACE: Record<Race, LifeCycle> = { insan: HUMAN_LIFE, elf: ELF_LIFE, 'hayvan-soylu': BEAST_LIFE };
+/** Cüceler: insanın üç katı kadar yaşar, az çocuk, geç evlilik. */
+export const DWARF_LIFE: LifeCycle = {
+  ageScale: 3,
+  fertileFemale: [40, 140],
+  fertileMale: [40, 180],
+  birthPerYear: 0.04,
+  birthGapDays: 365 * 6,
+  engageChance: 0.3,
+  weddingDelayDays: [90, 180],
+  courtAgeGap: 40,
+  parentAgeOffset: 70,
+  elderAges: [220, 280],
+  elderRisk: [0.001, 0.006, 0.03],
+  maxKids: 4,
+};
+
+/** Orklar: erken olgunlaşır, sert yaşar, insandan biraz kısa ömürlü. */
+export const ORC_LIFE: LifeCycle = {
+  ageScale: 0.85,
+  fertileFemale: [16, 38],
+  fertileMale: [16, 48],
+  birthPerYear: 0.14,
+  birthGapDays: 340,
+  engageChance: 0.65,
+  weddingDelayDays: [20, 45],
+  courtAgeGap: 12,
+  parentAgeOffset: 22,
+  elderAges: [50, 62],
+  elderRisk: [0.007, 0.025, 0.07],
+  maxKids: 6,
+};
+
+/** Kuzeyliler: insandır; yalnızca iri ve dayanıklıdırlar. */
+export const NORTH_LIFE: LifeCycle = HUMAN_LIFE;
+
+export const DWARF_FEMALE_NAMES = ['Hild', 'Brynja', 'Dagna', 'Ketta', 'Runhild', 'Sigrun', 'Thora', 'Vigdis', 'Gudra', 'Ingrith'];
+export const DWARF_MALE_NAMES = ['Thorvald', 'Brokkar', 'Durin', 'Grimvar', 'Hrothgar', 'Kolbeinn', 'Norvi', 'Orvar', 'Torkel', 'Ulvar'];
+export const ORC_FEMALE_NAMES = ['Grazka', 'Ushna', 'Borka', 'Krasha', 'Mogra', 'Shagga', 'Urza', 'Vruka', 'Zagra', 'Drekka'];
+export const ORC_MALE_NAMES = ['Morug', 'Gorvash', 'Krug', 'Durzag', 'Ghorak', 'Lugdash', 'Narzug', 'Rogash', 'Thrak', 'Urgash'];
+export const NORTH_FEMALE_NAMES = ['Astrid', 'Freya', 'Gunnhild', 'Ingrid', 'Ragna', 'Sigrid', 'Solveig', 'Tove', 'Yrsa', 'Eira'];
+export const NORTH_MALE_NAMES = ['Ulfrik', 'Bjorn', 'Eirik', 'Gunnar', 'Halvar', 'Leif', 'Ragnvald', 'Sten', 'Torolf', 'Vidar'];
+
+export const LIFE_BY_RACE: Record<Race, LifeCycle> = {
+  insan: HUMAN_LIFE,
+  elf: ELF_LIFE,
+  'hayvan-soylu': BEAST_LIFE,
+  cüce: DWARF_LIFE,
+  ork: ORC_LIFE,
+  kuzeyli: NORTH_LIFE,
+};
 export const NAMES_BY_RACE: Record<Race, { female: string[]; male: string[] }> = {
   insan: { female: HUMAN_FEMALE_NAMES, male: HUMAN_MALE_NAMES },
   elf: { female: ELF_FEMALE_NAMES, male: ELF_MALE_NAMES },
   'hayvan-soylu': { female: BEAST_FEMALE_NAMES, male: BEAST_MALE_NAMES },
+  cüce: { female: DWARF_FEMALE_NAMES, male: DWARF_MALE_NAMES },
+  ork: { female: ORC_FEMALE_NAMES, male: ORC_MALE_NAMES },
+  kuzeyli: { female: NORTH_FEMALE_NAMES, male: NORTH_MALE_NAMES },
 };

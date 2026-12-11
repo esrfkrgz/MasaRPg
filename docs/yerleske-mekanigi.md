@@ -241,3 +241,26 @@ Her yerleşim için iyi ve kötü gün sayacı tutulur.
 - herkesin bildiği husumetler (sırlar gösterilmez);
 - son olaylar ve göçler.
 Bu bölüm oyuncunun bir yerleşime girince "burada neler oluyor" sorusuna tek bakışta cevap verir; ileride AI anlatıcı da aynı listeyi kullanabilir.
+
+## Yabancıya tutum (2026-12-09)
+
+Her yerleşim paketinde `stranger: StrangerPolicy` alanı var (`settlements/types.ts`), mantık `src/strangers.ts` içinde.
+
+**Duruş** = yerleşimdeki ün + kefil katkısı + sürgün cezası. Kefil: partide o yerleşimin bir yerlisi ya da o yerleşimden oyuncuya güveni 40 ve üstü olan biri. Sürgün: `exiles` listesindeki biri partideyse duruş düşer (Lyra, Yeşilkoru'da -15).
+
+Motor üç şeyi uygular:
+1. **Kapı**: `gate` olan yerleşime ilk girişte, kapıdan içeri bir mekâna gidilince sorgu yapılır (`gateMinutes`). Duruş `refuseBelow` altındaysa geri çevrilir. Geçerse `economy.strangerStatus[sid]` = `gözetim` ya da `kabul` (kayıtla saklanır).
+2. **Mekân kilidi**: `places` içindeki mekânlara duruş yetmeden girilmez (`goToPlace` reddeder, listede "(sana kapalı)" yazar).
+3. **Gözetim**: duruş `fullAt`a ulaşana kadar yanında gözcü olur; ulaşınca gözcü ayrılır.
+
+Anlatıcıya giden: içerideyken `YABANCIYA TUTUM / KAPIDASIN / GÖZETİM / SANA HENÜZ KAPALI MEKÂNLAR`, dışarıdayken en yakın iki yerleşim için `YAKINDAKİ YERLEŞİMLERİN YABANCIYA BAKIŞI`. Sistem isteminde kural: kişiler bunlara aykırı vaat vermez, kapı sorgusunun sonucunu motor belirler.
+
+| Yerleşim | Tutum | Kapı | Kilitli mekânlar (duruş) | Gözetim kalkar |
+|---|---|---|---|---|
+| Yeşilkoru | kapalı | 30 dk korucu sorgusu, gözcü | Koru Mahalleleri 20, Arşiv 30, Meclis Salonu 40 | 35 |
+| Altınova | açık | 5 dk, sorgusuz | Lordun Konağı 15 | hemen |
+| Çamlıyuva | temkinli | 10 dk, koklama ve soru | Avcılar Locası 20, Klan Konağı 25, Gözcü Kuleleri 30 | 20 |
+| Başakbükü | açık (kapısız köy) | yok | Değirmen 10 | 5 |
+| Söğütçay | temkinli | 5 dk, köprüde soru | Tomruk Deposu 10 | 10 |
+
+Altınova karışık bir şehirdir: cüceler, elfler, hayvan-soylular, orklar ve kuzeyliler küçük sürtüşmeler dışında rahat yaşar.

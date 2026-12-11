@@ -80,7 +80,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
       <div className="w-full max-w-lg rounded-xl border border-white/15 bg-slate-950/95 p-5 text-slate-200 shadow-2xl">
         <h1 className="text-lg font-semibold text-amber-100">MasaRPg</h1>
 

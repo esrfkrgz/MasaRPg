@@ -33,6 +33,8 @@ interface SessionState {
   summary: string;
   /** Akışla gelen, henüz bitmemiş anlatı */
   streaming: string;
+  /** Denetçi anlatıyı yeniden istiyor: ilk metin ekranda kalır, üstünde "düzeltiliyor" yazar */
+  fixing: boolean;
   /** Arka planda geçmiş özetleniyor */
   summarizing: boolean;
   /** Oyuncu yazmadan anlatıcının konuşması istendi (yürüyüş bitti, uyandın, arama sonucu) */
@@ -52,7 +54,7 @@ export interface SessionSnapshot {
 }
 
 let seq = 1;
-const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, summary: '', streaming: '', summarizing: false, autoPending: false, version: 0 };
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, summary: '', streaming: '', fixing: false, summarizing: false, autoPending: false, version: 0 };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -130,8 +132,9 @@ export const narratorSession = {
     seq = Math.max(seq, ...state.log.map((l) => l.id + 1));
     emit();
   },
-  setStreaming(t: string) {
+  setStreaming(t: string, fixing = false) {
     state.streaming = t;
+    state.fixing = fixing;
     emit();
   },
   setSummarizing(b: boolean) {

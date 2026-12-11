@@ -176,7 +176,7 @@ export function WorldEventsPanel({
             setOpen(true);
             setSeenEventId(latestEventId);
           }}
-          className="flex items-center gap-2 rounded-lg bg-[#12161b]/88 hover:bg-[#1a2028] backdrop-blur-md border border-white/15 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="flex items-center gap-2 rounded-lg bg-[#12161b]/88 hover:bg-[#1a2028] border border-white/15 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           <ScrollText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <span>Dünya Olayları</span>
@@ -200,7 +200,7 @@ export function WorldEventsPanel({
   return (
     <section
       aria-label="Dünya Olayları"
-      className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className} ${panelClassName}`}
+      className={`w-[330px] sm:w-[380px] max-w-[calc(100vw-24px)] max-h-[42vh] flex flex-col rounded-lg bg-[#12161b]/90 border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className} ${panelClassName}`}
     >
       {/* Header Row */}
       <div
