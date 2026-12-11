@@ -610,7 +610,7 @@ export function WorldGuildDrawer({
   return (
     <section
       aria-label="Altınova Lonca Panosu ve Maceracı Partileri"
-      className={`w-[360px] sm:w-[430px] max-w-[calc(100vw-24px)] max-h-[72vh] flex flex-col rounded-lg bg-[#12161b]/94 backdrop-blur-md border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className}`}
+      className={`w-[360px] sm:w-[430px] max-w-[calc(100vw-24px)] max-h-[72vh] flex flex-col rounded-lg bg-[#12161b]/94 border border-white/15 text-slate-100 shadow-2xl overflow-hidden ${className}`}
     >
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-white/10 shrink-0">
         <div className="flex items-center gap-2 min-w-0">

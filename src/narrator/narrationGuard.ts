@@ -10,7 +10,7 @@
  * İkinci deneme de olmazsa meta cümleler ayıklanır.
  */
 
-export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz' | 'uydurma';
+export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz' | 'uydurma' | 'sessiz';
 
 export interface GuardIssue {
   kind: GuardKind;
@@ -28,6 +28,26 @@ export interface GuardContext {
   hasAction: boolean;
   /** Bu tura giden metin (oyuncunun eylemi ve motor notları): gelişmeleri yalnızca motor bildirir */
   engineText?: string;
+  /** Oyuncu sahnedeki birine seslendi, bir şey sordu ya da cevap verdi */
+  addressed?: boolean;
+  /** Anlatıcı "replikler" alanına doğrudan konuşma yazdı mı */
+  spoke?: boolean;
+}
+
+/** DURUM'da konuşulabilecek biri var mı (devriye, karar veren varlık, yerleşimdeki kişi, yoldaş) */
+export function peoplePresent(brief: string): boolean {
+  return /KARARLAR \(|KARŞILAŞMA|BURADAKİ KİŞİLER \(|YAKINDAKİ YOLCU|PARTİ/.test(brief);
+}
+
+/** Oyuncunun yazdığı birine söz söylemek mi (tırnak, soru, "soruyorum", "diyorum"…) */
+export function speaksTo(playerText: string): boolean {
+  // Tek tırnak yalnızca söz başında sayılır ("Yeşilkoru'ya" gibi ekler konuşma değildir)
+  return /(^|[\s:])["'“«]|\?|\b(sor(uyorum|arım|dum)|di(yorum|dim)|söylü?yorum|cevap|yanıt|seslen|konuşuyorum|anlatıyorum|açıklıyorum|rica|yalvar|tehdit)/i.test(playerText);
+}
+
+/** Konuşma var mı: replikler ya da anlatıda tırnak içinde söz */
+function hasSpeech(text: string, ctx: GuardContext): boolean {
+  return !!ctx.spoke || /["“«][^"”»]{6,}["”»]/.test(text) || /(^|\s)'[^']{6,}'/.test(text);
 }
 
 /** Karakter gelişimi: beceri, yetenek, unvan, seviye yalnızca motorun notlarından gelir */
@@ -78,10 +98,26 @@ const MIN_WORDS = 6;
 /** Bir cümlenin üçlülerinin bu oranı eski bir cümlede varsa kopya sayılır */
 const COPY_RATIO = 0.5;
 
-/** Yeni anlatıdaki, son anlatımlardan kopyalanmış cümleler */
+/** Bu kadar kelimelik bir dizi aynen geçiyorsa (ör. "seni izleyen sessiz nöbetçiler gibi yükseliyor") kopya imge sayılır */
+const PHRASE_WORDS = 6;
+
+function ngrams(ws: string[], n: number): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i + n <= ws.length; i++) out.add(ws.slice(i, i + n).join(' '));
+  return out;
+}
+
+/** Yeni anlatıdaki, son anlatımlardan kopyalanmış cümleler (cümlenin çoğu ya da ayırt edici bir imge dizisi) */
 export function repeatedSentences(text: string, recent: string[]): string[] {
   const old = new Set<string>();
-  for (const r of recent) for (const s of splitSentences(r)) for (const t of trigrams(words(s))) old.add(t);
+  const oldPhrases = new Set<string>();
+  for (const r of recent) {
+    for (const s of splitSentences(r)) {
+      const ws = words(s);
+      for (const t of trigrams(ws)) old.add(t);
+      for (const p of ngrams(ws, PHRASE_WORDS)) oldPhrases.add(p);
+    }
+  }
   if (!old.size) return [];
   const out: string[] = [];
   for (const s of splitSentences(text)) {
@@ -91,7 +127,7 @@ export function repeatedSentences(text: string, recent: string[]): string[] {
     if (!tg.size) continue;
     let hit = 0;
     for (const t of tg) if (old.has(t)) hit++;
-    if (hit / tg.size >= COPY_RATIO) out.push(s);
+    if (hit / tg.size >= COPY_RATIO || [...ngrams(ws, PHRASE_WORDS)].some((p) => oldPhrases.has(p))) out.push(s);
   }
   return out;
 }
@@ -152,6 +188,9 @@ export function auditNarration(text: string, recent: string[], ctx: GuardContext
   if (grown.length) {
     issues.push({ kind: 'uydurma', detail: 'motorun bildirmediği bir gelişme (beceri, yetenek, unvan) yazılmış', sentences: grown });
   }
+  if (ctx.addressed && !hasSpeech(text, ctx)) {
+    issues.push({ kind: 'sessiz', detail: 'oyuncu birine seslendi ama kimse doğrudan konuşarak cevap vermedi' });
+  }
   if (unresolved(text, ctx)) {
     issues.push({ kind: 'sonucsuz', detail: 'oyuncunun denediği şeyin sonucu anlatılmamış, yalnızca öneri yapılmış' });
   }
@@ -160,17 +199,19 @@ export function auditNarration(text: string, recent: string[], ctx: GuardContext
 
 /** Anlatıcıyı yeniden çağırırken eklenecek düzeltme notu */
 export function retryNote(issues: GuardIssue[]): string {
-  const lines = ['DÜZELTME: Bir önceki taslağın kullanılmadı. Aynı tura yeniden, şu sorunlar olmadan yanıt ver:'];
+  const lines = ['CORRECTION: your previous draft was discarded. Answer the same turn again (in Turkish) without these problems:'];
   for (const i of issues) {
     if (i.kind === 'tekrar') {
-      lines.push('- Önceki anlatımlarını tekrar ettin. Şu cümleleri ve benzerlerini KULLANMA; değişmeyen şeyleri (ağaçlar, ışık, ayak sesleri) yeniden betimleme, yalnızca bu turda yeni olanı kısaca anlat:');
+      lines.push('- You repeated earlier narration. Do NOT use these sentences or similar ones; do not re-describe unchanged things (trees, light, footsteps), narrate only what is new this turn, briefly:');
       for (const s of (i.sentences ?? []).slice(0, 6)) lines.push(`  «${s.length > 160 ? `${s.slice(0, 157)}…` : s}»`);
     } else if (i.kind === 'meta') {
-      lines.push('- Anlatıda oyunun iç işleyişinden söz ettin (motor, zar, durum, sayılar). Bunları hiç anma; olanları karakterin yaşadığı gibi anlat.');
+      lines.push('- You mentioned the game\'s inner workings (engine, dice, state, numbers). Never mention them; narrate events as the character experiences them.');
     } else if (i.kind === 'uydurma') {
-      lines.push('- Motorun bildirmediği bir gelişme yazdın (beceri, yetenek, unvan, seviye). Bunları yalnızca motor notlarında yazıyorsa anlat; şimdi o cümleleri çıkar.');
+      lines.push('- You wrote progress the engine did not report (skill, ability, title, level). Narrate such things only if MOTOR NOTLARI say so; remove those sentences now.');
+    } else if (i.kind === 'sessiz') {
+      lines.push('- The player spoke to someone present but nobody answered aloud. The person addressed MUST answer now in direct speech: write their words in "replikler" and in quotes in "anlati", in their KONUŞMA TARZI, following their BU TUR NİYETİ from KARARLAR. Do not only describe their posture or face.');
     } else {
-      lines.push('- Oyuncunun denediği şeyi anlatmadın, yalnızca öneride bulundun. Ne yaptığını ve ne olduğunu anlat; sonuç belirsiz ve önemliyse zar iste.');
+      lines.push('- You did not narrate what the player attempted, you only made suggestions. Narrate what they did and what happened; ask for a roll if the outcome is uncertain and important.');
     }
   }
   return lines.join('\n');
@@ -198,7 +239,7 @@ export function avoidNote(recent: string[]): string {
     }
   }
   if (!heads.length) return '';
-  return `TEKRARLAMA: Son anlatımlarında şu cümleleri kullandın; bunları ve aynı imge dizisini yeniden kullanma, her turda yalnızca yeni olanı anlat:\n${heads
+  return `NO REPETITION: your recent narration used these sentence openings; do not reuse them or the same chain of images, narrate only what is new:\n${heads
     .slice(-12)
     .map((h) => `- «${h}…»`)
     .join('\n')}`;

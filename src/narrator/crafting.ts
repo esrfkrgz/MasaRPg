@@ -1,4 +1,9 @@
 import { getGameCalendar } from '../gameTime';
+import { addRumor } from '../rumorNetwork';
+import { strangerStatus } from '../strangers';
+import { actorLabel, shiftReputation } from './playerWorld';
+import { isStealth } from './trails';
+import { settlementCenter } from './travel';
 import { KM_PER_PX } from '../mapGrid';
 import type { ActionCtx, InstantResult } from './actions';
 import { canCarry, carryLimit, type PlayerCharacter } from './character';
@@ -10,6 +15,8 @@ import { directionLabel } from './worldBrief';
 import {
   addBuff,
   addSkillXp,
+  getFaction,
+  shiftFaction,
   countDeed,
   fold,
   hasPerk,
@@ -226,6 +233,8 @@ export function resolveHunt(ctx: ActionCtx): InstantResult {
     taken.push(x);
   }
   countDeed(c, 'av');
+  const poach = poachingConsequence(ctx, g.name);
+  if (poach) notes.push(poach);
   // Partide hayvan postu yüzmeyi bilen biri varsa et fazladan
   const helper = members().find((m) => /av|iz/.test(m.role));
   return {
@@ -271,4 +280,38 @@ export function seasonalForage(c: PlayerCharacter, terrain: string | undefined, 
 /** "ye" ile yenen ham et: az doyurur, bazen mide bozar */
 export function rawMeatNote(name: string): string | null {
   return foldText(name).includes('taze av eti') ? 'Çiğ et midene ağır geldi; pişirmek ("uret" közlenmiş et) çok daha iyi olurdu.' : null;
+}
+
+// ---------------------------------------------------------------------------
+// Kaçak av: Yeşilkoru'nun korusunda elflerin izni olmadan avlanmak
+
+/** Koru sınırı: Yeşilkoru merkezine bu kadar km yakın av, elflerin korusunda sayılır */
+const GROVE_KM = 14;
+
+function poachingConsequence(ctx: ActionCtx, prey: string): string | null {
+  const { k, economy, character: c } = ctx;
+  const center = settlementCenter('yesilkoru');
+  if (!center) return null;
+  const km = Math.hypot(center.x - k.x, center.y - k.y) * KM_PER_PX;
+  if (km > GROVE_KM) return null;
+  // İzin: elflerin gözünde iyi biri (elfler ≥ 30) ya da elflerin tam kabul ettiği biri korudan yiyecek kadar avlanabilir
+  if (getFaction(c, 'elfler') >= 30 || strangerStatus(economy, 'yesilkoru') === 'kabul' && getFaction(c, 'elfler') >= 10) return null;
+  // Korucuların görme ihtimali: koruya yakınlık, gizli mod ve gizlilik becerisi
+  const seenChance = Math.max(0.1, 0.55 - (km / GROVE_KM) * 0.25 - (isStealth(c) ? 0.15 : 0) - skillLevel(c, 'gizlilik') * 0.03);
+  const seen = rollDie(1000) <= seenChance * 1000;
+  shiftFaction(c, 'elfler', seen ? -6 : -1);
+  if (!seen) return 'KORU: Elflerin korusunda izinsiz avlandın; kimse görmedi, ama korucular yarın kesilmiş izleri bulabilir.';
+  const rn = shiftReputation(economy, 'yesilkoru', -4);
+  addRumor(economy, {
+    topic: 'stranger_bad',
+    origin: 'yesilkoru',
+    at: ctx.minutes,
+    subjectId: `oyuncu:kacak_av:${Math.floor(ctx.minutes / (24 * 60))}`,
+    place: 'Yeşilkoru korusu',
+    actor: actorLabel(c, economy, 'yesilkoru'),
+    what: `korudan izinsiz ${prey.toLocaleLowerCase('tr')} avlamış`,
+    lifeDays: 15,
+    rep: -4,
+  });
+  return `KORU: Bir elf korucusu ağaçların arasından izinsiz avlandığını gördü ve sessizce uzaklaştı. Yeşilkoru'da bunu duyacaklar: kaçak avcıya iyi gözle bakmazlar.${rn ? ` ${rn}` : ''}`;
 }

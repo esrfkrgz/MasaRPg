@@ -71,7 +71,9 @@ import { resolveLesson, resolveRead } from './narrator/learning';
 import { resolveCraft, resolveHunt } from './narrator/crafting';
 import { stepProgress, applyAbility } from './narrator/progressStep';
 import { resolveSagaAction } from './narrator/questEngine';
-import { payBounty, prog } from './narrator/skills';
+import { bountyIn, getFaction, payBounty, prog, type FactionId } from './narrator/skills';
+import { setPlayerProbe } from './strangers';
+import { resolveSecretAction } from './narrator/secrets';
 import { isStealth, setStealth } from './narrator/trails';
 import { MovementPanel } from './narrator/MovementPanel';
 import {
@@ -139,7 +141,7 @@ import { KnowledgeContext, type KnowledgeView, loadGodMode, saveGodMode } from '
 import { NarratorPanel } from './narrator/NarratorPanel';
 import { createStartingCharacter } from './narrator/character';
 import { buildPlayerBrief } from './narrator/worldBrief';
-import { goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
+import { admitAtGate, goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
 import { resolveBuy, resolveSell, resolveWork } from './narrator/trade';
 import { getBootSave, SAVE_VERSION, snapshotPrefs, writeSave, type SaveData, type SaveSlot } from './narrator/save';
 import { StartScreen } from './narrator/StartScreen';
@@ -213,7 +215,9 @@ import { gainXp } from './narrator/character';
 import { getLastTalk, setLastTalk } from './narrator/town';
 import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
-import { beastEncounter, goblinEncounter } from './narrator/combat';
+import { beastEncounter, goblinEncounter, patrolProfile } from './narrator/combat';
+import { applyImpressions, getMinds, giveInToDemand, setMinds, updateMinds } from './narrator/npcMind';
+import { custodyGuard, takeCustodyNews } from './narrator/custody';
 if (import.meta.env.DEV) {
   // Geliştirici konsolundan karşılaşma denemek için
   Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession, getParty, setSceneSpeaker } });
@@ -222,6 +226,9 @@ if (import.meta.env.DEV) {
 
 /** Oyuncu modunda eylemle geçen süre ekranda bu hızla akar (oyun dakikası / gerçek saniye). */
 const ACTION_TIME_RATE = 120;
+
+/** Kapılı yerleşimde sorgudan geçmeden yapılamayan hizmetler */
+const GATED_ACTIONS = new Set(['al', 'sat', 'calis', 'gorev', 'lonca', 'ogren', 'depo', 'uret', 'sir']);
 
 function fmtDuration(mins: number): string {
   const m = Math.max(0, Math.round(mins));
@@ -314,6 +321,7 @@ export default function App() {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const renderQualityRef = useRef<RenderQuality>('dengeli');
   const baseGridCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterFieldRef = useRef<WaterField | null>(null);
 
@@ -356,6 +364,7 @@ export default function App() {
     }
     setParty(bootSave?.party ?? null);
     setMemoryStore(bootSave?.memories ?? null);
+    setMinds(bootSave?.minds ?? null);
     setAdultMode(!!bootSave?.adult);
     return true;
   });
@@ -395,9 +404,15 @@ export default function App() {
   const eventsBoxRef = useRef<HTMLDivElement | null>(null);
   // Görünüm: anlatıcı yazı ölçeği, olaylar ve tarih panelinin arka plan opaklığı (hatırlanır)
   const LOOK_KEY = 'masarpg.panelGorunum';
-  type PanelLook = { fs: number; eventsOp: number; timeOp: number; moveOp: number };
+  /** Ekran düzeni: klasik = harita solda + koyu yan panel; genis = tam ekran harita + geniş yarı saydam panel;
+   *  alt = tam ekran harita, anlatı ekranın altında enlemesine şerit */
+  type ScreenLayout = 'klasik' | 'genis' | 'alt';
+  /** Harita çizim kalitesi: tuvalin piksel sayısına üst sınır koyar (büyük/yüksek çözünürlüklü monitörlerde FPS için) */
+  type RenderQuality = 'yuksek' | 'dengeli' | 'performans';
+  /** cityInfo: şehir ekranında şehir bilgi paneli (istatistik, pazar, gerilimler, kişiler…) gösterilsin mi */
+  type PanelLook = { fs: number; eventsOp: number; timeOp: number; moveOp: number; layout: ScreenLayout; quality: RenderQuality; cityInfo: boolean };
   const [look, setLook] = useState<PanelLook>(() => {
-    const def: PanelLook = { fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88 };
+    const def: PanelLook = { fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88, layout: 'genis', quality: 'dengeli', cityInfo: false };
     try {
       const raw = localStorage.getItem(LOOK_KEY);
       const p = raw ? JSON.parse(raw) : null;
@@ -413,6 +428,24 @@ export default function App() {
       /* yalnızca bu oturumda kalır */
     }
   }, [look]);
+  const ENCOUNTER_OP_KEY = 'masarpg.encountersOp';
+  const [encountersOp, setEncountersOp] = useState<number>(() => {
+    const def = 0.9;
+    try {
+      const raw = localStorage.getItem(ENCOUNTER_OP_KEY);
+      const v = raw ? Number(JSON.parse(raw)) : NaN;
+      return Number.isFinite(v) ? v : def;
+    } catch {
+      return def;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(ENCOUNTER_OP_KEY, JSON.stringify(encountersOp));
+    } catch {
+      /* yalnızca bu oturumda kalır */
+    }
+  }, [encountersOp]);
   /** Saydam panel: yalnızca arka plan saydamlaşır; çok düşükte çerçeve kalkar, yazıya gölge düşer */
   const glassCls = (op: number) =>
     `bg-[rgba(18,22,27,var(--anl-op))]! ${op < 0.9 ? 'backdrop-blur-none!' : ''} ${
@@ -668,6 +701,12 @@ export default function App() {
     []
   );
 
+  // Yabancı kuralları (strangers.ts) oyuncunun kellesini ve grup ününü buradan okur
+  setPlayerProbe({
+    bounty: (sid) => bountyIn(characterRef.current, sid),
+    faction: (f) => getFaction(characterRef.current, f as FactionId),
+  });
+
   const makeActionCtx = (): ActionCtx => ({
     k: knowledgeRef.current!,
     economy: economyRef.current,
@@ -769,6 +808,7 @@ export default function App() {
       place: getPlaceState(),
       party: getParty(),
       memories: getMemoryStore(),
+      minds: getMinds(),
       adult: isAdultMode(),
       spotFinds: getSpotFinds(),
       lastTalk: getLastTalk(),
@@ -855,10 +895,28 @@ export default function App() {
       if (!combat) return { kind: 'started' };
       if (enc0?.hostile) return { kind: 'started' };
       if (enc0?.kind === 'patrol' && a.tur !== 'konus') return { kind: 'started' };
+      if (a.tur === 'kac' && economyRef.current.custody?.stage === 'escort') return { kind: 'started' };
       return { kind: 'none' };
     }
     const ctx = makeActionCtx();
     const enc = getEncounter();
+    // Gözaltı: korucular/rehber götürürken yürüyüş hedefe yönlenir; sorguda ve hücrede çoğu eylem yapılamaz
+    const held = custodyGuard(ctx.economy, ctx.k, a.tur);
+    if (held) {
+      if (held.dest) {
+        setSceneSpeaker(null);
+        if (enc && !enc.hostile) clearEncounter();
+        const r = startRouteWalk(ctx, held.dest, null);
+        if (r) {
+          activeActionRef.current = r.walk;
+          narratorSession.addLog('engine', `${held.text} (yol ~${Math.round(r.km)} km, ~${Math.max(1, Math.round(r.hours))} saat)`);
+          return { kind: 'started' };
+        }
+      } else {
+        if (a.tur === 'kac' && enc && !enc.hostile) clearEncounter();
+        return { kind: 'instant', result: { minutes: held.minutes ?? 0, text: held.text, diceLog: held.diceLog } };
+      }
+    }
     const wctx = { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes };
     // Esaret: yalnızca kaçmak, konuşmak, dinlenmek, yemek/içmek
     if (ctx.character.captive && !enc) {
@@ -877,10 +935,21 @@ export default function App() {
       a.tur !== 'kac' &&
       a.tur !== 'saklan' &&
       a.tur !== 'konus' &&
+      a.tur !== 'ver' &&
+      a.tur !== 'ceza' &&
       a.tur !== 'yoldas' &&
       !(a.tur === 'yetenek' && a.islem === 'kullan')
     ) {
       return { kind: 'error', text: `Bunu şimdi yapamazsın: ${enc.label} karşında. Önce dövüşmeli, kaçmalı, saklanmalı ya da konuşmalısın.` };
+    }
+    // Kapı: kapılı bir yerleşimde henüz sorgulanmadan ya da çevrildikten sonra hizmet istenirse
+    if (!enc && ctx.k.currentSettlement && GATED_ACTIONS.has(a.tur)) {
+      const g = admitAtGate(ctx.k, ctx.economy);
+      if (g.blocked) {
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: g.blocked };
+      }
+      if (g.note) narratorSession.engineNote(g.note, false);
     }
     switch (a.tur) {
       case 'saldir':
@@ -971,7 +1040,7 @@ export default function App() {
           const out = beginRouteWalk(ctx, a.yer);
           if (out) return out;
         }
-        const r = goToPlace(ctx.k, ctx.economy, a.yer);
+        const r = goToPlace(ctx.k, ctx.economy, a.yer, ctx.character);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
       }
@@ -983,7 +1052,7 @@ export default function App() {
           const said = [...narratorSession.get().log].reverse().find((l) => l.kind === 'player')?.text ?? '';
           const lm = matchPlace(ctx.k, said);
           if (lm) {
-            const r = goToPlace(ctx.k, ctx.economy, lm);
+            const r = goToPlace(ctx.k, ctx.economy, lm, ctx.character);
             setKnowledgeVersion((v) => v + 1);
             return { kind: 'instant', result: r };
           }
@@ -1164,14 +1233,31 @@ export default function App() {
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
       }
+      case 'sir': {
+        const r = resolveSecretAction(ctx, a.islem, a.kisi, a.secim);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
       case 'gizli': {
         const text = setStealth(ctx.character, a.acik);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: 0, text } };
       }
+      case 'ver': {
+        const r = giveInToDemand(ctx);
+        setKnowledgeVersion((v) => v + 1);
+        return r
+          ? { kind: 'instant', result: { minutes: 2, text: r.text } }
+          : { kind: 'error', text: 'Şu an senden bir şey isteyen yok.' };
+      }
       case 'ceza': {
-        const sid = ctx.k.currentSettlement;
-        const text = sid ? payBounty(ctx.character, sid) : 'CEZA (motor): Ödülü ödemek için bir yerleşimin yönetimine gitmelisin.';
+        // Ödülü koyan yerleşimin devriyesine de ödenebilir
+        const sid = ctx.k.currentSettlement ?? (enc?.kind === 'patrol' ? (patrolProfile(enc.label)?.sid ?? null) : null);
+        const text = sid ? payBounty(ctx.character, sid) : 'CEZA (motor): Ödülü ödemek için bir yerleşimin yönetimine ya da onun devriyesine gitmelisin.';
+        if (sid && enc?.kind === 'patrol' && enc.hostile && !enc.fighting) {
+          enc.hostile = false;
+          enc.foes = [];
+        }
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: sid ? 30 : 0, text } };
       }
@@ -1421,10 +1507,13 @@ export default function App() {
     const stage = stageRef.current;
     if (!canvas || !stage) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cssW = stage.clientWidth;
     const cssH = stage.clientHeight;
     if (cssW === 0 || cssH === 0) return;
+    // Tuval piksel sayısına üst sınır: 1440p/4K ekranda tam çözünürlükte her kare çizmek çok pahalı.
+    const quality = renderQualityRef.current;
+    const maxPx = quality === 'yuksek' ? 8_300_000 : quality === 'dengeli' ? 2_100_000 : 1_000_000;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(maxPx / (cssW * cssH)));
 
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
@@ -1448,7 +1537,7 @@ export default function App() {
     // 1. Base untouched terrain map
     if (mapImage && mapImage.complete && mapImage.naturalWidth > 0) {
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+      ctx.imageSmoothingQuality = quality === 'performans' ? 'low' : quality === 'dengeli' ? 'medium' : 'high';
       ctx.drawImage(mapImage, 0, 0, MAP_WIDTH, MAP_HEIGHT);
     }
 
@@ -1767,9 +1856,18 @@ export default function App() {
   ]);
 
   const drawWorldMapRef = useRef(drawWorldMap);
+  const mapDirtyRef = useRef(true);
   useEffect(() => {
     drawWorldMapRef.current = drawWorldMap;
+    mapDirtyRef.current = true;
   }, [drawWorldMap]);
+  useEffect(() => {
+    renderQualityRef.current = look.quality;
+    mapDirtyRef.current = true;
+  }, [look.quality]);
+  // F3: FPS / kare süresi göstergesi (React'e dokunmadan doğrudan DOM'a yazılır)
+  const perfBoxRef = useRef<HTMLDivElement | null>(null);
+  const perfOnRef = useRef(false);
 
   const activeCityIdRef = useRef(activeCityId);
   useEffect(() => {
@@ -1782,8 +1880,12 @@ export default function App() {
     let lastNow = performance.now();
     let lastShownIntMin = Math.floor(gameMinutesRef.current);
     let wasRunning = false;
+    let lastDrawNow = 0;
+    let pfFrames = 0, pfDraws = 0, pfDrawMs = 0, pfTickMs = 0, pfMaxGap = 0, pfStart = performance.now();
 
     const tick = (now: number) => {
+      const tickStart = performance.now();
+      if (perfOnRef.current) pfMaxGap = Math.max(pfMaxGap, now - lastNow);
       const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
       lastNow = now;
 
@@ -1943,6 +2045,16 @@ export default function App() {
             setKnowledgeVersion(kn.version);
           }
         }
+        // Oyuncu bir şehre girince şehrin yakın ekranı açılır, çıkınca kapanır
+        if (!godModeRef.current && kn.currentSettlement !== prevSettlement) {
+          const entered = kn.currentSettlement;
+          if (entered && WALLED_CITIES.some((c) => c.id === entered)) {
+            setInitialLandmarkId('overview');
+            setActiveCityId(entered);
+          } else if (prevSettlement && activeCityIdRef.current === prevSettlement) {
+            setActiveCityId(null);
+          }
+        }
         if (kn.interrupt) {
           const msg = kn.interrupt;
           kn.interrupt = null;
@@ -2007,12 +2119,39 @@ export default function App() {
             });
           }
         }
-        drawWorldMapRef.current(
-          waterAnimSecRef.current,
-          trafficAnimSecRef.current,
-          flickerSecRef.current,
-          gameMinutesRef.current
-        );
+        // Zaman dururken (yalnızca su/fener kıpırtısı) haritayı ~30 fps çiz; zaman akarken ya da
+        // kaydırma/yakınlaştırma/hover gibi bir değişiklik olunca hemen çiz. Menüler akıcı kalsın diye.
+        if (advance > 0 || mapDirtyRef.current || now - lastDrawNow >= 33) {
+          mapDirtyRef.current = false;
+          lastDrawNow = now;
+          const d0 = performance.now();
+          drawWorldMapRef.current(
+            waterAnimSecRef.current,
+            trafficAnimSecRef.current,
+            flickerSecRef.current,
+            gameMinutesRef.current
+          );
+          pfDrawMs += performance.now() - d0;
+          pfDraws++;
+        }
+      }
+
+      if (perfOnRef.current) {
+        pfFrames++;
+        pfTickMs += performance.now() - tickStart;
+        const span = now - pfStart;
+        if (span >= 500 && perfBoxRef.current) {
+          const c = canvasRef.current;
+          perfBoxRef.current.textContent =
+            `${Math.round((pfFrames * 1000) / span)} fps · çizim ${(pfDrawMs / Math.max(1, pfDraws)).toFixed(1)} ms · ` +
+            `kare ${(pfTickMs / pfFrames).toFixed(1)} ms · en uzun ara ${pfMaxGap.toFixed(0)} ms · ` +
+            `tuval ${c ? `${c.width}×${c.height}` : '-'} · dpr ${window.devicePixelRatio}`;
+          pfFrames = pfDraws = 0;
+          pfDrawMs = pfTickMs = pfMaxGap = 0;
+          pfStart = now;
+        }
+      } else {
+        pfStart = now;
       }
 
       rafId = requestAnimationFrame(tick);
@@ -2030,6 +2169,15 @@ export default function App() {
       if (e.code === 'Space' && godModeRef.current) {
         e.preventDefault();
         setGameSpeed((prev) => (prev === 0 ? 1 : 0));
+        return;
+      }
+      if (e.key === 'F3') {
+        e.preventDefault();
+        perfOnRef.current = !perfOnRef.current;
+        if (perfBoxRef.current) {
+          perfBoxRef.current.style.display = perfOnRef.current ? 'block' : 'none';
+          perfBoxRef.current.textContent = 'ölçülüyor...';
+        }
         return;
       }
       if (activeCityId) return;
@@ -2488,7 +2636,7 @@ export default function App() {
     // State'i başlangıç (varsayılan) değerlerine çevir
     setGridVisible(false);
     setAtmosphereVisible(true);
-    setLook({ fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88 });
+    setLook((l) => ({ fs: 1, eventsOp: 0.9, timeOp: 0.88, moveOp: 0.88, layout: 'genis', quality: l.quality, cityInfo: l.cityInfo }));
     setMovePos(null);
     setNarratorBox({ floating: false, x: 80, y: 80, w: 420, h: 620, op: 0.92 });
     setEventsPos(null);
@@ -2527,14 +2675,23 @@ export default function App() {
     setGuildDrawerOpen(false);
   }, [atGuildTavern, godMode, gameReady]);
 
+  // Şehir ekranı da aynı düzeni kullanır (alt düzende şehir, anlatı şeridinin üstünde kalır)
+  const layout: ScreenLayout = look.layout;
+  const layoutVars: Record<string, string> =
+    layout === 'klasik'
+      ? { '--side-w': 'clamp(360px, calc(100vw - 179.17vh), 480px)', '--ov-r': '0px', '--ov-b': '0px' }
+      : layout === 'alt'
+        ? { '--side-w': 'clamp(300px, 24vw, 420px)', '--alt-h': '34vh', '--ov-r': 'var(--side-w)', '--ov-b': 'var(--alt-h)' }
+        : { '--side-w': 'clamp(420px, 34vw, 640px)', '--ov-r': 'var(--side-w)', '--ov-b': '0px' };
+
   return (
     <KnowledgeContext.Provider value={knowledgeView}>
     <main
-      className="relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none flex"
-      style={{ ['--side-w' as string]: 'clamp(360px, calc(100vw - 179.17vh), 480px)' }}
+      className={`relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none ${layout === 'klasik' ? 'flex' : ''}`}
+      style={layoutVars}
     >
       {/* Sol: harita alanı. Harita bu alanı her zaman doldurur (siyah şerit kalmaz). */}
-      <div className="relative flex-1 min-w-0 h-full">
+      <div className={layout === 'klasik' ? 'relative flex-1 min-w-0 h-full' : 'absolute inset-0'}>
         {/* Dünya haritası tuvali */}
         <div ref={stageRef} className="w-full h-full">
           <canvas
@@ -2560,6 +2717,9 @@ export default function App() {
           />
         </div>
 
+        {/* Sahne kartları: haritanın sağ altı */}
+        <ScenePortraits now={displayedMinutes} op={encountersOp} />
+
         {/* Haritada parti üstüne gelince üyeler */}
         {!activeCity && hoveredPartyId && partyHoverPos && (() => {
           const hp = economyRef.current.guild.parties.find((p) => p.id === hoveredPartyId);
@@ -2580,7 +2740,7 @@ export default function App() {
               setInitialLandmarkId('tavern');
               setActiveCityId('altinova');
             }}
-            className="absolute top-3 right-3 z-30"
+            className="absolute top-3 right-[calc(var(--ov-r)+12px)] z-30"
             playerView={!godMode}
           />
         )}
@@ -2590,13 +2750,20 @@ export default function App() {
           <HexInspectorPanel
             hoveredCell={hoveredCell}
             activeCluster={activeCluster}
-            className="absolute bottom-3 right-3 z-20"
+            className="absolute bottom-[calc(var(--ov-b)+12px)] right-[calc(var(--ov-r)+12px)] z-20"
           />
         )}
 
+        {/* F3 performans göstergesi */}
+        <div
+          ref={perfBoxRef}
+          style={{ display: 'none' }}
+          className="fixed bottom-2 left-2 z-[60] pointer-events-none rounded bg-black/80 px-2 py-1 font-mono text-[11px] text-lime-300"
+        />
+
         {/* Ayarlar: her şeyi göster (izleyici modu) */}
         {settingsOpen && (
-          <div className="absolute top-3 right-3 z-30 w-[360px] max-w-[calc(100vw-24px)] rounded-lg border border-white/15 bg-[#12161b]/90 backdrop-blur-md p-3 text-xs text-slate-200 shadow-2xl space-y-3">
+          <div className="fixed top-3 right-[calc(var(--side-w)+12px)] z-40 w-[360px] max-w-[calc(100vw-24px)] rounded-lg border border-white/15 bg-[#12161b]/90 p-3 text-xs text-slate-200 shadow-2xl space-y-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-100">Ayarlar</span>
               <button type="button" onClick={() => setSettingsOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
@@ -2620,6 +2787,70 @@ export default function App() {
             </label>
             <div className="space-y-2 border-t border-white/10 pt-2.5">
               <span className="font-semibold text-slate-100">Görünüm</span>
+              <div className="space-y-1">
+                <span className="text-slate-300">Harita çizim kalitesi</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    ['yuksek', 'Yüksek', 'Tam çözünürlük. Büyük monitörde FPS düşebilir.'],
+                    ['dengeli', 'Dengeli', 'En fazla ~1080p kadar piksel çizer. Önerilen.'],
+                    ['performans', 'Performans', 'Daha az piksel, en akıcı. Harita biraz yumuşak görünür.'],
+                  ] as const).map(([id, label, tip]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      title={tip}
+                      onClick={() => setLook((l) => ({ ...l, quality: id }))}
+                      className={`rounded-md border px-2 py-1.5 cursor-pointer transition-colors ${
+                        look.quality === id
+                          ? 'border-amber-400/70 bg-amber-400/15 text-amber-100'
+                          : 'border-white/15 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="block text-[11px] text-slate-500">F3: FPS göstergesini aç/kapat</span>
+              </div>
+              <div className="space-y-1">
+                <span className="text-slate-300">Ekran düzeni</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    ['genis', 'Geniş panel', 'Tam ekran harita, sağda geniş yarı saydam panel'],
+                    ['alt', 'Anlatı altta', 'Tam ekran harita, anlatı ekranın altında enlemesine'],
+                    ['klasik', 'Klasik', 'Eski görünüm: harita solda, sağda koyu yan panel'],
+                  ] as const).map(([id, label, tip]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      title={tip}
+                      onClick={() => setLook((l) => ({ ...l, layout: id }))}
+                      className={`rounded-md border px-2 py-1.5 cursor-pointer transition-colors ${
+                        look.layout === id
+                          ? 'border-amber-400/70 bg-amber-400/15 text-amber-100'
+                          : 'border-white/15 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="flex items-start gap-2.5 cursor-pointer" title="Şehir ekranındaki sağ bilgi paneli">
+                <input
+                  type="checkbox"
+                  checked={godMode || look.cityInfo}
+                  disabled={godMode}
+                  onChange={(e) => setLook((l) => ({ ...l, cityInfo: e.target.checked }))}
+                  className="mt-0.5 accent-amber-400"
+                />
+                <span>
+                  Şehir bilgi paneli
+                  <span className="block mt-0.5 text-[11px] leading-snug text-slate-500">
+                    Şehir ekranında istatistik, pazar, gerilimler ve kişiler. Kapalıyken yalnızca şehrin kendisi görünür.
+                  </span>
+                </span>
+              </label>
               <label className="flex items-center gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2653,13 +2884,18 @@ export default function App() {
                 />
                 <span className="font-mono tabular-nums w-9 text-right">{Math.round(look.fs * 100)}%</span>
               </label>
-              <span className="block text-[11px] text-slate-400">Panel arka planı (0% = yalnızca yazılar görünür)</span>
-              {([
-                ['Anlatıcı', narratorBox.op, (v: number) => setNarratorBox((b) => ({ ...b, op: v }))],
-                ['Dünya olayları', look.eventsOp, (v: number) => setLook((l) => ({ ...l, eventsOp: v }))],
-                ['Tarih ve saat', look.timeOp, (v: number) => setLook((l) => ({ ...l, timeOp: v }))],
-                ['Hareket', look.moveOp, (v: number) => setLook((l) => ({ ...l, moveOp: v }))],
-              ] as const).map(([label, val, set]) => (
+              <div className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-slate-100">Opaklık Ayarları</span>
+                  <span className="block text-[11px] text-slate-400">Panel ve kart arka planı (0% = yalnızca yazılar görünür)</span>
+                </div>
+                {([
+                  ['Anlatıcı', narratorBox.op, (v: number) => setNarratorBox((b) => ({ ...b, op: v }))],
+                  ['Dünya olayları', look.eventsOp, (v: number) => setLook((l) => ({ ...l, eventsOp: v }))],
+                  ['Tarih ve saat', look.timeOp, (v: number) => setLook((l) => ({ ...l, timeOp: v }))],
+                  ['Hareket', look.moveOp, (v: number) => setLook((l) => ({ ...l, moveOp: v }))],
+                  ['Karşılaşma kartları', encountersOp, (v: number) => setEncountersOp(v)],
+                ] as const).map(([label, val, set]) => (
                 <label key={label} className="flex items-center gap-2">
                   <span className="w-36 shrink-0">{label}</span>
                   <input
@@ -2673,7 +2909,8 @@ export default function App() {
                   />
                   <span className="font-mono tabular-nums w-9 text-right">{Math.round(val * 100)}%</span>
                 </label>
-              ))}
+                ))}
+              </div>
             </div>
             <div className="space-y-2 border-t border-white/10 pt-2.5">
               <div className="flex items-center justify-between">
@@ -2748,8 +2985,14 @@ export default function App() {
           paneller "fixed" ile buradan çıkıp haritanın/şehrin üstünde durur. */}
       <aside
         ref={sideRef}
-        className="h-full shrink-0 flex flex-col gap-2 p-2 border-l border-white/10 bg-[#0b1014] overflow-y-auto"
-        style={{ width: 'var(--side-w)' }}
+        className={
+          layout === 'klasik'
+            ? 'h-full shrink-0 flex flex-col gap-2 p-2 border-l border-white/10 bg-[#0b1014] overflow-y-auto'
+            : `absolute top-0 right-0 z-[35] flex flex-col gap-2 p-3 overflow-y-auto ${
+                activeCity ? 'bg-[#0b1014] border-l border-white/10' : 'bg-gradient-to-l from-black/45 via-black/25 to-transparent'
+              }`
+        }
+        style={{ width: 'var(--side-w)', ...(layout === 'klasik' ? {} : { bottom: layout === 'alt' ? 'var(--alt-h)' : 0 }) }}
       >
         {/* Takvim, saat ve hız */}
         {/* Sürüklenip haritaya bırakılabilir; yan panele bırakınca ya da düğmeyle geri takılır */}
@@ -3135,8 +3378,14 @@ export default function App() {
             onPointerDown={handleNarratorPointerDown}
             className={
               floatNarr
-                ? 'fixed z-40 flex flex-col min-w-[300px] min-h-[220px] max-w-[96vw] max-h-[96vh] resize overflow-hidden'
-                : 'flex-1 min-h-0 flex flex-col'
+                ? 'fixed z-40 flex flex-col min-w-[300px] min-h-[220px] max-w-[96vw] max-h-[96vh] resize overflow-hidden select-text'
+                : layout === 'alt'
+                  ? activeCity
+                    ? 'fixed left-0 right-0 bottom-0 h-[var(--alt-h)] p-3 bg-[#0b1014] border-t border-white/10 flex flex-col select-text [&_.font-serif]:max-w-[120ch]'
+                    : 'fixed left-3 right-3 bottom-3 h-[calc(var(--alt-h)-12px)] flex flex-col select-text [&_.font-serif]:max-w-[120ch]'
+                  : layout === 'klasik'
+                    ? 'flex-1 min-h-0 flex flex-col select-text'
+                    : 'flex-1 min-h-[55vh] flex flex-col select-text'
             }
             style={floatNarr ? { ...opVar, left: nx, top: ny, width: nb.w, height: nb.h } : opVar}
           >
@@ -3155,8 +3404,6 @@ export default function App() {
                 {floatNarr && <span className="text-slate-500" title="Sağ alt köşeden boyutlandır">↘</span>}
               </div>
             )}
-          {/* Sahne: konuştuğun kişinin portresi ve karşına çıkanlar */}
-          <ScenePortraits now={displayedMinutes} />
           <NarratorPanel
             onSaveGame={async () => {
               await saveGame('el');
@@ -3198,8 +3445,17 @@ export default function App() {
             }}
             encounter={getEncounter()}
             now={displayedMinutes}
-            getBrief={() =>
-              buildPlayerBrief({
+            onImpressions={(ms) =>
+              applyImpressions(
+                { k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current },
+                ms
+              )
+            }
+            getBrief={() => {
+              // Sahnedeki varlıklar kendi kararlarını verir (yardım, soru, soygun, saldırı…) ve motor uygular
+              updateMinds({ k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current });
+              for (const n of takeCustodyNews()) narratorSession.addLog('engine', n);
+              return buildPlayerBrief({
                 k: knowledgeRef.current!,
                 economy: economyRef.current,
                 env: hexEnvRef.current,
@@ -3207,8 +3463,9 @@ export default function App() {
                 character: characterRef.current,
                 minutes: gameMinutesRef.current,
                 encounter: getEncounter(),
-              })
-            }
+              });
+            }}
+            wide={layout === 'alt' && !floatNarr}
             className={`${glassCls(nb.op)} flex-1 min-h-0 w-full!`}
           />
           </div>
@@ -3269,6 +3526,7 @@ export default function App() {
           initialLandmarkId={initialLandmarkId}
           onChangeSpeed={setGameSpeed}
           showSpeed={godMode}
+          showInfo={godMode || look.cityInfo}
           onClose={() => setActiveCityId(null)}
         />
       )}

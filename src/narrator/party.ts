@@ -27,6 +27,9 @@ import { isAdultMode } from './adultMode';
 import { addMemory, memorableFor, memoryLine, agoText } from './personalMemory';
 import { adultProfile, FEMBOY_NOTE, makeOffer, makeStrangerSpec, POLY_LABEL, type IndecentOffer, type PolyView } from './adultContent';
 import { formatMoney } from './items';
+import { pickWanderer, type WandererArchetype } from './npcMind';
+import { getSettlementContent } from '../settlements';
+import type { ApproachLocal } from '../settlements/types';
 
 /**
  * Parti: oyuncuyla birlikte yol alan yoldaşlar.
@@ -163,6 +166,8 @@ export interface Companion {
   adultOnly?: boolean;
   /** Geçici yabancı: bu zamandan sonra gider */
   expiresAt?: number;
+  /** Yolda karşılaşılan gezginin türü (npcMind: avci, haci, haydut…) */
+  archetype?: string;
 }
 
 export interface PairRel {
@@ -564,6 +569,16 @@ export function stepParty(w: PartyWorld, minutes: number): PartyStepResult {
   if (party.lastDayAt < 0) party.lastDayAt = w.minutes;
   if (w.activity === 'rest' || w.activity === 'sleep') party.restRun += minutes;
   else party.restRun = 0;
+  // Yolda tanışılan aday, oyuncuyla son 3 saatte konuştuysa ve hâlâ yanındaysa onunla birlikte yürür;
+  // son sohbetten sonra 8 saat (bir uyku boyu) yanında kalır. Yoksa tanışılan yerde kalıp sahneden düşerdi.
+  for (const c of Object.values(party.companions)) {
+    const spot = c.roadSpot;
+    if (c.status !== 'aday' || !spot || spot.until <= w.minutes || w.minutes - c.lastTalkAt > 3 * HOUR) continue;
+    if (Math.hypot(spot.x - w.k.x, spot.y - w.k.y) * KM_PER_PX >= 1.5) continue;
+    spot.x = w.k.x;
+    spot.y = w.k.y;
+    spot.until = Math.max(spot.until, c.lastTalkAt + 8 * HOUR);
+  }
   let changed = false;
   while (w.minutes - party.lastHourAt >= HOUR) {
     party.lastHourAt += HOUR;
@@ -1173,6 +1188,22 @@ const EVENTS: PartyEvent[] = [
     },
   },
   {
+    // Yolda kendi işinde gücünde bir gezgin: avcı, hacı, satıcı, kaçak, haydut… Ne yapacağına kendisi karar verir (npcMind)
+    id: 'gezgin',
+    ctx: ['orman', 'yol'],
+    cooldown: 2 * DAY,
+    weight: 3,
+    run: (w, out) => {
+      if (w.encounterKind) return false;
+      const c = makeWanderer(w);
+      out.notes.push(
+        `Yolda biriyle karşılaştın: ${c.occupation}. ${c.look} O da seni fark etti ve durdu; ne yapacağına kendisi karar veriyor. (Konuşmak için "konus", kisi: ${c.id}.)`
+      );
+      out.interrupt = out.interrupt ?? 'Yolda biriyle karşılaştın.';
+      return true;
+    },
+  },
+  {
     id: 'ani_hatirla',
     ctx: ['kamp', 'yol', 'orman', 'sehir'],
     cooldown: 2 * DAY,
@@ -1501,6 +1532,68 @@ function makeStranger(w: PartyWorld): Companion {
   return c;
 }
 
+/** Yolda karşılaşılan sıradan bir gezgin: kişiliği türünden gelir, birkaç saat sonra yoluna devam eder */
+function makeWanderer(w: PartyWorld): Companion {
+  const { a, name, female } = pickWanderer();
+  const homeSid = WALLED_CITIES.map((c) => ({ id: c.id as SettlementId, d: w.distKm(c.id as SettlementId) })).sort((x, y) => x.d - y.d)[0]?.id ?? 'altinova';
+  const race = homeSid === 'camliyuva' && rollDie(100) <= 50 ? 'hayvan-kin' : homeSid === 'yesilkoru' && rollDie(100) <= 35 ? 'elf' : 'insan';
+  return buildWanderer(w.k, w.minutes, a, name, female, race, homeSid);
+}
+
+/** Bir yerleşimin çevresinde kendi başına dolaşan yerli (avcı, gözcü, otacı…); bkz. approach.ts */
+export function meetLocal(k: PlayerKnowledge, minutes: number, homeSid: SettlementId, a: ApproachLocal): Companion {
+  const female = rollDie(100) <= 45;
+  const names = getSettlementContent(homeSid)?.names;
+  const pool = names ? (female ? names.female : names.male) : [];
+  const name = pool.length ? pool[rollDie(pool.length) - 1] : pickWanderer().name;
+  const c = buildWanderer(k, minutes, { ...a, weight: a.weight }, name, female, a.race, homeSid);
+  bump();
+  return c;
+}
+
+function buildWanderer(k: PlayerKnowledge, minutes: number, a: WandererArchetype, name: string, female: boolean, race: string, homeSid: SettlementId): Companion {
+  party.strangerSeq = (party.strangerSeq ?? 0) + 1;
+  const id = `gz_${party.strangerSeq}`;
+  const w = { k, minutes };
+  const fighter = a.role === 'savaşçı';
+  const good = a.axes.merhamet + a.axes.durustluk >= 2;
+  const c: Companion = {
+    ...blank(),
+    id,
+    name,
+    race,
+    female,
+    age: 20 + rollDie(35),
+    occupation: a.occupation,
+    look: a.look,
+    traits: a.traits,
+    axes: { ...a.axes },
+    values: good ? { yardim: 2, comertlik: 1, acimasizlik: -2, masuma_zarar: -3 } : {},
+    fears: [],
+    goalHint: a.goalHint,
+    goal: a.goal,
+    secrets: [],
+    romance: { open: rollDie(100) <= 50, likes: female ? 'erkek' : 'kadın', pace: 'yavaş', drawnTo: 'dürüstlük, cesaret', putOffBy: 'kabalık, yalan', jealous: false },
+    role: a.role,
+    hp: fighter ? 14 : 9,
+    maxHp: fighter ? 14 : 9,
+    ac: fighter ? 14 : 11,
+    atk: fighter ? 4 : 2,
+    dmg: fighter ? [1, 8] : [1, 4],
+    home: { sid: homeSid, lm: 'tavern', road: true },
+    joinTrust: good ? 35 : 55,
+    joinTerms: 'Bir süreliğine yol arkadaşlığı edebilir; kendi işi bitince yoluna gider.',
+    trust: 0,
+    stage: 0,
+    attraction: 20 + rollDie(30),
+    archetype: a.id,
+    expiresAt: w.minutes + DAY,
+  };
+  c.roadSpot = { x: w.k.x, y: w.k.y, until: w.minutes + 4 * HOUR };
+  party.companions[id] = c;
+  return c;
+}
+
 /** +18: oyuncunun ahlaksız teklife cevabı. Kabul ya da ret tamamen oyuncunun kararı. */
 export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: number): PartyActionResult {
   const o = party.offer;
@@ -1547,7 +1640,7 @@ export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: n
 function rollEvent(w: PartyWorld, out: PartyStepResult): boolean {
   const ctx = contextOf(w);
   const ms = members();
-  const pool = EVENTS.filter((e) => e.ctx.includes(ctx) && (party.cooldowns[e.id] ?? -Infinity) <= w.minutes && (e.id === 'yolcu' || ms.length > 0));
+  const pool = EVENTS.filter((e) => e.ctx.includes(ctx) && (party.cooldowns[e.id] ?? -Infinity) <= w.minutes && (e.id === 'yolcu' || e.id === 'gezgin' || ms.length > 0));
   if (!pool.length) return false;
   if (w.activity === 'sleep') {
     // Uyurken yalnızca nöbetçinin duyduğu bir ses olabilir
@@ -1687,7 +1780,7 @@ export function chatMember(c: Companion, tutum: 'olumlu' | 'olumsuz' | 'notr' | 
 }
 
 /** Mizaç sözcüklerinden kişilik eksenleri (sakinler için) */
-function axesFromTraits(traits: string[], disposition: string): Record<Axis, number> {
+export function axesFromTraits(traits: string[], disposition: string): Record<Axis, number> {
   const a: Record<Axis, number> = { cesaret: 0, merhamet: 0, hirs: 0, durustluk: 0, sosyallik: 0, sadakat: 1 };
   const t = traits.map(fold).join(' ');
   const has = (...ws: string[]) => ws.some((x) => t.includes(fold(x)));

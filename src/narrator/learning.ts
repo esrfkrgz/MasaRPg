@@ -1,3 +1,4 @@
+import { serviceBlock } from '../strangers';
 import type { WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { effectiveTrust } from '../settlementPolitics';
@@ -21,7 +22,7 @@ import {
   type FactionId,
   type SkillId,
 } from './skills';
-import { getPlace, peopleHere, shiftTrust, type PersonHere } from './town';
+import { getPlace, partyList, peopleHere, shiftTrust, type PersonHere } from './town';
 import { offerMasteryTrial } from './questEngine';
 
 /**
@@ -209,6 +210,8 @@ export function resolveLesson(
     trust = m?.trust ?? 0;
     if (trust < 15) return { minutes: 2, text: `ÖĞRENME (motor): ${t.name} sana henüz bildiklerini öğretecek kadar güvenmiyor.` };
   } else if (k.currentSettlement) {
+    const block = serviceBlock(economy, k.currentSettlement, 'ders', partyList());
+    if (block) return { minutes: 2, text: block };
     trust = effectiveTrust(economy, t.id, k.currentSettlement as never);
     const need = t.mood === 'kibirli' ? 25 : -5;
     if (trust < need) return { minutes: 2, text: `ÖĞRENME (motor): ${t.name} seni tanımadığı birine ders vermez${t.mood === 'kibirli' ? '; kendini beğenmiş biri, önce saygısını kazanmalısın' : ''}.` };

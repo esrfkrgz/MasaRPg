@@ -206,7 +206,7 @@ const RANK_TARGET_SIZE: Record<GuildRank, number> = { C: 4, B: 5, A: 6 };
 const RANK_MEMBER_UPKEEP: Record<GuildRank, number> = { C: 30, B: 36, A: 42 };
 
 /** Irka göre maceracı ömrü: emekliliğin başladığı yaş ve yaşlılık */
-const RETIRE_AGE: Record<Race, number> = { insan: 46, 'hayvan-soylu': 42, elf: 650 };
+const RETIRE_AGE: Record<Race, number> = { insan: 46, 'hayvan-soylu': 42, elf: 650, cüce: 140, ork: 40, kuzeyli: 48 };
 
 export function memberAge(m: PartyMember, now: number): number {
   return Math.max(0, Math.floor((now - m.bornAt) / YEAR));

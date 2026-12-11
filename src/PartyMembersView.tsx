@@ -20,6 +20,9 @@ const RACE_LABEL: Record<PartyMember['race'], string> = {
   insan: 'İnsan',
   elf: 'Elf',
   'hayvan-soylu': 'Hayvan-soylu',
+  cüce: 'Cüce',
+  ork: 'Ork',
+  kuzeyli: 'Kuzeyli',
 };
 
 function Bar({ value, color }: { value: number; color: string }) {
@@ -168,7 +171,7 @@ export function PartyHoverCard({ party, now, x, y }: { party: AdventurerParty; n
   const top = Math.min(y + 14, (typeof window !== 'undefined' ? window.innerHeight : 900) - 70 - members.length * 46);
   return (
     <div
-      className="pointer-events-none fixed z-30 w-[280px] rounded-lg border border-white/15 bg-[#12161b]/95 p-2.5 text-slate-100 shadow-2xl backdrop-blur-md"
+      className="pointer-events-none fixed z-30 w-[280px] rounded-lg border border-white/15 bg-[#12161b]/95 p-2.5 text-slate-100 shadow-2xl"
       style={{ left, top: Math.max(8, top) }}
     >
       <div className="mb-1.5 flex items-baseline justify-between gap-2">

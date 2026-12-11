@@ -240,13 +240,21 @@ export function resolveQuestAction(
     return { minutes: 1, text: `GÖREV (motor): "${q.title}" henüz bitmedi (${q.progress ?? 0}/${q.need ?? rule.need}). ${whereHint(q, rule, k, economy)}`, diceLogs: logs };
   }
   // İşi veren yolculuktaysa (kervanbaşı gibi) işin verildiği yerde ailesine ya da yardımcısına teslim edilir
-  const proxy = !giverHere(k, economy, q) && giverAway(economy, q) && k.currentSettlement === q.settlementId && getPlace(k) === q.landmarkId;
+  // İşi veren öldüyse ya da kalıcı olarak gittiyse (görevden alındı, kayıp) yakınları teslim alır
+  const gone = !!economy.npcFlags?.[q.giverId]?.inactive;
+  const proxy = !giverHere(k, economy, q) && (giverAway(economy, q) || gone) && k.currentSettlement === q.settlementId && getPlace(k) === q.landmarkId;
   if (!giverHere(k, economy, q) && !proxy) {
-    return { minutes: 0, text: `GÖREV (motor): Teslim için ${q.giverName} kişisinin yanında olmalısın (${getSettlementName(q.settlementId)}).`, diceLogs: logs };
+    return {
+      minutes: 0,
+      text: gone
+        ? `GÖREV (motor): ${q.giverName} artık yok (${economy.npcFlags?.[q.giverId]?.text ?? 'gitti'}); işi, verildiği yerde yakınlarına teslim edebilirsin (${getSettlementName(q.settlementId)}).`
+        : `GÖREV (motor): Teslim için ${q.giverName} kişisinin yanında olmalısın (${getSettlementName(q.settlementId)}).`,
+      diceLogs: logs,
+    };
   }
   return {
     minutes: 10,
-    text: `GÖREV (motor): "${q.title}" işini ${proxy ? `${q.giverName} yolda olduğu için yardımcısına` : `${q.giverName} kişisine`} teslim ettin. ${completeQuest(q, k, economy, c, now, rand, label)}`.trim(),
+    text: `GÖREV (motor): "${q.title}" işini ${proxy ? (gone ? `${q.giverName} artık burada olmadığı için yakınlarına` : `${q.giverName} yolda olduğu için yardımcısına`) : `${q.giverName} kişisine`} teslim ettin. ${completeQuest(q, k, economy, c, now, rand, label)}`.trim(),
     diceLogs: logs,
   };
 }
@@ -271,6 +279,7 @@ function completeQuest(q: NpcQuest, _k: PlayerKnowledge, economy: WorldEconomySt
       actor: label,
       what: `${getNpcProfile(q.giverId)?.short ?? q.giverName} için "${q.title.toLocaleLowerCase('tr')}" işini görmüş`,
       lifeDays: 15,
+      rep: 4,
     });
   }
   const chain = q.concernKey.startsWith('zincir:')
@@ -353,7 +362,7 @@ export function describePlayerQuests(economy: WorldEconomyState, now: number, k?
     const done = (q.progress ?? 0) >= (q.need ?? r.need);
     const where = done ? '' : ` · ${whereHint(q, r, k, economy).replace(/ \("gorev" ugras.*$/, '')}`;
     lines.push(
-      `- [${q.id}] ${q.title} (${q.giverName}, ${getSettlementName(q.settlementId)}) · ${done ? 'İŞ BİTTİ, teslim edilecek' : `ilerleme ${q.progress ?? 0}/${q.need ?? r.need}`}${where} · kalan ${Math.max(0, Math.ceil((q.expiresAt - now) / DAY))} gün · ödül ${rewardText(q)}.`
+      `- [${q.id}] ${q.title} (${q.giverName}${economy.npcFlags?.[q.giverId]?.inactive ? ` · ARTIK YOK: ${economy.npcFlags[q.giverId].text}; yakınları teslim alır` : ''}, ${getSettlementName(q.settlementId)}) · ${done ? 'İŞ BİTTİ, teslim edilecek' : `ilerleme ${q.progress ?? 0}/${q.need ?? r.need}`}${where} · kalan ${Math.max(0, Math.ceil((q.expiresAt - now) / DAY))} gün · ödül ${rewardText(q)}.`
     );
   }
   return lines;

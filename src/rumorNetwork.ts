@@ -1,4 +1,6 @@
 import type { SettlementId, WorldEconomyState } from './economySimulation';
+import { getSettlementContent } from './settlements';
+import { addReputation } from './settlementPolitics';
 import { locative } from './turkishText';
 
 /**
@@ -70,6 +72,10 @@ export interface Rumor {
   /** Söylentinin ayrıntısı (ör. yapılan iyilik) */
   what?: string;
   heard: Partial<Record<SettlementId, RumorHeard>>;
+  /** Oyuncunun işiyse: kaynağında ünü ne kadar değiştirdi; başka yerleşime varınca azalarak oraya da yansır */
+  rep?: number;
+  /** Ünün yansıdığı yerleşimler (iki kez sayılmasın) */
+  repApplied?: SettlementId[];
 }
 
 export interface RumorInput {
@@ -82,6 +88,8 @@ export interface RumorInput {
   actor?: string;
   what?: string;
   lifeDays?: number;
+  /** Oyuncunun işi kaynağında ünü ne kadar değiştirdi (bkz. Rumor.rep) */
+  rep?: number;
 }
 
 export interface RumorView {
@@ -132,6 +140,7 @@ export function addRumor(state: WorldEconomyState, input: RumorInput): Rumor {
       same.place = input.place ?? same.place;
       same.actor = input.actor ?? same.actor;
       same.what = input.what ?? same.what;
+      if (input.rep) same.rep = (same.rep ?? 0) + input.rep;
       same.expiresAt = input.at + life;
       // Yeni gelişme: haber kaynağından yeniden yayılır
       same.heard = { [origin]: { at: input.at, hops: 0 } };
@@ -151,17 +160,34 @@ export function addRumor(state: WorldEconomyState, input: RumorInput): Rumor {
     actor: input.actor,
     what: input.what,
     heard: { [origin]: { at: input.at, hops: 0 } },
+    rep: input.rep,
+    repApplied: input.rep ? [origin] : undefined,
   };
   rumors.unshift(rumor);
   if (rumors.length > MAX_RUMORS) rumors.length = MAX_RUMORS;
   return rumor;
 }
 
-function learn(r: Rumor, where: SettlementId, at: number, hops: number) {
+/** Ünün başka yerleşime yansıma oranı, el değiştirme sayısına göre (abartı da var, unutma da) */
+const REP_ECHO = [1, 0.35, 0.2, 0.1];
+const ECHO_CAP = 30;
+
+function learn(state: WorldEconomyState, r: Rumor, where: SettlementId, at: number, hops: number) {
   if (where === 'goblin-ini') return;
   const known = r.heard[where];
   if (!known || hops < known.hops) {
     r.heard[where] = { at: known ? Math.min(known.at, at) : at, hops };
+  }
+  // Oyuncunun adı ondan önce gelir: işin haberi vardığı yerde ününü de biraz değiştirir
+  if (r.rep && CIVILIZED.includes(where) && !(r.repApplied ??= []).includes(where)) {
+    r.repApplied.push(where);
+    // Kapalı topluluklar dışarıdan gelen övgüye yavaş inanır (kötü habere değil)
+    const stance = getSettlementContent(where)?.stranger?.stance;
+    const trust = r.rep > 0 ? (stance === 'kapalı' ? 0.5 : stance === 'temkinli' ? 0.75 : 1) : 1;
+    let d = r.rep * REP_ECHO[Math.min(hops, REP_ECHO.length - 1)] * trust;
+    // Yalnız duyulanla kimse çok sevilmez: söylenti ünü en çok ECHO_CAP'e taşır, ötesi orada iş görmekle gelir
+    if (d > 0) d = Math.min(d, Math.max(0, ECHO_CAP - (state.reputation?.[where] ?? 0)));
+    if (Math.abs(d) >= 0.2) addReputation(state, where, Math.round(d * 10) / 10);
   }
 }
 
@@ -180,7 +206,7 @@ export function spreadRumorsByCaravan(
     if (r.expiresAt <= arriveAt) continue;
     const src = r.heard[from];
     if (!src || src.at > departAt) continue;
-    learn(r, to, arriveAt, src.hops + 1);
+    learn(state, r, to, arriveAt, src.hops + 1);
   }
 }
 
@@ -196,7 +222,7 @@ export function stepRumorNetwork(state: WorldEconomyState, now: number) {
         const h = r.heard[src];
         if (!h) continue;
         const arrive = h.at + link.days * DAY;
-        if (arrive <= now && arrive < r.expiresAt) learn(r, dst, arrive, h.hops + 1);
+        if (arrive <= now && arrive < r.expiresAt) learn(state, r, dst, arrive, h.hops + 1);
       }
     }
   }

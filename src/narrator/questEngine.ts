@@ -34,6 +34,7 @@ import {
 } from './skills';
 import type { Teacher } from './learning';
 import { isStealth, startSagaPursuit, trails } from './trails';
+import { shiftReputation } from './playerWorld';
 
 /**
  * Serüven motoru: dünyanın o anki gerçek hâlinden doğan görevler.
@@ -880,6 +881,8 @@ function completeSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerK
     if (fn) out.push(fn);
   }
   if (sold) out.push(shiftFaction(c, 'karaborsa', 12) ?? '');
+  // Yerleşimin ünü: iş kimin derdiyse oranın halkı hatırlar
+  out.push(shiftReputation(economy, s.sid, sold ? -2 : harmedInnocent ? 1 : 4) ?? '');
   if (s.reward.lesson) {
     out.push(`${s.giver} sana teşekkür olarak ${SKILLS[s.reward.lesson].label} hakkında bildiklerini anlattı.`);
     out.push(...addSkillXp(c, s.reward.lesson, 6, now, 5));
@@ -912,6 +915,7 @@ function completeSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerK
     actor: c.name,
     what: `"${s.title.toLocaleLowerCase('tr')}" işini bitirmiş`,
     lifeDays: 20,
+    rep: sold ? 0 : 4,
   });
   if (t) out.push(`UNVAN: Halk sana artık "${t.label}" diyor.`);
   out.push(...gainXp(c, 60 + Math.round(s.reward.money / 6), 'serüven'));

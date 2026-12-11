@@ -37,6 +37,8 @@ export interface SaveData {
   adult?: boolean;
   /** Karakter hafızası: kişi başına oyuncuyla ilgili anılar */
   memories?: MemoryStore;
+  /** Karşılaşılan varlıkların oyuncu hakkındaki kararları ve izlenimleri (npcMind) */
+  minds?: Record<string, import('./npcMind').MindState>;
   /** Yolda görülüp henüz toplanmamış şeyler (konum → eşyalar) */
   spotFinds?: Record<string, string[]>;
   /** Kişiyle son konuşma anları */

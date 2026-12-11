@@ -23,7 +23,7 @@ export interface Foe {
 }
 
 export interface Encounter {
-  kind: 'goblin' | 'beast' | 'patrol';
+  kind: 'goblin' | 'beast' | 'patrol' | 'kisi';
   label: string;
   hostile: boolean;
   /** Dövüş başladı mı (saklanma ancak başlamadan işe yarar) */
@@ -55,6 +55,10 @@ export interface Encounter {
   warnings?: number;
   /** Serüvenin dövüşü (questEngine sonucu işler) */
   sagaId?: number;
+  /** Kendi kararıyla yolunu kesen kişi (npcMind) */
+  mindId?: string;
+  /** Soygun ya da haraç talebi: oyuncu "ver" ile boyun eğebilir */
+  demand?: { by: string; mindId: string; money: number; food: boolean; text: string };
 }
 
 type BeastKind = WildlifeGroupState['kind'];
@@ -119,6 +123,12 @@ export interface PatrolProfile {
   look: string;
   mandate: string;
   foeTitle: string;
+  /** Nasıl konuşurlar (anlatıcının karakter kartı) */
+  speech: string;
+  /** Örnek bir söz (tarzı göstermek için; aynen kullanılmaz) */
+  sample: string;
+  /** Ne bilirler (bilmediklerini söylemezler) */
+  knows: string;
   hp: number;
   ac: number;
   atk: number;
@@ -137,6 +147,9 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       mandate:
         'Yeşilkoru sınır devriyesi: ormanı ve kutsal koruyu izinsiz yabancılardan, kaçak avcılardan ve goblin izlerinden korurlar. Mesafeli, kuşkucu ve otoriterdirler; yabancıyı hemen durdurup kim olduğunu, burada ne aradığını sorgular, tatmin olmazlarsa ormandan çıkmasını emreder ya da oklarını doğrultur.',
       foeTitle: 'elf korucu',
+      speech: 'ölçülü, resmî ve soğuk; kısa ve kusursuz cümleler kurar, yabancıya "yabancı" diye hitap eder, duygusunu belli etmez, gereksiz söz etmez; emir kipini rahat kullanır',
+      sample: 'Dur, yabancı. Adını ve bu ormanda ne aradığını söyle.',
+      knows: "Yeşilkoru'nun ormanı, yolları ve kuralları; şehrin hangi yönde olduğu ve kapıda yabancıların sorgulandığı; uzak diyarlar hakkında az şey",
       hp: 13,
       ac: 14,
       atk: 5,
@@ -153,6 +166,9 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       mandate:
         'Çamlıyuva avcı devriyesi: doğrudan ve gururlu konuşurlar; kokunu ve izini süzer, av bölgesinde ne aradığını sorar, saygısızlık ya da kaçak avcılık sezerlerse yolunu kesip geri çevirirler.',
       foeTitle: 'avcı',
+      speech: 'doğrudan, gururlu ve kısa; koku, iz ve av benzetmeleri kullanır, kaba ama dürüst; dolandırmaz',
+      sample: 'Kokun buralı değil. Av yerimizde ne arıyorsun?',
+      knows: "Çamlıyuva'nın av bölgesi, izler, hayvanlar ve köyün yeri",
       hp: 14,
       ac: 13,
       atk: 5,
@@ -169,6 +185,9 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       mandate:
         'Altınova muhafız devriyesi: kuralcı ve otoriterdirler; nereden gelip nereye gittiğini sorar, şüpheli gördüğünü sorgular ve gerekirse eşya kontrolü ya da geri dönme emri dayatırlar.',
       foeTitle: 'muhafız',
+      speech: 'kuralcı ve otoriter; yüksek sesle emir verir, "sen" diye hitap eder, kanun ve izin sözcükleri sık geçer',
+      sample: 'Dur orada! Nereden gelip nereye gittiğini söyle.',
+      knows: "Altınova'nın yolları, kapı kuralları, şehrin yeri ve son asayiş olayları",
       hp: 12,
       ac: 14,
       atk: 4,
@@ -185,6 +204,9 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       mandate:
         'Başakbükü köy bekçileri: goblin baskınlarından ötürü gergin ve tetiktedirler; silahlı ya da yaralı bir yabancıyı hemen durdurup niyetini kanıtlamasını isterler.',
       foeTitle: 'bekçi',
+      speech: 'gergin ve kaba köy ağzı; kısa, kuşkulu sorular sorar, goblinlerden söz eder, sesi titrek ama kararlı',
+      sample: 'Kimsin sen? Elini silahından uzak tut, goblin artığı mısın yoksa?',
+      knows: 'Başakbükü köyü, tarlalar, yakın goblin baskınları',
       hp: 10,
       ac: 12,
       atk: 3,
@@ -201,6 +223,9 @@ const PATROL_PROFILES: { match: RegExp; profile: PatrolProfile }[] = [
       mandate:
         'Söğütçay sınır korucuları: uyanık ve pratiktirler; yabancıyı durdurup haber ve niyet sorar, kuşku uyandıranı sınır hattından uzak tutarlar.',
       foeTitle: 'korucu',
+      speech: 'pratik ve sakin; haber ve niyet sorar, kısa ve iş bitirici konuşur',
+      sample: 'Selam, yolcu. Hangi yoldan geldin, gözüne bir şey çarptı mı?',
+      knows: "Söğütçay'ın sınırı, nehir yolu ve köyün yeri",
       hp: 11,
       ac: 13,
       atk: 4,

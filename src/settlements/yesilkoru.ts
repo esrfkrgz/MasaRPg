@@ -1,3 +1,4 @@
+import type { ApproachProfile } from './types';
 import { ELF_FEMALE_NAMES, ELF_LIFE, ELF_MALE_NAMES, clamp, type ChainDef, type ConcernDef, type QuestTemplate, type SettlementContent } from './types';
 
 /**
@@ -230,6 +231,15 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
   ],
   liraen: [
     {
+      kind: 'araştır',
+      title: 'Kök Anması için kayıp adlar',
+      text: 'Bekçi Liraen: "Şölende yangında ölenlerin adları Kök\'e okunur. Ama on yedi adın kaydı yanmış. Eski ailelerin ağaçlarını dolaş, köklerin dibindeki taş levhaları oku; bir ad bile bulsan, o elf unutulmaktan kurtulur."',
+      days: 12,
+      gold: [30, 50],
+      minTrust: 10,
+      rewardNote: 'Kök\'e bir ad daha okunur; elfler bunu unutmaz.',
+    },
+    {
       kind: 'getir',
       title: 'Yanmış rafların kopyası',
       text: 'Bekçi Liraen: "Yangın yılının kayıtlarının bir kopyası Altınova konağında olmalı; o yıl iki şehir arasında mektuplaşılmış. Bulabilir misin?"',
@@ -277,6 +287,14 @@ const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
     },
   ],
   caeryth: [
+    {
+      kind: 'koru',
+      title: 'Yanık ağaçların nöbeti',
+      text: 'Komutan Caeryth: "Yangında ölenlerin anı ağaçlarından biri gece balta yemiş. Kim olursa olsun, anıya el kaldıran Kök\'ü yaralar. İki gece o ağaçların arasında nöbet tut; geleni gör."',
+      days: 6,
+      gold: [40, 65],
+      minTrust: 15,
+    },
     {
       kind: 'koru',
       title: 'Sınır taşlarını yenile',
@@ -520,11 +538,83 @@ const CHAINS: ChainDef[] = [
   },
 ];
 
+/** Yaklaşırken: işaretler, devriye sıklığı, yalnız dolaşan yerliler */
+const APPROACH: ApproachProfile = {
+  radiusKm: 9,
+  patrolBoost: 3,
+  localsPerHour: 70,
+  signs: [
+    { maxKm: 9, text: 'Bazı ağaçların gövdesinde, göz hizasında, kabuğa ince ince oyulmuş yaprak biçimli küçük işaretler var; eski ama bakımlı, biri bunları düzenli tazeliyor.' },
+    { maxKm: 7.5, text: 'Yerde ölü dal ve devrik kütük neredeyse hiç yok; bu orman birileri tarafından özenle temizleniyor ve kollanıyor.' },
+    { maxKm: 6, text: 'Neredeyse görünmeyen, yalnızca dikkatle bakınca seçilen dar bir patika ağaçların arasından {yon} yönüne kıvrılıyor; üstünde iz bırakmayacak kadar hafif adımlar yürümüş.', stop: true },
+    { maxKm: 5, text: 'Bir dala asılmış, rüzgârda hafifçe dönen tüy ve örgü ipten bir tılsım; birileri buraya bilerek koymuş.' },
+    { maxKm: 4, text: 'Rüzgâr {yon} yönünden arada bir ince bir ezgi getiriyor; flüt mü şarkı mı, ayırt edilemeyecek kadar uzak.' },
+    { maxKm: 2.5, text: 'Ağaçların üstünde {yon} yönünde ince, mavimsi duman telleri yükseliyor; havada tütsü ve reçine kokusu var.' },
+    { maxKm: 1.2, text: 'Dev ağaçların yüksek dallarında yapraklarla örtülmüş ahşap gözetleme platformları seçiliyor; biri oradan bakıyor olabilir.' },
+  ],
+  locals: [
+    { id: 'elf_avci', race: 'elf', occupation: 'yalnız bir elf avcı', look: 'Uzun ve ince; yaprak desenli deri giysiler, sırtında uzun bir yay, belinde avlanmış bir tavşan. Yürürken neredeyse ses çıkarmıyor.', traits: ['sessiz', 'temkinli', 'mesafeli'], axes: { cesaret: 1, merhamet: 0, hirs: 0, durustluk: 1, sosyallik: -1, sadakat: 1 }, goal: 'Avını alıp karanlıktan önce şehre dönmek.', goalHint: 'Av peşinde; yabancıyı tartıyor.', role: 'izci', weight: 4 },
+    { id: 'elf_gozcu', race: 'elf', occupation: 'tek başına dolaşan bir elf gözcü', look: 'Yeşil-kahverengi pelerin, yayı elinde ama oku yayında değil; ağaçların arasından seni bir süredir izliyormuş gibi çıktı.', traits: ['kuşkucu', 'ölçülü', 'görev bilinçli'], axes: { cesaret: 1, merhamet: 0, hirs: 0, durustluk: 1, sosyallik: -1, sadakat: 2 }, goal: 'Sınırı izlemek, gördüğü yabancıyı korucu devriyesine bildirmek.', goalHint: 'Seni sorgulamak istiyor gibi.', role: 'izci', weight: 3 },
+    { id: 'elf_otaci', race: 'elf', occupation: 'şifalı ot toplayan bir elf otacı', look: 'Kollarında sepet, parmakları yeşile boyanmış; saçına küçük beyaz çiçekler takılı.', traits: ['sakin', 'meraklı', 'nazik ama mesafeli'], axes: { cesaret: 0, merhamet: 2, hirs: -1, durustluk: 1, sosyallik: 0, sadakat: 1 }, goal: 'Şifahane için nadir bir kökü bulmak.', goalHint: 'Yerde bir şey arıyor.', role: 'şifacı', weight: 3 },
+    { id: 'elf_ozan', race: 'elf', occupation: 'ormanda tek başına dolaşan genç bir elf ozan', look: 'Sırtında ince bir lir, giysileri süslü; yabancıyı görünce gözlerinde merak parladı.', traits: ['meraklı', 'konuşkan', 'saf'], axes: { cesaret: 0, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 2, sadakat: 0 }, goal: 'Yeni bir şarkı için ilham aramak.', goalHint: 'Seninle konuşmak istiyor gibi.', role: 'yolcu', weight: 1 },
+  ],
+};
+
 export const YESILKORU: SettlementContent = {
   id: 'yesilkoru',
   race: 'elf',
   governance: 'konsey',
   scale: 'şehir',
+  stranger: {
+    stance: 'kapalı',
+    summary:
+      'Yeşilkoru yabancıya kapalıdır. Elfler insanları kısa ömürlü ve aceleci bulur; şehre ancak sorgudan geçip ya biri kefil olarak ya da gözetim altında girilir. Gözetimdeki yabancı yalnızca dış halkada (Yaprak Pazarı, kanal ve köprüler, liman, şifahane) dolaşabilir; koru mahallelerine, arşive ve meclis salonuna güven kazanmadan alınmaz. Kimse bir yabancıya "seni kolayca içeri alırlar" diyemez.',
+    gate:
+      'Kapıdaki korucu muhafızlar yabancıyı durdurur: adını, nereden geldiğini, ne istediğini, kimin tanıdığı olduğunu sorar. Silahını teslim etmesi istenebilir. Kefil yoksa bir gözcüyle ve yalnızca dış halkaya girmesine izin verilir; şüpheli bulunursa geri çevrilir.',
+    gateMinutes: 30,
+    watcher: 'genç bir korucu gözcü; birkaç adım geriden izler, kapalı mekânlara girmeye kalkarsa yolu keser',
+    places: { streets: 20, archive: 30, manor: 40 },
+    fullAt: 35,
+    refuseBelow: -20,
+    faction: 'elfler',
+    services: { ev: 'kabul', ders: 'kefil' },
+    sponsor: 20,
+    exiles: {
+      yd_lyra: {
+        penalty: -15,
+        note: 'Lyra Yeşilkoru\'dan sürgündür: muhafızlar onu tanır, kefaleti geçmez, tersine yanındakini şüpheli kılar; kapıdan girerse tutuklanır.',
+      },
+    },
+    races: 'İnsanlara ve hayvan-soylulara mesafeli ama kibar; cücelere saygılı; goblinlere düşman.',
+    custody: {
+      authority: {
+        id: 'caeryth',
+        name: 'Caeryth Sunstrand',
+        title: 'Kapı Muhafızları Komutanı',
+        speech: 'ağır, ölçülü, kısa cümleler; yalanı sezince sesi buz gibi olur; yabancıya "kısa ömürlü" diye hitap edebilir',
+      },
+      where: 'Kök Kapısı\'nın yanındaki taş nöbet odası: tek bir masa, duvarda kurumuş ay yosunu demetleri, kapıda iki korucu',
+      questions: [
+        'Adın ne, hangi soydansın ve bu koruya nereden girdin?',
+        'Yalın ayak, silahsız, eşyasız bir yabancı ormanın ortasında ne arar? Seni buraya kim getirdi ya da kimden kaçıyorsun?',
+        'Yeşilkoru\'da kimseyi tanıyor musun; senin için söz verecek biri var mı?',
+        'Burada kalırsan ne iş görürsün? Koru, kendine düşen işi yapmayanı beslemez.',
+      ],
+      jailDays: [1, 3],
+      cell: 'kök odası: yaşlı bir ağacın köklerinin arasına oyulmuş serin, kuru bir hücre; gün bir kez ekmek ve su getirilir, kapıda bir korucu nöbet tutar',
+      guide: 'Vaşakkulak klanından iz sürücü Rask Vaşakkulak; elflerin güvendiği, ormanı avucunun içi gibi bilen, az konuşan vaşak kulaklı bir avcı',
+      guideTo: ['sogutcay', 'basakbuku', 'altinova'],
+      banDays: 7,
+    },
+  },
+  communal: {
+    summary:
+      'Yeşilkoru içinde para neredeyse işlemez: herkes kendi görevini bilir, yemek ve su ortak ambardan paylaşılır, kimse ekmeği ya da suyu satın almaz. Para yalnızca dış ticarette (insan tüccarlar, kervanlar, Yaprak Pazarı\'ndaki yabancı malları) geçer. Kapıdan geçmiş bir yabancıya da pay verilir, ama karşılığında görev beklenir (odun taşımak, kanal temizlemek, şifahanede yardım). Elfler yemeğe ya da suya fiyat söylemez; "kaç para" diye soran yabancıya şaşırarak ya da hafifçe güler.',
+    store: 'Ortak Ambar (Yaprak Pazarı\'nın ardında, büyük çınarın altında)',
+    dutyPerShare: 60,
+    maxOwed: 4 * 60,
+    wageShare: 0.25,
+  },
   maxOpenQuests: 10,
   life: ELF_LIFE,
   names: { female: ELF_FEMALE_NAMES, male: ELF_MALE_NAMES },
@@ -562,4 +652,5 @@ export const YESILKORU: SettlementContent = {
     ['vaeryn', 'rinna', -30],
   ],
   chains: CHAINS,
+  approach: APPROACH,
 };

@@ -1,3 +1,4 @@
+import type { ApproachProfile } from './types';
 import {
   DAY,
   HUMAN_FEMALE_NAMES,
@@ -20,6 +21,11 @@ import {
 // ---------------------------------------------------------------------------
 
 const NPCS: SettlementContent['npcs'] = {
+  thorvald: { landmark: 'streets', wealth: 55, short: 'Usta Thorvald', given: 'Thorvald', race: 'cüce', tags: ['#usta', '#dükkân', '#kavgacı'] },
+  hild: { landmark: 'saltmine', wealth: 35, female: true, short: 'Hild Usta', given: 'Hild', race: 'cüce', tags: ['#usta'] },
+  grazka: { landmark: 'tavern', wealth: 30, female: true, short: 'Çavuş Grazka', given: 'Grazka', race: 'ork', tags: ['#yolcu', '#kavgacı'] },
+  morug: { landmark: 'caravanyard', wealth: 6, short: 'Morug', given: 'Morug', race: 'ork', tags: ['#dar-gelir'] },
+  ulfrik: { landmark: 'caravanyard', wealth: 25, short: 'Ulfrik', given: 'Ulfrik', race: 'kuzeyli', tags: ['#yolcu', '#gezgin', '#sevdalı'] },
   aldric: { landmark: 'manor', wealth: 85 },
   elise: { landmark: 'infirmary', wealth: 80, female: true },
   roland: { landmark: 'walls', wealth: 70, short: 'Yüzbaşı Roland', tags: ['#yolcu', '#sevdalı'] },
@@ -229,6 +235,43 @@ const CONCERNS: ConcernDef[] = [
 
 /** Her kişinin hedefine hizmet eden görevler. */
 const GOAL_QUESTS: Record<string, QuestTemplate[]> = {
+  grazka: [
+    {
+      kind: 'ikna',
+      title: 'Kızıl Ağızlar loncaya',
+      text: 'Çavuş Grazka, masaya bir kese bırakarak: "Lonca kâtibi orkları kayda almıyor, \'goblin akrabası\' diye güldüler. Sen onların dilinden anlarsın. Kâtibi ikna et, ekibim kayda girsin; payını veririm."',
+      days: 10,
+      gold: [60, 100],
+      minTrust: 10,
+    },
+  ],
+  morug: [
+    {
+      kind: 'koru',
+      title: 'İlk kervan nöbeti',
+      text: 'Morug, kervansarayda yük indirirken: "Ulfrik beni bir kervana muhafız yazacak, ama yalnız gidersem gülerler. Yanımda dur, bir yolculuk boyunca. Sonra adımla anarlar, belki."',
+      days: 8,
+      gold: [20, 40],
+    },
+  ],
+  thorvald: [
+    {
+      kind: 'getir',
+      title: 'Dağ çeliği için kömür',
+      text: 'Usta Thorvald: "Brom\'un ocağı sıradan odun kömürü yakar. Benim çeliğim için Söğütçay\'ın yaşlı meşelerinden yapılmış katı kömür lazım. İki çuval getir; Brom bu kılıcı görünce sakalını yolacak."',
+      days: 10,
+      gold: [35, 60],
+    },
+  ],
+  ulfrik: [
+    {
+      kind: 'ulak',
+      title: 'Kuzeye bir mektup',
+      text: 'Ulfrik, sesini alçaltıp: "Annem kuzey kıyısında, Buzulgeçit\'in ötesinde. Bu mektubu Söğütçay\'daki kervancıya ver; kuzeye giden ilk kervanla gider. Mektubu açma, içinde ağlayan bir adam var."',
+      days: 8,
+      gold: [20, 35],
+    },
+  ],
   haldor: [
     {
       kind: 'koru',
@@ -753,11 +796,42 @@ const CHAINS: ChainDef[] = [
   },
 ];
 
+/** Yaklaşırken: işaretler, devriye sıklığı, yalnız dolaşan yerliler */
+const APPROACH: ApproachProfile = {
+  radiusKm: 8,
+  patrolBoost: 1.5,
+  localsPerHour: 35,
+  signs: [
+    { maxKm: 8, text: 'Yerde tekerlek izleri ve at nalı izleri var; buradan sık sık araba geçiyor.' },
+    { maxKm: 6, text: 'Yol kenarında yontulmuş bir mil taşı duruyor; üstündeki ok {yon} yönünü gösteriyor.', stop: true },
+    { maxKm: 4, text: 'Rüzgâr {yon} yönünden uzak bir çan sesi ve köpek havlamaları getiriyor.' },
+    { maxKm: 2.5, text: 'Ufukta, {yon} yönünde, birçok bacadan yükselen duman ve surların gri çizgisi seçiliyor.' },
+  ],
+  locals: [
+    { id: 'ins_oduncu', race: 'insan', occupation: 'odun taşıyan bir köylü', look: 'Omzunda balta, sırtında bağlanmış bir yük odun.', traits: ['çalışkan', 'temkinli'], axes: { cesaret: 0, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 0, sadakat: 1 }, goal: 'Akşama kadar odunu şehre satmak.', goalHint: 'İşinde gücünde biri.', role: 'yardımcı', weight: 3 },
+    { id: 'ins_arabaci', race: 'insan', occupation: 'eşek arabasıyla şehre giden bir satıcı', look: 'Arabasında çuvallar ve sepetler, kendisi güneşten yanmış.', traits: ['konuşkan', 'hesapçı'], axes: { cesaret: -1, merhamet: 0, hirs: 1, durustluk: 0, sosyallik: 2, sadakat: 0 }, goal: 'Malını pazara yetiştirmek.', goalHint: 'Satacak bir şeyleri var gibi.', role: 'yolcu', weight: 3 },
+    { id: 'ins_coban', race: 'insan', occupation: 'koyun güden bir çoban', look: 'Elinde değnek, omzunda heybe, yanında bir köpek.', traits: ['sakin', 'az konuşan'], axes: { cesaret: 0, merhamet: 1, hirs: 0, durustluk: 1, sosyallik: 0, sadakat: 1 }, goal: 'Sürüyü otlatıp akşam ağıla döndürmek.', goalHint: 'Sürüsüne göz kulak oluyor.', role: 'yardımcı', weight: 2 },
+  ],
+};
+
 export const ALTINOVA: SettlementContent = {
   id: 'altinova',
   race: 'insan',
   governance: 'lordluk',
   scale: 'şehir',
+  stranger: {
+    stance: 'açık',
+    summary:
+      'Altınova açık bir ticaret şehridir: kapıdan günde yüzlerce yolcu, tüccar ve kervan geçer, yabancı kimsenin dikkatini çekmez. İnsanların yanında cüceler, elfler, hayvan-soylular, orklar ve kuzeyliler (iki metreye varan iri insanlar) yaşar; küçük sürtüşmeler, pazarlık kavgaları ve meyhane laf atmaları dışında herkes rahattır. Lordun konağına ise işi ya da ünü olmayan alınmaz.',
+    gate: 'Kapıdaki muhafızlar yalnızca yükü olanlardan geçiş vergisi ister; elleri boş bir yolcuyu sorgusuz geçirirler.',
+    gateMinutes: 5,
+    places: { manor: 15 },
+    fullAt: 0,
+    refuseBelow: -50,
+    faction: 'tuccarlar',
+    sponsor: 10,
+    races: 'Karışık bir şehir: cüce demirciler, elf tüccarlar, hayvan-soylu hamallar, ork paralı askerler ve kuzeyli kervan muhafızları gündelik hayatın parçası. Irk yüzünden kapı kapatılmaz; olsa olsa pazarda fiyat biraz artar.',
+  },
   maxOpenQuests: 14,
   life: HUMAN_LIFE,
   names: { female: HUMAN_FEMALE_NAMES, male: HUMAN_MALE_NAMES },
@@ -796,4 +870,5 @@ export const ALTINOVA: SettlementContent = {
     ['ninne', 'annika', 30],
   ],
   chains: CHAINS,
+  approach: APPROACH,
 };

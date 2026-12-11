@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type, type Content, type Schema } from '@google/genai';
 
@@ -51,10 +52,12 @@ const ACTION_TYPE_ENUM = [
   'konus', 'mekan', 'al', 'sat', 'calis', 'davet', 'yoldas', 'yaklas',
   'teklif', 'gorev', 'lonca', 'baskin', 'siz', 'kullan', 'at', 'depo',
   'yolculuk', 'ogren', 'oku', 'uret', 'avla', 'yetenek', 'seruven', 'ceza', 'gizli',
+  'ver', 'sir', 'belirsiz',
 ];
 const ACTION_OP_ENUM = [
   'kabul', 'ugras', 'teslim', 'birak', 'kayit', 'al', 'kulak', 'topla',
   'koy', 'izle', 'ders', 'sec', 'kullan', 'yol', 'sorgula', 'karar', 'ode', 'ac', 'kapat',
+  'arastir', 'sor',
 ];
 const TALK_TOPIC_ENUM = ['sohbet', 'gecmis', 'dert', 'teselli', 'hediye', 'pay', 'ozur', 'elestir', 'istek_kabul', 'istek_ret', 'gorev', 'azat', 'coklu', 'kov'];
 const ROMANCE_ENUM = ['iltifat', 'flort', 'itiraf', 'opucuk', 'yakinlik', 'soz'];
@@ -63,19 +66,19 @@ const DEED_ENUM = ['yardim', 'comertlik', 'cesaret', 'merhamet', 'durustluk', 's
 const GEMINI_REPLY_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
+    replikler: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          kisi: { type: Type.STRING },
+          soz: { type: Type.STRING },
+        },
+        required: ['kisi', 'soz'],
+      },
+    },
     anlati: { type: Type.STRING },
     gecenDakika: { type: Type.INTEGER },
-    zar: {
-      type: Type.OBJECT,
-      nullable: true,
-      properties: {
-        neden: { type: Type.STRING },
-        yetenek: { type: Type.STRING, enum: ABILITY_ENUM },
-        beceri: { type: Type.STRING, enum: SKILL_ENUM },
-        zorluk: { type: Type.INTEGER },
-      },
-      required: ['neden', 'yetenek', 'zorluk'],
-    },
     eylem: {
       type: Type.OBJECT,
       nullable: true,
@@ -102,6 +105,17 @@ const GEMINI_REPLY_SCHEMA: Schema = {
       },
       required: ['tur'],
     },
+    zar: {
+      type: Type.OBJECT,
+      nullable: true,
+      properties: {
+        neden: { type: Type.STRING },
+        yetenek: { type: Type.STRING, enum: ABILITY_ENUM },
+        beceri: { type: Type.STRING, enum: SKILL_ENUM },
+        zorluk: { type: Type.INTEGER },
+      },
+      required: ['neden', 'yetenek', 'zorluk'],
+    },
     secenekler: { type: Type.ARRAY, items: { type: Type.STRING } },
     davranis: { type: Type.ARRAY, items: { type: Type.STRING, enum: DEED_ENUM } },
     anilar: {
@@ -116,8 +130,19 @@ const GEMINI_REPLY_SCHEMA: Schema = {
         required: ['kisi', 'ozet', 'onem'],
       },
     },
+    izlenim: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          kisi: { type: Type.STRING },
+          etki: { type: Type.INTEGER },
+        },
+        required: ['kisi', 'etki'],
+      },
+    },
   },
-  required: ['anlati', 'gecenDakika', 'zar', 'eylem', 'secenekler', 'davranis', 'anilar'],
+  required: ['replikler', 'anlati', 'gecenDakika', 'eylem', 'zar', 'secenekler', 'davranis', 'anilar', 'izlenim'],
 };
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -233,6 +258,41 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
     };
   }
   return { status: 500, message: `Gemini hatası: ${msg}` };
+}
+
+// Üretim modunda yerel anlatıcı (Ollama) için: /ollama/... isteklerini 127.0.0.1:11434'e aktarır.
+// (Geliştirme modunda aynı işi vite.config.ts içindeki proxy yapar.)
+function attachProdOllamaProxy(app: express.Express) {
+  app.use('/ollama', (req, res) => {
+    const targetPath = req.url && req.url.startsWith('/') ? req.url : `/${req.url ?? ''}`;
+    const proxyReq = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: 11434,
+        path: targetPath,
+        method: req.method,
+        headers: { ...req.headers, host: '127.0.0.1:11434' },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode ?? 200, proxyRes.headers);
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on('error', () => {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (targetPath.startsWith('/api/tags')) {
+        res.status(200).end(JSON.stringify({ models: [], offline: true }));
+      } else {
+        res.status(503).end(JSON.stringify({ error: "Ollama'ya bağlanılamadı (127.0.0.1:11434)." }));
+      }
+    });
+    req.on('aborted', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  });
 }
 
 function attachProdSaves(app: express.Express) {
@@ -433,25 +493,45 @@ async function main() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
+    let viteMw: ((req: Request, res: Response, next: () => void) => void) | null = null;
+    let resolveReady!: () => void;
+    const viteReady = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    app.use(async (req, res, next) => {
+      if (!viteMw) await viteReady;
+      if (viteMw) viteMw(req, res, next);
+      else next();
+    });
+    await new Promise<void>((resolve) => {
+      httpServer.listen(PORT, '0.0.0.0', () => resolve());
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer } as never,
+      },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    viteMw = vite.middlewares as unknown as typeof viteMw;
+    resolveReady();
+    console.log(`MasaRPg sunucusu http://0.0.0.0:${PORT} adresinde çalışıyor`);
   } else {
     attachProdSaves(app);
+    attachProdOllamaProxy(app);
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`MasaRPg sunucusu http://0.0.0.0:${PORT} adresinde çalışıyor`);
+    });
   }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MasaRPg sunucusu http://0.0.0.0:${PORT} adresinde çalışıyor`);
-  });
 }
 
 void main();

@@ -86,6 +86,8 @@ interface CityDetailViewProps {
   initialLandmarkId?: LandmarkId;
   onChangeSpeed: (next: GameSpeed) => void;
   showSpeed?: boolean;
+  /** Sağdaki şehir bilgi paneli (varsayılan açık; oyuncu modunda ayarlardan açılır) */
+  showInfo?: boolean;
   onClose: () => void;
 }
 
@@ -100,6 +102,7 @@ export function CityDetailView({
   initialLandmarkId = 'overview',
   onChangeSpeed,
   showSpeed = true,
+  showInfo = true,
   onClose,
 }: CityDetailViewProps) {
   const [selectedId, setSelectedId] = useState<LandmarkId>(initialLandmarkId);
@@ -581,7 +584,7 @@ export function CityDetailView({
   };
 
   return (
-    <div className="fixed inset-y-0 left-0 right-[var(--side-w,0px)] z-30 flex flex-col lg:flex-row bg-[#0d1317] text-slate-100">
+    <div className="fixed top-0 left-0 right-[var(--side-w,0px)] bottom-[var(--ov-b,0px)] z-30 flex flex-col lg:flex-row bg-[#0d1317] text-slate-100">
       {/* Left/Main 2K Panoramic City Stage */}
       <div
         ref={stageRef}
@@ -609,13 +612,13 @@ export function CityDetailView({
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-2 rounded-lg bg-[#12161b]/90 hover:bg-[#1a2028] backdrop-blur-md border border-white/15 px-3.5 py-2 text-xs font-medium text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 rounded-lg bg-[#12161b]/90 hover:bg-[#1a2028] border border-white/15 px-3.5 py-2 text-xs font-medium text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Haritaya Dön</span>
           </button>
 
-          <div className="flex items-center rounded-lg bg-[#12161b]/90 backdrop-blur-md border border-white/15 p-1 text-xs">
+          <div className="flex items-center rounded-lg bg-[#12161b]/90 border border-white/15 p-1 text-xs">
             <button
               type="button"
               onClick={() => applyZoom(zoom - 0.3)}
@@ -652,7 +655,7 @@ export function CityDetailView({
             onClick={() => soundEngine.updateSettings({ muted: !soundSettings.muted })}
             aria-label={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
             title={soundSettings.muted ? 'Sesi aç' : 'Sesi kapat'}
-            className={`flex items-center justify-center rounded-lg bg-[#12161b]/90 hover:bg-[#1a2028] backdrop-blur-md border border-white/15 p-2 transition-colors cursor-pointer ${
+            className={`flex items-center justify-center rounded-lg bg-[#12161b]/90 hover:bg-[#1a2028] border border-white/15 p-2 transition-colors cursor-pointer ${
               soundSettings.muted ? 'text-rose-300' : 'text-amber-300'
             }`}
           >
@@ -673,6 +676,7 @@ export function CityDetailView({
       </div>
 
       {/* Right Cartographic Inspector Panel */}
+      {showInfo && (
       <aside className="w-full lg:w-[400px] xl:w-[420px] shrink-0 bg-[#12161b] border-t lg:border-t-0 lg:border-l border-white/10 flex flex-col max-h-[46vh] lg:max-h-none overflow-y-auto">
         <div className="relative aspect-video w-full bg-[#181e26] shrink-0 overflow-hidden border-b border-white/10">
           {!imgError ? (
@@ -2397,6 +2401,7 @@ export function CityDetailView({
           })()}
         </div>
       </aside>
+      )}
     </div>
   );
 }

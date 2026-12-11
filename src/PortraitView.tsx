@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Race } from './settlements/types';
 import {
+  creatureFallbackUrl,
   hasBundledPortrait,
   hasUploadedPortrait,
   portraitUrl,
@@ -149,7 +150,7 @@ export function PortraitModal({ person, onClose }: { person: PortraitPerson; onC
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4"
       onClick={onClose}
     >
       <div
@@ -158,7 +159,7 @@ export function PortraitModal({ person, onClose }: { person: PortraitPerson; onC
       >
         <div className="relative">
           <img
-            src={url ?? silhouetteUrl(person.race)}
+            src={url ?? (person.id.startsWith('yaratik_') ? creatureFallbackUrl(person.id) : silhouetteUrl(person.race))}
             alt={person.name}
             className={`block aspect-[416/608] max-h-[62vh] w-full object-cover object-top ${person.inactive ? 'grayscale' : ''}`}
           />

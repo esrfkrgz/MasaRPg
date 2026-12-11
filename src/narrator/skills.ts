@@ -190,6 +190,8 @@ export interface PlayerProgress {
   sagaGen: Record<string, number>;
   /** Doğadaki izler, gizli mod ve peşindekiler (trails.ts) */
   trails?: import('./trails').TrailState;
+  /** Yönetici ailelerin sırları: kişi kimliği → toplanan ipucu ve verilen karar (secrets.ts) */
+  secrets?: Record<string, import('./secrets').SecretProgress>;
 }
 
 /** Karakterin gelişim kaydı (eski kayıtlarda yoksa kurulur) */
