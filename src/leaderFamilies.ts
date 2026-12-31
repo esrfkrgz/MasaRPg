@@ -61,6 +61,13 @@ export interface LeaderPerson {
   relations: FamilyRelation[];
 }
 
+export interface FamilyTension {
+  /** Söylenti cümlesi: sırrı açıkça söylemez, sezdirir */
+  text: string;
+  /** İlgili kişiler: biri ölür, düşer ya da sırrı açılırsa bu söylenti artık çıkmaz */
+  who: string[];
+}
+
 export interface LeaderFamily {
   id: string;
   settlementId: SettlementId;
@@ -75,8 +82,8 @@ export interface LeaderFamily {
   history: string;
   /** Ailenin ortak hedefi. */
   familyGoal: string;
-  /** Hikâye tohumları: ailenin içindeki ve dışındaki gerilimler. */
-  tensions: string[];
+  /** Ailenin gerilimleri, halkın ağzındaki hâliyle: söylenti olarak yayılır (rumorNetwork.ts), kesin bilgi değildir. */
+  tensions: FamilyTension[];
   members: LeaderPerson[];
 }
 
@@ -96,10 +103,10 @@ export const LEADER_FAMILIES: LeaderFamily[] = [
     familyGoal:
       'Doğu Kervan Yolu anlaşmalarını yenileyip Altınova\'yı kıtanın doğusundaki tek tuz kapısı olarak tutmak.',
     tensions: [
-      'Hazine sanıldığı kadar dolu değil: Lord, surları onarmak için Doğu Kervanı tüccarlarına borçlandı.',
-      'Hazinedar Cedric\'in adamları kıtlık zamanlarında karaborsadan pay alıyor; Lord bunu bilmiyor.',
-      'Varis Roland, Goblin İni\'ne büyük bir sefer istiyor; Lord ise askerleri sur dışına çıkarmaktan çekiniyor.',
-      'Liora, lonca maceracılarına hayran; konağın içinde bunu bilen tek kişi annesi.',
+      { text: "Surların onarımı bitmek bilmiyormuş; Lord'un hazinesi sanıldığı kadar dolu değil diyorlar.", who: ['aldric'] },
+      { text: "Kıtlıkta karaborsacıların sırtı hep pekmiş; konaktan birileri göz yumuyor diye fısıldaşılıyor.", who: ['cedric', 'aldric'] },
+      { text: "Genç Roland Goblin İni'ne büyük bir sefer istiyormuş; babası Lord ise askeri sur dışına çıkarmaya yanaşmıyormuş.", who: ['roland', 'aldric'] },
+      { text: "Konağın genç hanımı Liora lonca maceracılarının hikâyelerini pek merak ediyormuş.", who: ['liora'] },
     ],
     members: [
       {
@@ -213,9 +220,9 @@ export const LEADER_FAMILIES: LeaderFamily[] = [
     familyGoal:
       'Yeşilkoru\'yu insan şehirlerinin kalabalığından ve hırsından uzak tutmak; koruyu bir sonraki yangından korumak.',
     tensions: [
-      'Konsey ikiye bölünmüş: Birinci Dal kapıları kapalı tutmak, genç dallar Çamlıyuva\'yı atlayıp Altınova ile doğrudan ticaret istiyor.',
-      'Varis Caelen insan şehirlerine merak duyuyor ve kılık değiştirip Çamlıyuva\'ya iniyor.',
-      'Dördüncü Dal Vaeryn Konsey Başı olmak istiyor ve Aelindor Evi\'nin her hatasını not ediyor.',
+      { text: "Konsey ikiye bölünmüş: yaşlılar kapıları kapalı tutmak, genç dallar Altınova ile doğrudan ticaret istiyormuş.", who: ['ithrael'] },
+      { text: "Konsey Başı'nın varisi Caelen bazı günler ortadan kayboluyormuş; insanlara fazla merak duyduğu söyleniyor.", who: ['caelen', 'ithrael'] },
+      { text: "Dördüncü Dal'dan Vaeryn'in gözü Konsey Başı'nın yerindeymiş; Aelindor Evi'nin her hatasını aklında tutuyormuş.", who: ['vaeryn', 'ithrael'] },
     ],
     members: [
       {
@@ -308,9 +315,9 @@ export const LEADER_FAMILIES: LeaderFamily[] = [
     familyGoal:
       'Aracılık ticaretini ve av yasalarını korumak; kasabayı hem insanlara hem elflere eşit uzaklıkta tutmak.',
     tensions: [
-      'Vaşakkulak Klanı av yasaklarını delip kürk satıyor; ormandaki av azaldıkça kavga büyüyor.',
-      'Meclis Başı Garron yaşlanıyor; kızı Kaia henüz meclisin saygısını kazanmadı.',
-      'Rinna\'nın aracılık komisyonları Yeşilkoru\'da huzursuzluk yaratıyor.',
+      { text: "Ormanda av azalırken bazı klanların kürkü hiç eksilmiyormuş; av yasağı yüzünden kavga büyüyor diyorlar.", who: ['varek'] },
+      { text: "Meclis Başı Garron yaşlanıyormuş; yerine kızı Kaia'nın geçmesine meclistekilerin hepsi razı değilmiş.", who: ['garron', 'kaia'] },
+      { text: "Rinna'nın elf malından aldığı komisyon Yeşilkoru'da homurtu yaratıyormuş.", who: ['rinna'] },
     ],
     members: [
       {
@@ -423,9 +430,9 @@ export const LEADER_FAMILIES: LeaderFamily[] = [
       'Buzulbükü Su Değirmeni\'ni yüz yıl önce kuran ailedir. Köyün unu da Altınova\'ya giden un vergisinin defteri de onların elinden geçer. Bu yüzden muhtarlık seçimleri pek çekişmeli geçmez.',
     familyGoal: 'Değirmeni ve un ticaretini ailede tutmak, kötü yıllarda köyü aç bırakmamak.',
     tensions: [
-      'Muhtar Godric, kötü hasat yıllarında köyün tahılının bir kısmını gizli bir çukurda saklıyor.',
-      'Oğlu Tobias ikinci bir değirmen için Altınova\'nın hazinedarından borç aldı.',
-      'Wren köyden kaçıp Altınova\'ya gitmek istiyor.',
+      { text: "Muhtar Godric'in ambar hesabı kötü yıllarda bir türlü tutmuyormuş; tahılın bir kısmı nereye gidiyor diye soranlar var.", who: ['godric'] },
+      { text: "Muhtarın oğlu Tobias ikinci bir değirmen kurma peşindeymiş; parayı nereden bulduğunu kimse bilmiyor.", who: ['tobias'] },
+      { text: "Muhtarın kızı Wren'in gözü yoldaymış; köy ona dar geliyor diyorlar.", who: ['wren', 'godric'] },
     ],
     members: [
       {
@@ -516,9 +523,9 @@ export const LEADER_FAMILIES: LeaderFamily[] = [
       'Söğütçay\'ın ilk iskelesini çakan balıkçı ailesidir. Köyün ihtiyarlar meclisinde kırk yıldır Fenwick\'lerin sözü geçer. Tütsülenmiş balık ticareti ve kış kesimi kereste anlaşmaları hâlâ onların el sıkışmasıyla yapılır.',
     familyGoal: 'Köyü ormandan ve ırmaktan geçinir tutmak, goblin tehlikesinden uzak durmak.',
     tensions: [
-      'Oswin Dede\'nin gençliğinde goblinlerle yaptığı bir pazarlık var; köy yıllardır bunun sayesinde baskınlardan kısmen korundu.',
-      'Garrett, ormanın doğusundaki yaşlı çamları kesmek istiyor; o ağaçların elflerin sayılmasından korkan ihtiyarlar karşı çıkıyor.',
-      'Torun Arlo goblin kamplarının peşine düştü; dedesinin sırrını açığa çıkarabilir.',
+      { text: "Goblinler Söğütçay'a neden pek dokunmuyor diye sorulunca yaşlılar Oswin Dede'ye bakıp susuyormuş.", who: ['oswin'] },
+      { text: "Garrett doğudaki yaşlı çamları kesmek istiyormuş; ihtiyarlar elfler kızar diye karşı çıkıyormuş.", who: ['garrett'] },
+      { text: "Oswin Dede'nin torunu Arlo gizlice goblin izi sürüyormuş; ailesi bundan hiç hoşnut değilmiş.", who: ['arlo', 'oswin'] },
     ],
     members: [
       {
@@ -626,19 +633,3 @@ export function findLeaderPerson(id: string): { person: LeaderPerson; family: Le
   return BY_PERSON.get(id);
 }
 
-const RELATION_LABEL: Record<RelationKind, string> = {
-  eş: 'eşi',
-  ebeveyn: 'ebeveyni',
-  evlat: 'çocuğu',
-  kardeş: 'kardeşi',
-  torun: 'torunu',
-  'büyükanne/baba': 'büyükannesi/babası',
-  güven: 'güvendiği kişi',
-  gerilim: 'arası gergin',
-  rakip: 'rakibi',
-  'gizli bağ': 'gizli bağı var',
-};
-
-export function relationLabel(kind: RelationKind): string {
-  return RELATION_LABEL[kind];
-}

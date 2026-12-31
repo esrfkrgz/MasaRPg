@@ -4,7 +4,7 @@ import { PLAYER_RESERVE_DAYS, PLAYER_RESERVED_KINDS, type GuildQuest, type Guild
 import { KM_PER_PX } from '../mapGrid';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { addRumor } from '../rumorNetwork';
-import { abilityMod, canCarry, carryLimit, gainXp, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
+import { canCarry, carryLimit, gainXp, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { skillCheck } from './skills';
 import { formatMoney } from './items';

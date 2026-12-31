@@ -9,11 +9,14 @@ import {
   advanceCourtship,
   bestFriend,
   ensureSocial,
+  getRel,
   pickRival,
   pickSweetheart,
+  npcDies,
   stepNpcSocial,
   type SocialContext,
 } from './npcSocial';
+import { stepLeverage } from './leverage';
 import { isAway } from './npcPresence';
 import { createNotableNpcState, ensureNotables, notableProfiles, stepNotables } from './notables';
 import { ALL_CONCERNS, getSettlementContent, goalQuestsOf, goalReachedText, lifeFor, namesFor, npcTuning } from './settlements';
@@ -102,6 +105,9 @@ export interface NpcQuest {
   need?: number;
   /** Ulak işi: teslim yeri (başka yerleşimin kimliği, 'disari' ya da 'burada') */
   dest?: string;
+  /** Oyuncu bu işte kaç kez başarısız oldu, ustaca bir hamle yaptı mı (teslimdeki tepki) */
+  slips?: number;
+  shone?: boolean;
 }
 
 export interface ActiveConcern {
@@ -838,6 +844,11 @@ export function stepNpcLife(state: WorldEconomyState, now: number, cal: GameCale
 
   // 3. İlişkiler ve hayat olayları (düğün, doğum, yaşlılık, dostlaşma)
   stepNpcSocial(state, now, cal, socialCtx);
+  // Darda kalanlar: yardım, adil borç, ağır borç, sus payı
+  stepLeverage(state, now, socialCtx, (a, b, d) => {
+    if (d) addRel(state, a, b, d);
+    return getRel(state, a, b);
+  });
 
   // 3b. Kartlı çocuklar büyür; yetişkin olanlar kişi listesine katılır
   stepNotables(state, now, cal, { rand: ctx.rand, push: ctx.push, remember });
@@ -902,7 +913,7 @@ export function resolveQuestByPlayer(state: WorldEconomyState, q: NpcQuest, now:
     });
   }
   const note = def?.solvedNote && c ? fill(def.solvedNote, p, c.vars) : `${q.title} işi çözüldü.`;
-  remember(n, now, `${playerLabel} derdine çare oldu: ${q.title}.`, 3, true);
+  remember(n, now, `${playerLabel} ona yardım etti; ‘${q.title.charAt(0).toLocaleLowerCase('tr')}${q.title.slice(1)}’ meselesi böylece çözüldü.`, 3, true);
   return note;
 }
 
@@ -923,4 +934,28 @@ export function moodLabel(mood: number): { label: string; color: string } {
   if (mood >= 50) return { label: 'Sakin', color: 'text-slate-300' };
   if (mood >= 32) return { label: 'Dertli', color: 'text-amber-300' };
   return { label: 'Çok sıkıntıda', color: 'text-rose-300' };
+}
+
+/**
+ * Motor dışından (hikâye yönetmeni) bir sakinin ölümü: köy içi ölümle aynı yolu izler
+ * (yas, verdiği açık işlerin geri çekilmesi, flörtlerin bitmesi, dünya olayı).
+ */
+export function killNpcExternally(
+  state: WorldEconomyState,
+  id: string,
+  now: number,
+  cause: string,
+  push: SocialContext['push']
+): boolean {
+  const p = getNpcProfile(id);
+  if (!p || state.npcFlags?.[id]?.inactive) return false;
+  npcDies(state, p, now, {
+    rand: Math.random,
+    push,
+    remember,
+    profiles: getNpcProfiles(),
+    newName: (q, female) => freshNameFor(q, female, Math.random),
+    content: (sid) => getSettlementContent(sid)!,
+  }, cause);
+  return true;
 }

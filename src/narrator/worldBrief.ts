@@ -1,15 +1,22 @@
 import type { MergedMapZone } from '../cityPatch';
 import { WEATHER_META, type SettlementId, type WorldEconomyState } from '../economySimulation';
+import { escortSid } from './acquaintance';
+import { describeScene, readScene } from './scene';
+import { describeAllowed } from './options';
 import { describeCustody } from './custody';
 import { describeCommunal } from './communal';
-import { getGameCalendar } from '../gameTime';
+import { getGameCalendar, INITIAL_GAME_MINUTES } from '../gameTime';
+import { getSettlementName } from '../settlementPolitics';
 import { applyLivingWorldToCell, type HexCellData, type WorldHexEnvironment } from '../hexEnvironment';
 import { GRID_COLS, GRID_ROWS, HEX_WIDTH, KM_PER_PX, hexKey, hexToCenter, pixelToHex } from '../mapGrid';
-import { SIGHT_PX, isZoneKnown, getZoneCenter, travelMinutesLeft, type PlayerKnowledge } from '../playerKnowledge';
+import { SIGHT_PX, isZoneKnown, getZoneCenter, type PlayerKnowledge } from '../playerKnowledge';
 import { describeCharacter, type PlayerCharacter } from './character';
+import { agoText } from './personalMemory';
 import { describeEncounter, patrolProfile, type Encounter } from './combat';
-import { describeTown } from './town';
-import { strangerLore } from '../strangers';
+import { currentPlace, describeTown } from './town';
+import { readSceneMark, type SceneMark } from './sceneChange';
+import { isHeldAtGate, strangerLore } from '../strangers';
+import { describeSpot } from './actions';
 import { SETTLEMENT_LORE, WORLD_LORE, yearLabel } from '../lore';
 import { describeMarket } from './trade';
 import { describeParty, describeSceneRelations } from './party';
@@ -18,6 +25,7 @@ import { describeGuild } from './guildPlayer';
 import { describeProperty } from './property';
 import { describeProgress } from './progressStep';
 import { describeSecrets } from './secrets';
+import { describeLeverage } from './plight';
 import { describeMinds } from './npcMind';
 import { describeApproach } from './approach';
 import { legendOf } from '../natureLife';
@@ -62,7 +70,7 @@ function countWords(n: number): string {
   return 'kalabalık bir grup';
 }
 
-function canopyLabel(cover: number): string {
+export function canopyLabel(cover: number): string {
   if (cover >= 85) return 'çok sık orman, görüş birkaç yüz metre';
   if (cover >= 60) return 'sık ağaçlık';
   if (cover >= 30) return 'seyrek ağaçlık';
@@ -75,7 +83,7 @@ function canopyLabel(cover: number): string {
  * görülmeyen hayvanların izleri, duyulan su) karakterin hissedebileceği sözlere çevirir.
  * Sayı ya da kaynağın adı anlatıcıya gitmez; yalnızca görülen, duyulan, koklanan.
  */
-function cellSenses(env: WorldHexEnvironment, base: HexCellData, economy: WorldEconomyState, k: PlayerKnowledge, minutes: number): string[] {
+export function cellSensations(env: WorldHexEnvironment, base: HexCellData, economy: WorldEconomyState, k: PlayerKnowledge, minutes: number): string[] {
   if (base.terrain === 'sea' || base.terrain === 'lake') return [];
   const c = applyLivingWorldToCell(base, economy);
   const out: string[] = [];
@@ -151,8 +159,13 @@ function cellSenses(env: WorldHexEnvironment, base: HexCellData, economy: WorldE
     if (best && km(best.d) <= 4) {
       const dir = directionLabel(best.x - k.x, best.y - k.y);
       out.push(best.t === 'river' ? `${dir} yönünden akan su sesi geliyor` : best.t === 'sea' ? `${dir} yönünden dalga sesi ve tuz kokusu geliyor` : `${dir} yönünden serin, nemli bir esinti geliyor; orada durgun bir su olmalı`);
-    }
+    } else if (!k.currentSettlement) out.push('yakında su yok: ne ses ne iz (dere, pınar, kuyu uydurma; soran birine yerli "yakında yok" der)');
   }
+  return out;
+}
+
+function cellSenses(env: WorldHexEnvironment, base: HexCellData, economy: WorldEconomyState, k: PlayerKnowledge, minutes: number): string[] {
+  const out = cellSensations(env, base, economy, k, minutes);
   if (!out.length) return [];
   return [`ÇEVRENİN HİSSİ (karakterin gördüğü, duyduğu, kokladığı; anlatıya katabilirsin, her tur hepsini sayma): ${out.join('; ')}.`];
 }
@@ -172,6 +185,14 @@ function weatherFeel(w: string, season: string, phase: string, inTown: boolean):
   return out.length ? ` Hissi: ${out.join('; ')}.` : '';
 }
 
+/** O anki sahnenin izi (sceneChange.ts farkı bundan çıkarır) */
+export function sceneMarkNow({ k, economy, env, zones, minutes }: Pick<BriefInput, 'k' | 'economy' | 'env' | 'zones' | 'minutes'>): SceneMark {
+  const hex = pixelToHex(k.x, k.y);
+  const cell = hex ? env.cells.get(hexKey(hex.col, hex.row)) : undefined;
+  const canopy = cell && (cell.terrain === 'forest' || cell.forestCover >= 10) ? canopyLabel(cell.forestCover) : '';
+  return readSceneMark(k, economy, env, zones, minutes, currentPlace(k), canopy, cell ? cellSensations(env, cell, economy, k, minutes) : []);
+}
+
 export interface BriefInput {
   k: PlayerKnowledge;
   economy: WorldEconomyState;
@@ -180,6 +201,21 @@ export interface BriefInput {
   character: PlayerCharacter;
   minutes: number;
   encounter?: Encounter | null;
+}
+
+/**
+ * Karakterin geçmişi: ilk günlerde "hiçbir şey bilmiyorsun", sonra bu diyarda geçen zamana göre.
+ * (Başlangıç satırları yıllarca aynı kalınca anlatıcı kahraman olmuş birine yabancı muamelesi yapıyordu.)
+ */
+function backgroundLines(c: PlayerCharacter, k: PlayerKnowledge, minutes: number): string[] {
+  const days = Math.floor((minutes - INITIAL_GAME_MINUTES) / (24 * 60));
+  if (days < 3) return c.background.map((b) => b.replace('insanları ve dilleri bilmiyorsun', 'insanları bilmiyorsun'));
+  const span = days < 30 ? `${days} gün` : days < 360 ? `${Math.round(days / 30)} ay` : `${Math.floor(days / 360)} yılı aşkın bir süre`;
+  const places = [...k.visitedSettlements].map((s) => getSettlementName(s as SettlementId)).filter(Boolean);
+  return [
+    `Bu dünyadan değilsin; ${span} önce bir ormanda, nasıl geldiğini bilmeden uyandın. Geldiğin yeri hâlâ kimseye tam anlatamıyorsun.`,
+    `O günden beri bu diyarda yaşıyorsun${places.length ? `; ${places.slice(0, 5).join(', ')} yerleşimlerini kendi gözünle gördün` : ''}${k.met.size ? `, ${k.met.size} kişiyle tanıştın` : ''}. Artık buranın yollarını ve insanlarını tanıyorsun; yabancılığın sadece kökeninde.`,
+  ];
 }
 
 export function buildPlayerBrief({ k, economy, env, zones, character, minutes, encounter }: BriefInput): string {
@@ -290,36 +326,41 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
 
   // Bir yerleşimin çevresindeysen fark edilen işaretler (iz, işaret, ses, duman)
   for (const l of describeApproach(k, zones)) lines.push(l);
+  const spot = describeSpot(k);
+  if (spot) lines.push(spot);
 
   if (k.currentSettlement && SETTLEMENT_LORE[k.currentSettlement]) lines.push(`YERLİLERİN BİLDİĞİ: ${SETTLEMENT_LORE[k.currentSettlement]}`);
-  for (const l of describeTown(k, economy, minutes)) lines.push(l);
-  if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
-  for (const l of describeCommunal(economy, k.currentSettlement)) lines.push(l);
-  for (const l of describeBoard(k, economy)) lines.push(l);
-  for (const l of describeGuild(k, economy, minutes)) lines.push(l);
+  // Sorguda ya da hücredeyken çarşı, pano ve oradaki halk sahnede değildir
+  const scene = readScene({ k, economy, character, minutes }, encounter);
+  if (!scene.confined) {
+    for (const l of describeTown(k, economy, minutes)) lines.push(l);
+    if (k.currentSettlement) for (const l of describeMarket(k, economy, character)) lines.push(l);
+    for (const l of describeCommunal(economy, k.currentSettlement)) lines.push(l);
+    for (const l of describeBoard(k, economy)) lines.push(l);
+    for (const l of describeGuild(k, economy, minutes)) lines.push(l);
+  }
   for (const l of describePlayerQuests(economy, minutes, k)) lines.push(l);
 
   for (const l of describeParty(k, character, minutes)) lines.push(l);
 
+  for (const l of describeScene(scene)) lines.push(l);
+  for (const l of describeAllowed({ k, economy, character, minutes }, encounter ?? null)) lines.push(l);
   if (encounter) lines.push(describeEncounter(encounter));
   const patrolSid = encounter?.kind === 'patrol' ? patrolProfile(encounter.label)?.sid ?? null : null;
-  for (const l of describeSceneRelations(k, patrolSid)) lines.push(l);
+  const escort = escortSid(economy);
+  for (const l of describeSceneRelations(k, escort ?? patrolSid, escort != null)) lines.push(l);
   for (const l of describeMinds({ k, economy, zones, character, minutes })) lines.push(l);
   for (const l of describeCustody(economy, minutes)) lines.push(l);
-
-  if (k.travel) {
-    const m = travelMinutesLeft(k.travel);
-    lines.push(`YOLCULUK: ${k.travel.destLabel} yönüne yürüyorsun, kalan ~${Math.floor(m / 60)} sa ${Math.round(m % 60)} dk.`);
-  }
 
   lines.push('');
   lines.push('KARAKTER:');
   lines.push(describeCharacter(character));
-  for (const l of describeProperty(character, k, minutes)) lines.push(l);
+  for (const l of describeProperty(character, k, minutes, !!k.currentSettlement && isHeldAtGate(economy, k.currentSettlement))) lines.push(l);
   for (const l of describeProgress(character, k, economy, minutes)) lines.push(l);
+  for (const l of describeLeverage(economy, k, minutes)) lines.push(l);
   for (const l of describeSecrets(character, k.currentSettlement)) lines.push(l);
   lines.push('KARAKTERİN BİLDİKLERİ:');
-  for (const b of character.background) lines.push(`- ${b}`);
+  for (const b of backgroundLines(character, k, minutes)) lines.push(`- ${b}`);
 
   // Günlük: kervan gidiş gelişleri gibi sıradan kayıtlar en fazla birer kez, toplam 4 satır
   const recent = k.journal.filter((e, i, arr) => !/yola çıktı|teslimat aldı/.test(e.title) || arr.findIndex((x) => /yola çıktı|teslimat aldı/.test(x.title)) === i).slice(0, 4);
@@ -327,7 +368,7 @@ export function buildPlayerBrief({ k, economy, env, zones, character, minutes, e
     lines.push('SON GÜNLÜK KAYITLARI (karakterin kendi gördükleri ve duydukları, yeniden eskiye):');
     for (const e of recent) {
       const t = `${e.title}${e.detail ? `: ${e.detail}` : ''}`;
-      lines.push(`- [${e.timestampLabel}] ${t.length > 140 ? `${t.slice(0, 137)}…` : t}`);
+      lines.push(`- [${agoText(minutes, e.atMinutes)}] ${t.length > 140 ? `${t.slice(0, 137)}…` : t}`);
     }
   }
   return lines.join('\n');

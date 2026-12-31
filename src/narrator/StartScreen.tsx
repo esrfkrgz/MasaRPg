@@ -1,3 +1,4 @@
+import { START_YEAR_YS } from '../lore';
 import { useEffect, useMemo, useState } from 'react';
 import { getGameCalendar } from '../gameTime';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, createStartingCharacter, formatMod, type AbilityId, type PlayerCharacter } from './character';
@@ -71,7 +72,7 @@ export function StartScreen({ onStart, onContinue }: Props) {
 
   const fmtSave = (s: SaveInfo) => {
     const cal = getGameCalendar(s.minutes);
-    return `${s.name} · ${cal.year}. Yıl ${cal.day}. Gün ${cal.formattedTime} · ${new Date(s.savedAt).toLocaleString('tr-TR', {
+    return `${s.name} · ${START_YEAR_YS + cal.year} Y.S. ${cal.day}. Gün ${cal.formattedTime} · ${new Date(s.savedAt).toLocaleString('tr-TR', {
       day: 'numeric',
       month: 'short',
       hour: '2-digit',

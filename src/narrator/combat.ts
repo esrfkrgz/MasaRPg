@@ -1,5 +1,6 @@
 import type { GoblinCampState, WildlifeGroupState, WorldEconomyState } from '../economySimulation';
-import { abilityMod, formatMod, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
+import { sfxLater } from './sfx';
+import { abilityMod, formatMod, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { isNamedItem, itemByName } from './items';
 import { combatAllies, companionDied, fearFor, members, type Companion } from './party';
@@ -55,6 +56,10 @@ export interface Encounter {
   warnings?: number;
   /** Serüvenin dövüşü (questEngine sonucu işler) */
   sagaId?: number;
+  /** Partide olmayan ama yanında dövüşen biri: kaç düşmanı oyaladığı; oyuncu düşerse onu o taşır */
+  helper?: { name: string; holds: number };
+  /** Oyuncu dövüşten kaçarak kurtuldu */
+  playerFled?: boolean;
   /** Kendi kararıyla yolunu kesen kişi (npcMind) */
   mindId?: string;
   /** Soygun ya da haraç talebi: oyuncu "ver" ile boyun eğebilir */
@@ -435,7 +440,7 @@ function playerStrike(e: Encounter, c: PlayerCharacter, target: Foe, w: Weapon, 
   }
   if (chk.ok) {
     if (w.ranged) {
-      window.setTimeout(() => soundEngine.playSfx('arrow_hit'), 150);
+      sfxLater(() => soundEngine.playSfx('arrow_hit'), 150);
     }
     let d = rollDice(w.dmg) * (chk.natural === 'kritik' ? 2 : 1) + abilityMod(c.abilities.guc) + (w.named ? 1 : 0);
     if (ambushAdv) d += rollDice(w.dmg);
@@ -466,7 +471,9 @@ export interface CombatOutcome {
 function foesAttack(e: Encounter, c: PlayerCharacter, logs: CombatOutcome['logs'], lines: string[]) {
   const ac = playerAc(c, e);
   const shield = c.inventory.some((i) => itemByName(i)?.shield);
-  for (const f of alive(e)) {
+  const up = alive(e);
+  // Yardımcı bir kısmını oyalar; en az biri oyuncunun karşısında kalır
+  for (const f of e.helper ? up.slice(0, Math.max(1, up.length - e.helper.holds)) : up) {
     if (c.hp <= 0) break;
     const allies = e.taunt ? [] : combatAllies();
     // Ön saftakiler daha çok hedef olur
@@ -603,6 +610,12 @@ function applyLosses(e: Encounter, economy: WorldEconomyState) {
 function defeat(e: Encounter, c: PlayerCharacter, lines: string[]): number {
   c.hp = 1;
   e.playerDown = true;
+  if (e.helper) {
+    e.rescuedBy = e.helper.name;
+    for (const f of alive(e)) f.state = 'kaçtı';
+    lines.push(`Bilincini kaybettin. ${e.helper.name} son gücüyle goblinleri dağıttı ve seni oradan sürükleyip çıkardı; saatler geçti.`);
+    return 240;
+  }
   // Ayakta bir yoldaş varsa seni sürükleyip kurtarır
   const rescuer = combatAllies()[0];
   if (rescuer) {
@@ -694,6 +707,7 @@ export function resolveFlee(e: Encounter, c: PlayerCharacter, economy: WorldEcon
   lines.push(...chk.notes);
   if (ok) {
     soundEngine.playSfx('flee');
+    e.playerFled = true;
     lines.push(`Koşarak uzaklaştın ve peşindekileri ardında bıraktın${combatAllies().length ? '; yoldaşların da peşinden geldi' : ''}.`);
     c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + 10);
     finish(e, economy);

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Castle,
   Check,
@@ -17,6 +17,7 @@ import {
   PawPrint,
   Plus,
   RotateCcw,
+  LocateFixed,
   Settings,
   SquareDashedMousePointer,
   Swords,
@@ -26,6 +27,7 @@ import {
   VolumeX,
   Waves,
   Wheat,
+  X,
 } from 'lucide-react';
 import { drawAnimatedCaravans } from './caravanAnimation';
 import { drawAnimatedSeabirds } from './seabirdAnimation';
@@ -70,9 +72,14 @@ import { WorldGuildDrawer } from './GuildPanel';
 import { resolveLesson, resolveRead } from './narrator/learning';
 import { resolveCraft, resolveHunt } from './narrator/crafting';
 import { stepProgress, applyAbility } from './narrator/progressStep';
+import type { Race as StoryRace } from './settlements/types';
+import { getLastLocalAt, setLastLocalAt } from './narrator/approach';
+import { polishStoryLines, storyAiEnabled, storyIgnored, storyNeedsPolish, STORY_POLISH_SCHEMA, storyReact, talkStoryPerson } from './narrator/storyDirector';
+import { chat as ollamaChat, loadModelName } from './narrator/ollama';
 import { resolveSagaAction } from './narrator/questEngine';
 import { bountyIn, getFaction, payBounty, prog, type FactionId } from './narrator/skills';
 import { setPlayerProbe } from './strangers';
+import { setPlayerNameProbe } from './playerName';
 import { resolveSecretAction } from './narrator/secrets';
 import { isStealth, setStealth } from './narrator/trails';
 import { MovementPanel } from './narrator/MovementPanel';
@@ -131,16 +138,13 @@ import {
   isZoneKnown,
   meetPerson,
   movePlayerTo,
-  startTravel,
   stepPlayerKnowledge,
-  stopTravel,
-  travelMinutesLeft,
 } from './playerKnowledge';
-import { buildFogCanvas, clipToSight, drawFogOfWar, drawPlayerAvatar, drawPlayerRoute, drawSightVignette } from './fogOfWar';
+import { buildFogCanvas, clipToSight, drawFogOfWar, drawPlayerAvatar, drawSightVignette } from './fogOfWar';
 import { KnowledgeContext, type KnowledgeView, loadGodMode, saveGodMode } from './KnowledgeContext';
 import { NarratorPanel } from './narrator/NarratorPanel';
 import { createStartingCharacter } from './narrator/character';
-import { buildPlayerBrief } from './narrator/worldBrief';
+import { buildPlayerBrief, directionLabel, sceneMarkNow } from './narrator/worldBrief';
 import { admitAtGate, goToPlace, matchPlace, shiftTrust, talkTo } from './narrator/town';
 import { resolveBuy, resolveSell, resolveWork } from './narrator/trade';
 import { getBootSave, SAVE_VERSION, snapshotPrefs, writeSave, type SaveData, type SaveSlot } from './narrator/save';
@@ -149,6 +153,7 @@ import { companionTargetHere, findPersonHere, getPlace, getPlaceState, setPlaceS
 import { addMemory, getMemoryStore, setMemoryStore } from './narrator/personalMemory';
 import { PartyPanel } from './narrator/PartyPanel';
 import { SkillsPanel } from './narrator/SkillsPanel';
+import { LimitsPanel } from './LimitsPanel';
 import { isAdultMode, secretIslandClick, setAdultMode, useAdultMode } from './narrator/adultMode';
 import {
   approach,
@@ -164,16 +169,25 @@ import {
   setParty,
   stepParty,
   takePendingEncounter,
+  getPendingEncounter,
+  setPendingEncounter,
   talkCandidate,
   talkMember,
   type PartyWorld,
   type Companion,
+  takeStoryDice,
+  nightNow,
 } from './narrator/party';
 import { ScenePortraits } from './ScenePortraits';
 import { buyHouse, isHouseWant, resolveDrop, resolveStore, restsWell, stepStorage } from './narrator/property';
-import { resolveDestination, type Destination } from './narrator/travel';
+import { resolveDestination, settlementCenter, type Destination } from './narrator/travel';
+import { plainWalk, quickIntent } from './narrator/intent';
+import { fixWay, introduces, maskName, wayText, type Way } from './narrator/facts';
+import { peoplePresent } from './narrator/narrationGuard';
+import { itemByName } from './narrator/items';
+import { nearestSettlement } from './narrator/playerWorld';
 import { portraitRace, setSceneSpeaker } from './sceneFocus';
-import { getNpcProfile } from './npcLife';
+import { getNpcProfile, getNpcProfiles } from './npcLife';
 import { onSessionChange } from './narrator/session';
 import { narratorSession } from './narrator/session';
 import {
@@ -185,22 +199,28 @@ import {
   resolveCombatAction,
   finishCombatOut,
   resolveDrink,
+  waterInEarshot,
   resolveEat,
   resolveSearch,
   sneakRescue,
   startCampRaid,
   getSpotFinds,
+  getLastPatrolStop,
+  setLastPatrolStop,
   setSpotFinds,
   startWalk,
   startRouteWalk,
+  spotNear,
+  walkPxPerMin,
   walkSummary,
   type ActionCtx,
   type ActiveAction,
   type NarratorAction,
 } from './narrator/actions';
-import { crossingNote, stepNeeds, type Activity } from './narrator/needs';
+import { crossingNote, restedNote, stepNeeds, type Activity } from './narrator/needs';
 import {
   applyDeedsToWorld,
+  plausibleDeeds,
   bodyMods,
   resolveCaptiveAction,
   resolveUseItem,
@@ -208,16 +228,22 @@ import {
   stepHealth,
   syncPartyResidents,
 } from './narrator/playerWorld';
+import { dealAction, dealNow, dealSpoke } from './narrator/dealings';
 import { resolveQuestAction, stepPlayerQuests } from './narrator/quests';
 import { atGuild, resolveGuildAction, stepGuildPlayer } from './narrator/guildPlayer';
 import { findItem, ITEMS } from './narrator/items';
 import { gainXp } from './narrator/character';
-import { getLastTalk, setLastTalk } from './narrator/town';
+import { playerNeeds } from './leverage';
+import { leverageIntent, resolveLeverage, stepPlayerLeverage } from './narrator/plight';
+import { getLastTalk, peopleHere, setLastTalk } from './narrator/town';
 import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
 import { beastEncounter, goblinEncounter, patrolProfile } from './narrator/combat';
-import { applyImpressions, getMinds, giveInToDemand, setMinds, updateMinds } from './narrator/npcMind';
-import { custodyGuard, takeCustodyNews } from './narrator/custody';
+import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, sceneOptions, sceneSays, setAct, setMinds, takeMindDice, updateMinds } from './narrator/npcMind';
+import { custodyAsk, custodyGuard, custodyHeard, custodyReady, takeCustodyNews } from './narrator/custody';
+import { blockedNote, escapedSentences, fitOptions, type OptionCtx } from './narrator/options';
+import { readScene } from './narrator/scene';
+import { applyOpening, atShelter, openingIntent, openingMove, openingLeads, openingOptions, openingPlaces, openingSays, partWays } from './narrator/openingQuest';
 if (import.meta.env.DEV) {
   // Geliştirici konsolundan karşılaşma denemek için
   Object.assign(window, { __masaDev: { forceEncounter, getEncounter, goblinEncounter, beastEncounter, narratorSession, getParty, setSceneSpeaker } });
@@ -361,6 +387,9 @@ export default function App() {
       setPlaceState(bootSave.place);
       setSpotFinds(bootSave.spotFinds);
       setLastTalk(bootSave.lastTalk);
+      setPendingEncounter(bootSave.misc?.pendingEncounter);
+      setLastPatrolStop(bootSave.misc?.lastPatrolStop);
+      setLastLocalAt(bootSave.misc?.lastLocalAt);
     }
     setParty(bootSave?.party ?? null);
     setMemoryStore(bootSave?.memories ?? null);
@@ -378,6 +407,29 @@ export default function App() {
   const activeActionRef = useRef<ActiveAction | null>(bootSave?.action ?? null);
   const [timeRunning, setTimeRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(false);
+  settingsOpenRef.current = settingsOpen;
+  const guildDrawerOpenRef = useRef(false);
+  guildDrawerOpenRef.current = guildDrawerOpen;
+  // "?" ile açılan kısayol listesi
+  const [shortcutHelp, setShortcutHelp] = useState(false);
+  const [mapHintClosed, setMapHintClosed] = useState(() => {
+    try {
+      return localStorage.getItem('masarpg.haritaIpucu') === 'kapali';
+    } catch {
+      return false;
+    }
+  });
+  const closeMapHint = () => {
+    setMapHintClosed(true);
+    try {
+      localStorage.setItem('masarpg.haritaIpucu', 'kapali');
+    } catch {
+      /* yok say */
+    }
+  };
+  const shortcutHelpRef = useRef(false);
+  shortcutHelpRef.current = shortcutHelp;
   const adultMode = useAdultMode();
   const soundSettings = useSyncExternalStore(
     (cb) => soundEngine.subscribe(cb),
@@ -701,6 +753,7 @@ export default function App() {
     []
   );
 
+  setPlayerNameProbe(() => characterRef.current?.name);
   // Yabancı kuralları (strangers.ts) oyuncunun kellesini ve grup ününü buradan okur
   setPlayerProbe({
     bounty: (sid) => bountyIn(characterRef.current, sid),
@@ -724,11 +777,13 @@ export default function App() {
     let note: string;
     if (act.kind === 'walk') note = `${walkSummary(act, { k: knowledgeRef.current! })}. ${reason}`;
     else if (act.kind === 'sleep') note = `${fmtDuration(act.elapsed)} uyudun. ${reason}`;
-    else note = `${fmtDuration(act.elapsed)} dinlendin. ${reason}`;
+    else note = `${fmtDuration(act.elapsed)} dinlendin. ${restedNote(characterRef.current.needs.yorgunluk)} ${reason}`;
     narratorSession.engineNote(note);
+    // Yürüyüş başka nedenle bittiyse bedenin uyarısı kaybolmasın
+    if (act.kind === 'walk' && act.bodyStop && !reason.includes(act.bodyStop)) narratorSession.engineNote(act.bodyStop);
     // Olgu listesi: hiçbir şey olmadıysa anlatıcıya açıkça söylenir (yoksa olay uydurup eski anlatımını kopyalıyor)
     if (act.kind === 'walk' && !act.notes?.length) {
-      narratorSession.engineNote('Yolda başka kayda değer hiçbir şey olmadı; yeni olay uydurma, yürüyüşü 1–3 cümleyle geç.', false);
+      narratorSession.engineNote('Yolda başka kayda değer hiçbir şey olmadı; yeni olay uydurma, yürüyüşü kısa geç.', false);
     }
     if (narrate) narratorSession.requestNarration();
     setKnowledgeVersion((v) => v + 1);
@@ -801,7 +856,7 @@ export default function App() {
       savedAt: Date.now(),
       minutes: gameMinutesRef.current,
       economy: economyRef.current,
-      knowledge: { ...knowledgeRef.current!, interrupt: null, arrivedOpenCity: null },
+      knowledge: { ...knowledgeRef.current!, interrupt: null },
       character: characterRef.current,
       session: narratorSession.snapshot(),
       encounter: getEncounter(),
@@ -812,6 +867,7 @@ export default function App() {
       adult: isAdultMode(),
       spotFinds: getSpotFinds(),
       lastTalk: getLastTalk(),
+      misc: { pendingEncounter: getPendingEncounter(), lastPatrolStop: getLastPatrolStop(), lastLocalAt: getLastLocalAt() },
       action: activeActionRef.current,
       prefs: snapshotPrefs(),
     });
@@ -856,6 +912,16 @@ export default function App() {
     const pgq = ctx.economy.playerGuild?.activeQuestId;
     const q = pgq != null ? ctx.economy.guild.quests.find((x) => x.id === pgq) : undefined;
     if (q) out.push({ label: q.locationLabel, x: q.targetX, y: q.targetY }, { label: 'lonca ilanı', x: q.targetX, y: q.targetY });
+    out.push(...openingPlaces(ctx.character, ctx.k));
+    // Sesi duyulan su: "dereye gidelim" bilinen bir hedeftir
+    const water = ctx.k.currentSettlement ? null : waterInEarshot(ctx);
+    if (water) for (const label of ['dere', 'su sesi', 'ırmak', 'nehir', 'göl', 'su kaynağı']) out.push({ label, ...water });
+    // Birinin adını ve yönünü söylediği yerleşim artık gidilebilecek bir hedeftir
+    const told = narratorSession.get().log.filter((l) => l.kind === 'narrator' && /["“«]/.test(l.text)).map((l) => l.text).join('\n');
+    for (const c of WALLED_CITIES) {
+      const p = c.id !== ctx.k.currentSettlement && told.includes(c.name) ? settlementCenter(c.id) : null;
+      if (p) out.push({ label: c.name, ...p, sid: c.id });
+    }
     return out;
   };
   const knownDestinations = (ctx: ActionCtx): string[] => [
@@ -864,7 +930,7 @@ export default function App() {
       return c.id !== ctx.k.currentSettlement && (ctx.k.visitedSettlements.has(c.id) || (!!z && isZoneKnown(ctx.k, z)));
     }).map((c) => c.name),
     ...ctx.economy.goblinCamps.filter((c) => ctx.k.knownCamps.has(c.id)).map((c) => c.name),
-    ...travelExtras(ctx).slice(0, 1).map((d) => d.label),
+    ...new Set([...travelExtras(ctx).slice(0, 1), ...travelExtras(ctx).filter((d) => d.sid), ...openingPlaces(ctx.character, ctx.k).slice(0, 1)].map((d) => d.label)),
     ...(ctx.k.currentSettlement ? ['yerleşimin dışı'] : []),
   ];
   /** Bilinen bir yere yol bularak yürümeye başla */
@@ -887,21 +953,89 @@ export default function App() {
     return { kind: 'started' };
   };
 
+  /** Yolda konuşulan ama adını söylememiş biriyle tanış; anlatıcıya adını söylediğini bildir */
+  const introduce = (ctx: ActionCtx, c: Companion): string => {
+    if (ctx.k.met.has(c.id) || c.residentId || c.status !== 'aday') return '';
+    talkCandidate(ctx.k, c, undefined, ctx.minutes);
+    return ` (Bu arada adını söyledi: ${c.name.split(' ')[0]}.)`;
+  };
+
+  /** En yakın yerleşimin gerçek yönü ve yürüyüş süresi (kişilerin verdiği yol bilgisi buna uyar) */
+  const wayRef = useRef<{ key: string; way: Way | null }>({ key: '', way: null });
+  const nearestWay = (): Way | null => {
+    const ctx = makeActionCtx();
+    if (ctx.k.currentSettlement) return null;
+    const h = pixelToHex(ctx.k.x, ctx.k.y);
+    const key = h ? hexKey(h.col, h.row) : '';
+    if (wayRef.current.key === key) return wayRef.current.way;
+    const n = nearestSettlement(ctx.k, ctx.zones);
+    const name = n ? settlementNames[n.sid] : '';
+    const r = n ? startRouteWalk(ctx, { label: name, x: n.x, y: n.y, sid: n.sid }, null) : null;
+    // Oyuncunun gerçek hızı (sık orman, yalın ayak) yol aramasının varsaydığından yavaş olabilir
+    const kmh = walkPxPerMin(ctx, h ? ctx.env.cells.get(key) : undefined) * KM_PER_PX * 60;
+    const way = n && r ? { name, dir: directionLabel(n.x - ctx.k.x, n.y - ctx.k.y), km: r.km, hours: Math.max(r.hours, r.km / Math.max(1, kmh)) } : null;
+    wayRef.current = { key, way };
+    return way;
+  };
+
+  /** Oyuncunun ne gördüğü ne de duyduğu bir yerin adını veren öneriler elenir */
+  const unheardOut = (options: string[]): string[] => {
+    const k = knowledgeRef.current!;
+    const st = narratorSession.get();
+    const heard = `${st.summary}\n${st.log.map((l) => l.text).join('\n')}`;
+    const hidden = WALLED_CITIES.filter((c) => !k.visitedSettlements.has(c.id) && !heard.includes(c.name)).map((c) => c.name);
+    return options.filter((o) => !hidden.some((n) => o.includes(n)));
+  };
+
+  /** Sahnedeki, adını henüz söylememiş yolcular */
+  const strangersHere = () => {
+    const k = knowledgeRef.current!;
+    return candidatesHere(k, k.currentSettlement ? getPlace(k) : null).filter((c) => !k.met.has(c.id));
+  };
+
+  /** Anlatıcıya giden durum özeti (kararlar verildikten sonra) */
+  const briefNow = (): string => {
+    const way = nearestWay();
+    const brief = buildPlayerBrief({
+      k: knowledgeRef.current!,
+      economy: economyRef.current,
+      env: hexEnvRef.current,
+      zones: mergedZones,
+      character: characterRef.current,
+      minutes: gameMinutesRef.current,
+      encounter: getEncounter(),
+    });
+    // Yalnızca yanında konuşulabilecek biri varken: karakter bunu ancak birinden duyar
+    return way && peoplePresent(brief) ? `${brief}\nYOL BİLGİSİ (yerliler bunu kesin bilir, karakter bilmez; biri yol, uzaklık ya da süre söylerse yalnızca bunu söyler): ${wayText(way)}.` : brief;
+  };
+  const optionCtx = (): OptionCtx => ({ k: knowledgeRef.current!, economy: economyRef.current, character: characterRef.current, minutes: gameMinutesRef.current });
+
   /** Anlatıcının istediği eylemi motor uygular */
   const handleNarratorAction = (a: NarratorAction, dryRun = false): ActionOutcome => {
+    // Sığınakta konuşurken modelin "oturmak" için verdiği yer değiştirme bir eylem değildir
+    if ((a.tur === 'mekan' || a.tur === 'yolculuk') && openingLeads(characterRef.current, 'yd_lyra') && atShelter(characterRef.current, knowledgeRef.current!) && (a.tur === 'mekan' || /s[ıi][ğg][ıi]na/i.test(a.yer))) return { kind: 'none' };
     if (dryRun) {
       const enc0 = getEncounter();
+      if (openingMove(characterRef.current, knowledgeRef.current!, a)) return { kind: 'started' };
       const combat = a.tur === 'saldir' || a.tur === 'kac' || a.tur === 'saklan' || a.tur === 'konus';
       if (!combat) return { kind: 'started' };
       if (enc0?.hostile) return { kind: 'started' };
       if (enc0?.kind === 'patrol' && a.tur !== 'konus') return { kind: 'started' };
-      if (a.tur === 'kac' && economyRef.current.custody?.stage === 'escort') return { kind: 'started' };
+      const stage = economyRef.current.custody?.stage;
+      if (stage === 'escort' && a.tur !== 'konus') return { kind: 'started' };
+      if (stage === 'kov' && (a.tur === 'saldir' || a.tur === 'saklan')) return { kind: 'started' };
       return { kind: 'none' };
     }
     const ctx = makeActionCtx();
+    // Tepki bekleyen hikâye sahnesi varken konuşmak dışında bir şey yapmak, cevap vermemek sayılır
+    if (a.tur !== 'konus') {
+      const ig = storyIgnored(ctx.character, ctx.economy, ctx.k, ctx.minutes);
+      if (ig) narratorSession.engineNote(ig, false);
+    }
     const enc = getEncounter();
     // Gözaltı: korucular/rehber götürürken yürüyüş hedefe yönlenir; sorguda ve hücrede çoğu eylem yapılamaz
-    const held = custodyGuard(ctx.economy, ctx.k, a.tur);
+    // Karşıda bir düşman varken önce o çözülür
+    const held = enc?.hostile ? null : custodyGuard(ctx.economy, ctx.k, a.tur);
     if (held) {
       if (held.dest) {
         setSceneSpeaker(null);
@@ -916,6 +1050,14 @@ export default function App() {
         if (a.tur === 'kac' && enc && !enc.hostile) clearEncounter();
         return { kind: 'instant', result: { minutes: held.minutes ?? 0, text: held.text, diceLog: held.diceLog } };
       }
+    }
+    // Açılış görevi: ormandaki yalnız elf
+    const om = held || ctx.character.captive ? null : openingMove(ctx.character, ctx.k, a);
+    if (om === 'birak' && a.tur !== 'acilis') narratorSession.engineNote(partWays(ctx.character, ctx.k, ctx.minutes), false);
+    else if (om) {
+      const r = applyOpening(ctx, om);
+      setKnowledgeVersion((v) => v + 1);
+      return { kind: 'instant', result: r };
     }
     const wctx = { k: ctx.k, economy: ctx.economy, zones: ctx.zones, character: ctx.character, minutes: ctx.minutes };
     // Esaret: yalnızca kaçmak, konuşmak, dinlenmek, yemek/içmek
@@ -952,6 +1094,8 @@ export default function App() {
       if (g.note) narratorSession.engineNote(g.note, false);
     }
     switch (a.tur) {
+      case 'acilis':
+        return { kind: 'error', text: 'Bunu şimdi yapamazsın.' };
       case 'saldir':
       case 'kac':
       case 'saklan':
@@ -975,17 +1119,34 @@ export default function App() {
           return { kind: 'none' };
         }
         // Karşılaşma yoksa ya da dostçaysa: sıradan bir eylem, anlatıcı kendisi anlatır.
+        // Tepki bekleyen bir hikâye sahnesi varsa oyuncunun konuşması onun zarını belirler.
+        if (a.tur === 'konus') {
+          const sr = storyReact(ctx.character, ctx.economy, ctx.k, a.tutum, ctx.minutes);
+          if (sr) narratorSession.engineNote(sr, false);
+        }
         // Yerleşimde biriyle konuşuluyorsa motor tanışmayı ve kişinin hafızasını kaydeder.
         if (a.tur === 'konus' && a.kisi) {
           // Önce partideki yoldaşlar, sonra buradaki gezgin adaylar, sonra yerleşimin sakinleri
+          let storyPerson: ReturnType<typeof talkStoryPerson> = null;
           const member = findCompanion(a.kisi, partyMembers());
           const cand = member ? undefined : findCompanion(a.kisi, candidatesHere(ctx.k, ctx.k.currentSettlement ? getPlace(ctx.k) : null));
           if (member) {
             chatMember(member, a.tutum, ctx.minutes);
             focusCompanion(member, ctx.minutes);
           } else if (cand) {
-            talkCandidate(ctx.k, cand, a.tutum, ctx.minutes);
+            // Lyra adını ilk konuşmaların kendi sırasında söyler (openingTalk.ts)
+            if (!openingLeads(ctx.character, cand.id)) talkCandidate(ctx.k, cand, a.tutum, ctx.minutes);
             focusCompanion(cand, ctx.minutes);
+          } else if ((storyPerson = talkStoryPerson(ctx.character, ctx.k, a.kisi, a.tutum))) {
+            setSceneSpeaker({
+              portraitId: storyPerson.id,
+              knowId: storyPerson.id,
+              name: storyPerson.name,
+              subtitle: storyPerson.occupation,
+              race: storyPerson.race as StoryRace,
+              info: undefined,
+              at: ctx.minutes,
+            });
           } else {
             const id = talkTo(ctx.k, ctx.economy, ctx.character.name, a.kisi, ctx.minutes);
             if (id && a.tutum && a.tutum !== 'notr') shiftTrust(ctx.economy, id, a.tutum === 'olumlu' ? 3 : -4);
@@ -1071,8 +1232,12 @@ export default function App() {
         activeActionRef.current = { kind: a.tur === 'uyu' ? 'sleep' : 'rest', limit: a.dakika, elapsed: 0 };
         narratorSession.addLog('engine', `${a.tur === 'uyu' ? 'Uyuyorsun' : 'Dinleniyorsun'} (${fmtDuration(a.dakika)}).`);
         return { kind: 'started' };
-      case 'ara':
-        return { kind: 'instant', result: resolveSearch(ctx, a.hedef) };
+      case 'ara': {
+        const r = resolveSearch(ctx, a.hedef);
+        if (!a.ye || !/yemiş|mantar/.test(r.text)) return { kind: 'instant', result: r };
+        const ate = resolveEat(ctx, 'yemis mantar');
+        return { kind: 'instant', result: { ...r, minutes: r.minutes + ate.minutes, text: `${r.text} ${ate.text}` } };
+      }
       case 'ic':
         return { kind: 'instant', result: resolveDrink(ctx) };
       case 'ye':
@@ -1085,10 +1250,12 @@ export default function App() {
             text: `"${a.kisi}" adında biri burada yok; ancak yanında olan biri (buradaki kişiler ya da yakındaki yolcu) partiye çağrılabilir.`,
           };
         }
+        // Yolda konuşulan biri: teklif konuşurken yapılır, kendini de o sırada tanıtır
+        const intro = introduce(ctx, t.companion);
         focusCompanion(t.companion, ctx.minutes);
         const r = invite(t, ctx.character, ctx.k, ctx.minutes);
         setKnowledgeVersion((v) => v + 1);
-        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+        return { kind: 'instant', result: { minutes: r.minutes, text: `${r.text}${t.companion.status === 'partide' ? '' : escortInstead(ctx, t.companion)}${intro}`, diceLogs: r.diceLogs } };
       }
       case 'yoldas': {
         const c = findCompanion(a.kisi, partyMembers());
@@ -1097,6 +1264,8 @@ export default function App() {
           return { kind: 'error', text: `"${a.kisi}" partinde değil. ${names ? `Partidekiler: ${names}.` : 'Partinde kimse yok.'}` };
         }
         focusCompanion(c, ctx.minutes);
+        // Hikâyesini anlatırken aynı konuşma ikinci bir sohbet eylemi sayılmaz
+        if (c.story && (a.konu === 'sohbet' || a.konu === 'gecmis' || a.konu === 'dert' || a.konu === 'teselli')) return { kind: 'none' };
         const r = talkMember(c, a.konu, ctx.character, ctx.minutes, { esya: a.esya, adet: a.adet });
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
@@ -1104,25 +1273,26 @@ export default function App() {
       case 'yaklas': {
         const c = findCompanion(a.kisi, partyMembers()) ?? companionTargetHere(ctx.k, ctx.economy, a.kisi)?.companion;
         if (!c) return { kind: 'error', text: `"${a.kisi}" burada değil.` };
+        const nw = nightWorld(ctx);
+        // Sahne zaten sürüyor: aynı kişiyle ikinci bir yakınlaşma eylemi sayılmaz
+        if (nightNow(nw)?.ids.includes(c.id)) return { kind: 'none' };
         const act = activeActionRef.current;
         const cal = getGameCalendar(ctx.minutes);
         const others = partyMembers().filter((m) => m.id !== c.id).length;
-        // Baş başa: başka yoldaş yoksa, ya da gece kampta (biraz uzaklaşılabilir), ya da handa
-        const priv =
-          others === 0 ||
-          (!ctx.k.currentSettlement && (cal.phase === 'night' || cal.phase === 'dusk' || act?.kind === 'rest')) ||
-          (!!ctx.k.currentSettlement && getPlace(ctx.k) === 'tavern');
+        const intro = introduce(ctx, c);
         focusCompanion(c, ctx.minutes);
-        const r = approach(c, a.seviye, ctx.character, { minutes: ctx.minutes, private: priv });
+        const r = approach(c, a.seviye, ctx.character, { minutes: ctx.minutes, private: true, spot: nw.spot });
         setKnowledgeVersion((v) => v + 1);
-        return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
+        return { kind: 'instant', result: { minutes: r.minutes, text: `${r.text}${intro}`, diceLogs: r.diceLogs } };
       }
       case 'teklif': {
-        const r = respondOffer(a.cevap, ctx.character, ctx.minutes);
+        const r = respondOffer(a.cevap, ctx.character, ctx.minutes, { needy: playerNeeds(ctx.character, ctx.economy).length > 0 });
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
       }
       case 'gorev': {
+        // Aynı söz konuşmada zaten işlendi (anlaşma, pazarlık, teslim)
+        if (dealSpoke(ctx.character)) return { kind: 'none' };
         const r = resolveQuestAction(a.islem, a.id, ctx.k, ctx.economy, ctx.character, ctx.minutes, a.dakika, Math.random);
         if (r.encounter) {
           // Arazide iş görürken tehlike: yakındaki bir yırtıcı ya da goblinler
@@ -1200,6 +1370,7 @@ export default function App() {
         return { kind: 'instant', result: r };
       }
       case 'ogren': {
+        if (dealSpoke(ctx.character)) return { kind: 'none' };
         const r = resolveLesson(ctx.k, ctx.economy, ctx.character, a.kisi, a.beceri, a.izle, ctx.minutes);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
@@ -1235,6 +1406,11 @@ export default function App() {
       }
       case 'sir': {
         const r = resolveSecretAction(ctx, a.islem, a.kisi, a.secim);
+        setKnowledgeVersion((v) => v + 1);
+        return { kind: 'instant', result: r };
+      }
+      case 'koz': {
+        const r = resolveLeverage(ctx, a);
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: r };
       }
@@ -1475,27 +1651,40 @@ export default function App() {
     []
   );
 
-  // Oyuncu modunda açılışta haritayı karaktere yaklaştır (anlatıcı artık sağdaki yan panelde, haritanın üstünde değil)
+  // Haritayı karaktere ortalar. Yan panel haritanın üstünde duruyorsa (geniş/alt düzen) karakter,
+  // panelin altında kalmasın diye haritanın görünen kısmının ortasına alınır.
+  const centerOnPlayer = useCallback(
+    (z: number) => {
+      const stage = stageRef.current;
+      const k = knowledgeRef.current;
+      if (!stage || !k || stage.clientWidth === 0) return false;
+      const viewW = stage.clientWidth;
+      const viewH = stage.clientHeight;
+      const sr = stage.getBoundingClientRect();
+      const side = sideRef.current?.getBoundingClientRect();
+      const coveredRight = side && side.left > sr.left && side.left < sr.right ? sr.right - side.left : 0;
+      const scale = Math.max(viewW / MAP_WIDTH, viewH / MAP_HEIGHT) * z;
+      const targetX = (viewW - coveredRight) / 2;
+      const targetY = viewH / 2;
+      const p = {
+        x: targetX - k.x * scale - (viewW - MAP_WIDTH * scale) / 2,
+        y: targetY - k.y * scale - (viewH - MAP_HEIGHT * scale) / 2,
+      };
+      setZoom(z);
+      setPan(clampPan(p, z));
+      return true;
+    },
+    [clampPan]
+  );
+  const centerOnPlayerRef = useRef(centerOnPlayer);
+  centerOnPlayerRef.current = centerOnPlayer;
+
+  // Oyuncu modunda açılışta haritayı karaktere yaklaştır
   const focusedOnceRef = useRef(false);
   useEffect(() => {
     if (focusedOnceRef.current || godMode) return;
-    const stage = stageRef.current;
-    const k = knowledgeRef.current;
-    if (!stage || !k || stage.clientWidth === 0) return;
-    focusedOnceRef.current = true;
-    const viewW = stage.clientWidth;
-    const viewH = stage.clientHeight;
-    const z = 2.4;
-    const scale = Math.max(viewW / MAP_WIDTH, viewH / MAP_HEIGHT) * z;
-    const targetX = viewW / 2;
-    const targetY = viewH / 2;
-    const p = {
-      x: targetX - k.x * scale - (viewW - MAP_WIDTH * scale) / 2,
-      y: targetY - k.y * scale - (viewH - MAP_HEIGHT * scale) / 2,
-    };
-    setZoom(z);
-    setPan(clampPan(p, z));
-  }, [godMode, clampPan, mapImage]);
+    if (centerOnPlayer(2.4)) focusedOnceRef.current = true;
+  }, [godMode, centerOnPlayer, mapImage]);
 
   const drawWorldMap = useCallback((
     waterSec: number,
@@ -1640,7 +1829,6 @@ export default function App() {
     );
 
     // 3h. Harita sisi: bilinmeyen arazi bulutla kaplı; görüş dışı bilinen arazi hafifçe kararır
-    drawPlayerRoute(ctx, kn, waterSec);
     if (!god) {
       drawSightVignette(ctx, kn);
       if (!fogRef.current || fogRef.current.terrainVersion !== kn.terrainVersion) {
@@ -1657,7 +1845,7 @@ export default function App() {
       armor: chNow?.armor,
       barefoot: chNow?.barefoot,
       captive: !!chNow?.captive,
-      activity: actNow ? (actNow.kind === 'walk' ? 'walk' : actNow.kind) : kn.travel ? 'walk' : 'idle',
+      activity: actNow ? (actNow.kind === 'walk' ? 'walk' : actNow.kind) : 'idle',
       headingX: actNow?.kind === 'walk' ? actNow.dx : undefined,
       headingY: actNow?.kind === 'walk' ? actNow.dy : undefined,
       partyCount: partyMembers().length,
@@ -1946,7 +2134,11 @@ export default function App() {
           const body = bodyMods(ch, env);
           const crossed = stepNeeds(ch.needs, advance, activity, body.mods, body.recovery);
           const hn = stepHealth(ch, advance, env, gameMinutesRef.current);
-          if (hn) narratorSession.engineNote(hn);
+          if (hn) {
+            // Açlık ya da susuzluktan can kaybı yürüyüşü durdurur
+            if (act?.kind === 'walk' && /zayıflıyor|tüketti/.test(hn)) act.bodyStop = hn;
+            else narratorSession.engineNote(hn);
+          }
           if (body.coldNote && act?.kind === 'sleep' && act.elapsed + advance >= act.limit - 1e-6) narratorSession.engineNote(body.coldNote);
           // Saat başı: esaret, üstlenilen işler, lonca ilanı, partideki sakinler
           const hourNow = Math.floor(gameMinutesRef.current / 60);
@@ -1960,13 +2152,21 @@ export default function App() {
               setKnowledgeVersion((v) => v + 1);
             }
             for (const n of stepPlayerQuests(economyRef.current, ch, gameMinutesRef.current)) narratorSession.engineNote(n);
+            for (const n of stepPlayerLeverage({ k: kn0, economy: economyRef.current, character: ch, minutes: gameMinutesRef.current })) narratorSession.engineNote(n);
             const sn = stepStorage(ch, gameMinutesRef.current);
             if (sn) narratorSession.engineNote(sn);
             const gn = stepGuildPlayer(kn0, economyRef.current, gameMinutesRef.current);
             if (gn) narratorSession.engineNote(gn);
             syncPartyResidents(economyRef.current, gameMinutesRef.current);
-            const ps = stepProgress({ k: kn0, economy: economyRef.current, character: ch, minutes: gameMinutesRef.current, busy: !!getEncounter() || !!ch.captive }, hrs);
+            const ps = stepProgress({ k: kn0, economy: economyRef.current, character: ch, minutes: gameMinutesRef.current, busy: !!getEncounter() || !!ch.captive || !!economyRef.current.custody }, hrs);
             for (const n of ps.notes) narratorSession.engineNote(n);
+            // Hikâye yönetmeni: bekleyen sahnenin repliklerini yerel YZ cilalar (kapalıysa motorun repliği kalır)
+            if (storyAiEnabled() && storyNeedsPolish(ch, economyRef.current)) {
+              void polishStoryLines(ch, async (system, user) =>
+                (await ollamaChat(loadModelName(), [{ role: 'system', content: system }, { role: 'user', content: user }], { schema: STORY_POLISH_SCHEMA, think: false, numCtx: 4096 })).content,
+                economyRef.current
+              );
+            }
             if (ps.encounter) {
               forceEncounter(ps.encounter);
               soundEngine.playSfx(ps.encounter.kind === 'beast' ? 'beast_growl' : 'combat_alert');
@@ -1978,11 +2178,17 @@ export default function App() {
           let stopReason: string | null = null;
           for (const c of crossed) {
             const note = crossingNote(c.id, c.level);
-            if (act?.kind === 'walk' && c.level >= 70) stopReason = stopReason ?? `${note} Durdun.`;
+            // Yürürken hafif uyarı yolu kesmez, yalnızca yol anlatımına karışır; tehlikeli seviyede durulur
+            if (act?.kind === 'walk') {
+              if (c.level >= 90) act.bodyStop ??= note;
+              else narratorSession.engineNote(`${note.replace(' dinlenmen gerek.', ' yine de yürümeyi sürdürdün.')} (Yolda oldu; durmadın.)`, false);
+            }
             else if (act?.kind === 'sleep' && c.level >= 90 && (c.id === 'aclik' || c.id === 'susuzluk')) stopReason = stopReason ?? `${note} Uyandın.`;
             else narratorSession.engineNote(note);
           }
-          const isWalkingNow = (act?.kind === 'walk' && !stopReason) || (!act && !!kn0.travel);
+          // Yola yeni çıkılmışsa birkaç adım atılır, sonra durulur (yoksa hiç yürümeden "durdun" olurdu)
+          if (act?.kind === 'walk' && act.bodyStop && act.elapsed >= 20) stopReason = `${act.bodyStop} Durdun.`;
+          const isWalkingNow = act?.kind === 'walk' && !stopReason;
           if (isWalkingNow) {
             const phWalk = pixelToHex(kn0.x, kn0.y);
             const cellWalk = phWalk ? hexEnvRef.current.cells.get(hexKey(phWalk.col, phWalk.row)) : undefined;
@@ -2041,9 +2247,7 @@ export default function App() {
       if (kn) {
         const prevSettlement = kn.currentSettlement;
         if (stepPlayerKnowledge(kn, economyRef.current, gameMinutesRef.current, mergedZones, settlementNames)) {
-          if (kn.currentSettlement !== prevSettlement || kn.arrivedOpenCity || kn.version % 8 === 0 || !kn.travel) {
-            setKnowledgeVersion(kn.version);
-          }
+          setKnowledgeVersion(kn.version);
         }
         // Oyuncu bir şehre girince şehrin yakın ekranı açılır, çıkınca kapanır
         if (!godModeRef.current && kn.currentSettlement !== prevSettlement) {
@@ -2059,19 +2263,10 @@ export default function App() {
           const msg = kn.interrupt;
           kn.interrupt = null;
           if (!godModeRef.current) {
-            if (kn.travel) stopTravel(kn);
             advanceBudgetRef.current = 0;
             if (activeActionRef.current) finishActionRef.current(msg);
             else narratorSession.engineNote(msg);
             setKnowledgeVersion(kn.version);
-          }
-        }
-        if (kn.arrivedOpenCity) {
-          const cityId = kn.arrivedOpenCity;
-          kn.arrivedOpenCity = null;
-          if (kn.currentSettlement === cityId) {
-            setInitialLandmarkId('overview');
-            setActiveCityId(cityId);
           }
         }
       }
@@ -2180,9 +2375,34 @@ export default function App() {
         }
         return;
       }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // "/" ya da Enter: anlatıcının yazma kutusuna geç (oyuncu modunda)
+      if ((e.key === '/' || e.key === 'Enter') && !godModeRef.current) {
+        const box = document.querySelector<HTMLTextAreaElement>('textarea[data-anlatici-giris]');
+        if (box && !box.disabled) {
+          e.preventDefault();
+          box.focus();
+          return;
+        }
+      }
+      // Esc: açık olan geçici paneli kapat (ayarlar, lonca panosu, bölge incelemesi); şehir görünümü kendi Esc'ini dinler
+      if (e.key === 'Escape') {
+        if (settingsOpenRef.current) setSettingsOpen(false);
+        else if (guildDrawerOpenRef.current) setGuildDrawerOpen(false);
+        else if (shortcutHelpRef.current) setShortcutHelp(false);
+        return;
+      }
+      if (e.key === '?') {
+        setShortcutHelp((v) => !v);
+        return;
+      }
       if (activeCityId) return;
       if (e.key === 'g' || e.key === 'G') {
         setGridVisible((v) => !v);
+      }
+      // M: haritayı karaktere ortala (oyuncu modunda)
+      if ((e.key === 'm' || e.key === 'M') && !godModeRef.current) {
+        centerOnPlayerRef.current(2.4);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2688,7 +2908,7 @@ export default function App() {
     <KnowledgeContext.Provider value={knowledgeView}>
     <main
       className={`relative w-screen h-screen overflow-hidden bg-[#0d1317] select-none ${layout === 'klasik' ? 'flex' : ''}`}
-      style={layoutVars}
+      style={{ ...layoutVars, '--anl-fs': String(look.fs) } as React.CSSProperties}
     >
       {/* Sol: harita alanı. Harita bu alanı her zaman doldurur (siyah şerit kalmaz). */}
       <div className={layout === 'klasik' ? 'relative flex-1 min-w-0 h-full' : 'absolute inset-0'}>
@@ -2716,6 +2936,63 @@ export default function App() {
             className={`block w-full h-full touch-none ${cursorClass}`}
           />
         </div>
+
+        {/* İlk açılış ipucu: sisli harita boş görünmesin; kapatılınca bir daha çıkmaz */}
+        {!activeCity && !godMode && gameReady && !mapHintClosed && !shortcutHelp && knowledge.journal.length <= 3 && (
+          <div className="absolute top-3 left-3 z-20 max-w-[340px] rounded-lg border border-amber-400/30 bg-[#12161b]/90 px-3 py-2 text-[13px] leading-snug text-slate-100 shadow-xl select-text">
+            <div className="flex items-start gap-2">
+              <Compass className="mt-0.5 w-4 h-4 shrink-0 text-amber-300" />
+              <div className="flex-1 space-y-1">
+                <div>Karakterin yalnızca gördüğü yerleri bilir; gerisi sisle kaplı. Gezdikçe harita açılır.</div>
+                <div className="text-slate-300">Haritaya tıklayarak yürü ya da sağdaki anlatıcıya ne yaptığını yaz. Kısayollar için <kbd className="rounded border border-white/20 px-1 font-mono text-[12px]">?</kbd></div>
+              </div>
+              <button
+                type="button"
+                onClick={closeMapHint}
+                aria-label="İpucunu kapat"
+                className="rounded p-0.5 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Kısayol listesi ("?") */}
+        {shortcutHelp && (
+          <div className="absolute top-3 left-3 z-30 w-[300px] rounded-lg border border-white/15 bg-[#12161b] px-3 py-2.5 text-[13px] text-slate-100 shadow-2xl">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="font-semibold">Kısayollar</span>
+              <button type="button" onClick={() => setShortcutHelp(false)} aria-label="Kapat" className="rounded p-0.5 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-slate-200">
+              {(godMode
+                ? [
+                    ['Boşluk', 'Zamanı durdur / başlat'],
+                    ['G', 'Altıgen ızgara'],
+                    ['Esc', 'Açık paneli kapat'],
+                    ['F3', 'Performans göstergesi'],
+                    ['?', 'Bu liste'],
+                  ]
+                : [
+                    ['/ ya da Enter', 'Anlatıcıya yaz'],
+                    ['Esc', 'Yazmayı bırak, açık paneli kapat'],
+                    ['M', 'Haritayı karaktere ortala'],
+                    ['G', 'Altıgen ızgara'],
+                    ['Fare tekerleği', 'Yakınlaştır / uzaklaştır'],
+                    ['?', 'Bu liste'],
+                  ]
+              ).map(([k, d]) => (
+                <Fragment key={k}>
+                  <dt><kbd className="rounded border border-white/20 bg-white/5 px-1.5 font-mono text-[12px]">{k}</kbd></dt>
+                  <dd className="text-slate-300">{d}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </div>
+        )}
 
         {/* Sahne kartları: haritanın sağ altı */}
         <ScenePortraits now={displayedMinutes} op={encountersOp} />
@@ -2758,12 +3035,12 @@ export default function App() {
         <div
           ref={perfBoxRef}
           style={{ display: 'none' }}
-          className="fixed bottom-2 left-2 z-[60] pointer-events-none rounded bg-black/80 px-2 py-1 font-mono text-[11px] text-lime-300"
+          className="fixed bottom-2 left-2 z-[60] pointer-events-none rounded bg-black/80 px-2 py-1 font-mono text-[12px] text-lime-300"
         />
 
         {/* Ayarlar: her şeyi göster (izleyici modu) */}
         {settingsOpen && (
-          <div className="fixed top-3 right-[calc(var(--side-w)+12px)] z-40 w-[360px] max-w-[calc(100vw-24px)] rounded-lg border border-white/15 bg-[#12161b]/90 p-3 text-xs text-slate-200 shadow-2xl space-y-3">
+          <div className="fixed top-3 right-[calc(var(--side-w)+12px)] z-40 max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain w-[360px] max-w-[calc(100vw-24px)] rounded-lg border border-white/15 bg-[#12161b]/90 p-3 text-xs text-slate-200 shadow-2xl space-y-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-100">Ayarlar</span>
               <button type="button" onClick={() => setSettingsOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
@@ -2779,7 +3056,7 @@ export default function App() {
               />
               <span>
                 <span className="font-medium text-slate-100">Her şeyi göster (izleyici modu)</span>
-                <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
+                <span className="block mt-0.5 text-[12px] leading-snug text-slate-400">
                   Kapalıyken yalnızca karakterinin bildikleri görünür: haritada sis, girmediğin şehirler kapalı,
                   tanışmadığın kişilerin portresi gizli, yalnızca tanık olduğun olaylar ve duyduğun söylentiler.
                 </span>
@@ -2810,7 +3087,7 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <span className="block text-[11px] text-slate-500">F3: FPS göstergesini aç/kapat</span>
+                <span className="block text-[12px] text-slate-400">F3: FPS göstergesini aç/kapat</span>
               </div>
               <div className="space-y-1">
                 <span className="text-slate-300">Ekran düzeni</span>
@@ -2846,7 +3123,7 @@ export default function App() {
                 />
                 <span>
                   Şehir bilgi paneli
-                  <span className="block mt-0.5 text-[11px] leading-snug text-slate-500">
+                  <span className="block mt-0.5 text-[12px] leading-snug text-slate-400">
                     Şehir ekranında istatistik, pazar, gerilimler ve kişiler. Kapalıyken yalnızca şehrin kendisi görünür.
                   </span>
                 </span>
@@ -2859,7 +3136,7 @@ export default function App() {
                   className="accent-amber-400"
                 />
                 <Hexagon className="w-3.5 h-3.5 text-amber-300" />
-                <span>Izgara <span className="text-slate-500">(G)</span></span>
+                <span>Izgara <span className="text-slate-400">(G)</span></span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer" title="Kırsal figür, hayvan ve hava efektleri">
                 <input
@@ -2872,7 +3149,7 @@ export default function App() {
                 <span>Atmosfer (figür, hayvan, hava efektleri)</span>
               </label>
               <label className="flex items-center gap-2">
-                <span className="w-36 shrink-0">Anlatıcı yazı boyutu</span>
+                <span className="w-36 shrink-0">Yazı boyutu (anlatıcı, olaylar)</span>
                 <input
                   type="range"
                   min={0.8}
@@ -2887,7 +3164,7 @@ export default function App() {
               <div className="space-y-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-slate-100">Opaklık Ayarları</span>
-                  <span className="block text-[11px] text-slate-400">Panel ve kart arka planı (0% = yalnızca yazılar görünür)</span>
+                  <span className="block text-[12px] text-slate-400">Panel ve kart arka planı (0% = yalnızca yazılar görünür)</span>
                 </div>
                 {([
                   ['Anlatıcı', narratorBox.op, (v: number) => setNarratorBox((b) => ({ ...b, op: v }))],
@@ -2915,7 +3192,7 @@ export default function App() {
             <div className="space-y-2 border-t border-white/10 pt-2.5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-100">Ses</span>
-                <label className="flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300">
+                <label className="flex items-center gap-1.5 cursor-pointer text-[12px] text-slate-300">
                   <input
                     type="checkbox"
                     checked={!soundSettings.muted}
@@ -2958,11 +3235,19 @@ export default function App() {
                 />
                 <span>
                   <span className="font-medium text-rose-200">+18 modu</span>
-                  <span className="block mt-0.5 text-[11px] leading-snug text-slate-400">
+                  <span className="block mt-0.5 text-[12px] leading-snug text-slate-400">
                     Yetişkinler arası açık sahneler, femboy karakterler ve sert şiddet. Kapatınca gizlenir; yeniden açmak için gizli yolu kullan.
                   </span>
                 </span>
               </label>
+            )}
+            {adultMode && (
+              <LimitsPanel
+                people={[
+                  ...Object.values(getParty().companions).filter((c) => c.status !== 'oldu' && (c.status === 'partide' || knowledgeRef.current?.met.has(c.residentId ?? c.id))).map((c) => ({ id: c.residentId ?? c.id, name: c.name })),
+                  ...getNpcProfiles().filter((p) => knowledgeRef.current?.met.has(p.id)).map((p) => ({ id: p.id, name: p.name })),
+                ].filter((p, i, a) => a.findIndex((x) => x.id === p.id) === i).sort((a, b) => a.name.localeCompare(b.name, 'tr'))}
+              />
             )}
             <div className="border-t border-white/10 pt-2.5">
               <button
@@ -3120,7 +3405,7 @@ export default function App() {
               >
                 <Swords className="w-3.5 h-3.5" />
                 <span>Lonca</span>
-                <span className="font-mono tabular-nums text-[10px] text-amber-300">
+                <span className="font-mono tabular-nums text-[11.5px] text-amber-300">
                   ({economyRef.current.guild.quests.filter((q) => q.status === 'open' || q.status === 'active').length})
                 </span>
               </button>
@@ -3139,9 +3424,11 @@ export default function App() {
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <span className="font-mono tabular-nums text-[11px] text-slate-300 min-w-[40px] text-center">
-              {Math.round(zoom * 100)}%
-            </span>
+            {godMode && (
+              <span className="font-mono tabular-nums text-[12px] text-slate-300 min-w-[40px] text-center">
+                {Math.round(zoom * 100)}%
+              </span>
+            )}
             <button
               type="button"
               onClick={() => applyZoomStep(zoom + 0.35)}
@@ -3150,11 +3437,23 @@ export default function App() {
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
+            {!godMode && (
+              <button
+                type="button"
+                onClick={() => centerOnPlayer(2.4)}
+                aria-label="Haritayı karaktere ortala"
+                title="Beni bul (M)"
+                className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <LocateFixed className="w-3.5 h-3.5" />
+              </button>
+            )}
             {zoom > 1 && (
               <button
                 type="button"
                 onClick={() => applyZoomStep(1)}
-                aria-label="Yakınlaştırmayı sıfırla"
+                aria-label="Haritayı sığdır"
+                title="Haritayı sığdır"
                 className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -3183,7 +3482,7 @@ export default function App() {
             }`}
           >
             <Settings className="w-3.5 h-3.5" />
-            {godMode && <span className="text-[10px] text-fuchsia-300">· İzleyici</span>}
+            {godMode && <span className="text-[11.5px] text-fuchsia-300">· İzleyici</span>}
           </button>
 
           {gridVisible && (
@@ -3221,7 +3520,7 @@ export default function App() {
               <div className="h-4 w-px bg-white/15 mx-0.5" />
 
               <span
-                className={`text-[11px] min-w-[54px] text-center whitespace-nowrap ${
+                className={`text-[12px] min-w-[54px] text-center whitespace-nowrap ${
                   hoveredZone
                     ? 'font-medium text-amber-300 px-1'
                     : 'font-mono tabular-nums text-slate-300'
@@ -3273,7 +3572,7 @@ export default function App() {
 
         {/* Oyuncunun konumu ve yürüyüşü */}
         {!activeCity && !gridVisible && (
-          <div className="shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-3 py-1.5 text-[11px] text-slate-200 shadow-lg flex items-center gap-2.5">
+          <div className="shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-3 py-1.5 text-[12px] text-slate-200 shadow-lg flex items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200 shrink-0">
               <Compass className="w-3.5 h-3.5 text-amber-400" />
               {characterRef.current.name}
@@ -3289,11 +3588,7 @@ export default function App() {
                   if (act.kind === 'walk') return `${here} · ${act.dirLabel} yönüne yürüyorsun · ${fmtDuration(act.elapsed)} · ${act.rolls} olay zarı`;
                   return `${here} · ${act.kind === 'sleep' ? 'uyuyorsun' : 'dinleniyorsun'} · ${fmtDuration(act.elapsed)} / ${fmtDuration(act.limit)}`;
                 }
-                if (!knowledge.travel) return `${here} · beklemede`;
-                const mins = travelMinutesLeft(knowledge.travel);
-                const h = Math.floor(mins / 60);
-                const m = Math.round(mins % 60);
-                return `${here} → ${knowledge.travel.destLabel} · ${h > 0 ? `${h} sa ` : ''}${m} dk yol`;
+                return `${here} · beklemede`;
               })()}
             </span>
             {!godMode && activeActionRef.current && (
@@ -3305,23 +3600,8 @@ export default function App() {
                 Dur
               </button>
             )}
-            {knowledge.travel && godMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  stopTravel(knowledge);
-                  setKnowledgeVersion((v) => v + 1);
-                }}
-                className="rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
-              >
-                Dur
-              </button>
-            )}
-            {knowledge.travel && godMode && gameSpeed === 0 && (
-              <span className="text-rose-300">Zaman durdu, yürümek için başlat (Boşluk)</span>
-            )}
             {!godMode && !activeActionRef.current && (
-              <span className="text-slate-500 hidden">Ne yapacağını anlatıcıya yaz (ör. “güneye yürüyorum”)</span>
+              <span className="text-slate-400 hidden">Ne yapacağını anlatıcıya yaz (ör. “güneye yürüyorum”)</span>
             )}
           </div>
         )}
@@ -3332,7 +3612,7 @@ export default function App() {
         {!godMode && gameReady && characterRef.current && (
           <div
             ref={moveBoxRef}
-            className={movePos ? 'fixed z-40 w-64' : 'shrink-0 w-full'}
+            className={movePos ? 'fixed z-40 w-64 empty:hidden' : 'shrink-0 w-full empty:hidden'}
             style={{
               ['--anl-op' as string]: String(look.moveOp),
               ...(movePos ? (() => { const p = clampMovePos(movePos.x, movePos.y); return { left: p.x, top: p.y }; })() : {}),
@@ -3358,7 +3638,7 @@ export default function App() {
             type="button"
             onClick={() => setGuildDrawerOpen(true)}
             title="Altınova Lonca Panosu"
-            className="shrink-0 flex items-center gap-1.5 rounded-md bg-[#12161b] border border-amber-400/35 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
+            className="shrink-0 flex items-center gap-1.5 rounded-md bg-[#12161b] border border-amber-400/35 px-2.5 py-1.5 text-[12px] font-medium text-amber-200 transition-colors cursor-pointer"
           >
             <Swords className="w-3.5 h-3.5 text-amber-300" />
             <span>Lonca Panosu</span>
@@ -3390,7 +3670,7 @@ export default function App() {
             style={floatNarr ? { ...opVar, left: nx, top: ny, width: nb.w, height: nb.h } : opVar}
           >
             {floatNarr && (
-              <div className="shrink-0 flex items-center gap-2 px-1 pb-1 text-[10px] text-slate-400">
+              <div className="shrink-0 flex items-center gap-2 px-1 pb-1 text-[11.5px] text-slate-400">
                 {floatNarr && (
                   <button
                     type="button"
@@ -3401,7 +3681,7 @@ export default function App() {
                     <PanelRightClose className="w-3.5 h-3.5" /> Yerine tak
                   </button>
                 )}
-                {floatNarr && <span className="text-slate-500" title="Sağ alt köşeden boyutlandır">↘</span>}
+                {floatNarr && <span className="text-slate-400" title="Sağ alt köşeden boyutlandır">↘</span>}
               </div>
             )}
           <NarratorPanel
@@ -3419,8 +3699,69 @@ export default function App() {
               advanceBudgetRef.current += m;
             }}
             onAction={handleNarratorAction}
-            onDeeds={(deeds) => {
+            fitOptions={(o) => sceneOptions({ ...optionCtx(), zones: mergedZones }, openingOptions(fitOptions(unheardOut(o), optionCtx(), getEncounter()), characterRef.current, knowledgeRef.current!))}
+            sideDone={(meal, said) => {
+              const ctx = makeActionCtx();
+              const r = meal === 'ye' ? resolveEat(ctx, said) : resolveDrink(ctx);
+              return / (yedin|içtin)/.test(r.text) ? r.text.replace(' (motor)', '') : null;
+            }}
+            namedPlace={(t) => {
+              const out = t.replace(/["“«][^"“”«»]*["”»]/g, ' ');
+              // "Suya doğru yürüyoruz": sesi ya da nemi alınan suya yol bulunur
+              if (/(^|\s)(suya|su kaynağına|göle|dereye|ırmağa|nehre)(?=[\s.,!]|$)/i.test(out) && waterInEarshot(makeActionCtx())) return 'su kaynağı';
+              const c = WALLED_CITIES.find((c) => new RegExp(`${c.name}['’]?y?[ae](\\s|[.,!]|$)`).test(out));
+              return c && resolveDestination(c.name, knowledgeRef.current!, economyRef.current!, travelExtras(makeActionCtx())) ? c.name : null;
+            }}
+            blockedNote={(t) => blockedNote(t, optionCtx(), getEncounter())}
+            openScene={(local) => null}
+            quickAction={(text, lastDir) => {
+              const ctx = makeActionCtx();
+              const scene = readScene(ctx, getEncounter());
+              if (scene.hostile || scene.confined) return null;
+              // Baş başa sahnede yazılan her şey sahnenin içindedir; yalnızca açıkça yürüyüp gitmek onu bitirir
+              if (nightNow(nightWorld(ctx))) return ctx.k.currentSettlement ? null : plainWalk(text, lastDir);
+              const op = scene.escorted ? null : openingIntent(text, ctx.character, ctx.k);
+              if (op) return op;
+              const attempt = dealAction(text, dealNow(ctx.character, ctx.k, ctx.minutes));
+              if (attempt) return attempt;
+              if (openingSays(text, ctx.character) || sceneSays({ ...optionCtx(), zones: mergedZones }, text)) return null;
+              const inPlace = ctx.k.currentSettlement ? getPlace(ctx.k) : null;
+              const debt = inPlace ? leverageIntent(text, peopleHere(ctx.economy, ctx.k.currentSettlement!, inPlace)) : null;
+              if (debt) return debt;
+              const here = candidatesHere(ctx.k, ctx.k.currentSettlement ? getPlace(ctx.k) : null).filter((c) => !c.bound);
+              return quickIntent(
+                text,
+                {
+                  people: [...partyMembers().map((c) => ({ id: c.id, name: c.name, member: true })), ...here.map((c) => ({ id: c.id, name: c.name, member: false }))],
+                  tired: ctx.character.needs.yorgunluk,
+                  forage: spotNear(ctx.k) != null,
+                  food: ctx.character.inventory.some((i) => !!itemByName(i)?.food),
+                  inTown: !!ctx.k.currentSettlement,
+                  guarded: !!scene.guard || !!economyRef.current.custody || !!getEncounter(),
+                },
+                lastDir
+              );
+            }}
+            fixFacts={(text, said) => {
+              let t = cleanNarration({ ...optionCtx(), zones: mergedZones }, text);
+              for (const c of strangersHere()) if (!introduces(t, c.name)) t = maskName(t, c.name);
+              return fixWay(t, nearestWay(), said);
+            }}
+            finishSpeech={(text) => custodyAsk(economyRef.current, text)}
+            onNarrated={(text) => {
+              // Adını kendi ağzından söyleyen yolcuyla tanışılmış olur
+              for (const c of strangersHere()) {
+                if (!introduces(text, c.name)) continue;
+                talkCandidate(knowledgeRef.current!, c, undefined, gameMinutesRef.current);
+                setKnowledgeVersion((v) => v + 1);
+              }
+            }}
+            findEscapes={(l) => escapedSentences(l, optionCtx(), getEncounter())}
+            onDeeds={(told) => {
+              const deeds = plausibleDeeds(told);
               for (const n of reactToDeeds(deeds, gameMinutesRef.current, characterRef.current)) narratorSession.engineNote(n);
+              // Kapalı kapılar ardında (sorgu odası, hücre, goblin esareti) halktan tanık yoktur
+              if (readScene(optionCtx(), getEncounter()).confined) return;
               for (const n of applyDeedsToWorld(deeds, {
                 k: knowledgeRef.current!,
                 economy: economyRef.current,
@@ -3445,25 +3786,33 @@ export default function App() {
             }}
             encounter={getEncounter()}
             now={displayedMinutes}
-            onImpressions={(ms) =>
+            onImpressions={(ms) => {
               applyImpressions(
                 { k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current },
                 ms
-              )
-            }
-            getBrief={() => {
+              );
+              // Son soru da cevaplandı: karar oyuncunun yeniden sormasını beklemeden gelir
+              if (custodyReady(economyRef.current)) narratorSession.requestNarration();
+            }}
+            getScene={() => sceneMarkNow(makeActionCtx())}
+            getListeners={(said) => listenersFor({ k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current }, said)}
+            getBrief={(reading, said) => {
               // Sahnedeki varlıklar kendi kararlarını verir (yardım, soru, soygun, saldırı…) ve motor uygular
-              updateMinds({ k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current });
+              const mind = { k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current };
+              updateMinds(mind);
+              custodyHeard(economyRef.current, said ?? '');
+              // Oyuncunun sözüne, seslendiği kişi kendi kararıyla cevap verir
+              answerPlayer(mind, reading ?? null, said ?? '');
+              for (const d of [...takeStoryDice(), ...takeMindDice()]) narratorSession.addLog('dice', d.text, { success: d.success });
               for (const n of takeCustodyNews()) narratorSession.addLog('engine', n);
-              return buildPlayerBrief({
-                k: knowledgeRef.current!,
-                economy: economyRef.current,
-                env: hexEnvRef.current,
-                zones: mergedZones,
-                character: characterRef.current,
-                minutes: gameMinutesRef.current,
-                encounter: getEncounter(),
-              });
+              return briefNow();
+            }}
+            initiative={{
+              who: (reading, said) => initiativeFor({ ...optionCtx(), zones: mergedZones }, reading, said),
+              act: (id, act, why) => {
+                setAct({ ...optionCtx(), zones: mergedZones }, id, act, why);
+                return briefNow();
+              },
             }}
             wide={layout === 'alt' && !floatNarr}
             className={`${glassCls(nb.op)} flex-1 min-h-0 w-full!`}

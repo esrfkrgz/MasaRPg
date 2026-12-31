@@ -1,11 +1,14 @@
 import type { SettlementId, WorldEconomyState } from '../economySimulation';
+import { sfxLater } from './sfx';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import type { LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
-import { abilityMod, canCarry, carryLimit, groupInventory, rollBonus, type PlayerCharacter } from './character';
+import { abilityMod, canCarry, carryLimit, groupInventory, type PlayerCharacter } from './character';
 import { rollDie } from './dice';
 import { EMPTY_WATERSKIN, ITEMS, findItem, foldText, formatMoney, itemByName, type ItemDef, type ItemKind } from './items';
-import { getPlace, peopleHere } from './town';
+import { workOffPromise } from './plight';
+import { getPlace, partyList, peopleHere } from './town';
+import { isHeldAtGate, serviceBlock, strangerPolicy, strangerStatus } from '../strangers';
 import { addSkillXp, healWounds, priceFactor, skillCheck } from './skills';
 import { soundEngine } from '../soundEngine';
 import { addOwed, communalPolicy, dutyHours, isCommonShare, owedIn, payDuty, sharesAllowed } from './communal';
@@ -98,16 +101,11 @@ export function sellPrice(economy: WorldEconomyState, sid: SettlementId, item: I
   return Math.max(0, Math.floor(item.price * priceIndex(economy, sid, item) * 0.5));
 }
 
-export function canTradeHere(k: PlayerKnowledge): boolean {
-  const lm = getPlace(k);
-  return !!k.currentSettlement && !!lm && !!SELLS[lm];
-}
-
 /** Anlatıcı özetine: burada satılanlar ve fiyatları, oyuncunun satabilecekleri */
 export function describeMarket(k: PlayerKnowledge, economy: WorldEconomyState, c: PlayerCharacter): string[] {
   const sid = k.currentSettlement;
   const lm = getPlace(k);
-  if (!sid || !lm) return [];
+  if (!sid || !lm || isHeldAtGate(economy, sid)) return [];
   const lines: string[] = [];
   const goods = sellsHere(sid, lm, economy);
   const com = communalPolicy(sid);
@@ -246,6 +244,14 @@ export function resolveBuy(
     }
     const storedC = !item.service && !item.ac && !item.wear;
     const fitC = storedC ? Math.min(allowed, Math.max(0, carryLimit(c) - c.inventory.length)) : allowed;
+    if (fitC <= 0 && item.food) {
+      // Çanta dolu: payını ambarın önünde hemen yer
+      moveStock(economy, sid, item, -1);
+      addOwed(economy, sid, com.dutyPerShare);
+      c.needs.aclik = Math.max(0, c.needs.aclik - item.food.aclik);
+      c.needs.susuzluk = Math.max(0, c.needs.susuzluk - item.food.susuzluk);
+      return { minutes: 15, text: `ORTAK AMBAR (motor): Çantan dolu olduğu için payını (${item.name}) ambarın önünde hemen yedin. Karşılığında ${dutyHours(com.dutyPerShare)} görev yazıldı (toplam görev borcun: ${dutyHours(owedIn(economy, sid))}).` };
+    }
     if (fitC <= 0) return { minutes: 1, text: `ORTAK AMBAR (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Payını hemen yiyebilir ya da önce bir şey bırakabilirsin.` };
     moveStock(economy, sid, item, -fitC);
     addOwed(economy, sid, fitC * com.dutyPerShare);
@@ -256,9 +262,15 @@ export function resolveBuy(
       text: `ORTAK AMBAR (motor): ${com.store} payını verdi: ${fitC > 1 ? `${fitC} × ` : ''}${item.name}. Para istenmedi; karşılığında ${dutyHours(fitC * com.dutyPerShare)} görev yazıldı (toplam görev borcun: ${dutyHours(owedIn(economy, sid))}).${fitC < n ? ` İstediğinin hepsini vermediler (${fitC < allowed ? 'taşıyamazdın' : 'önce görevini yapmalısın'}).` : ''} ${[...new Set(doneC)].join('; ')}.`,
     };
   }
+  if (item.lodging) {
+    const block = serviceBlock(economy, sid, 'oda', partyList());
+    if (block) return { minutes: 1, text: block };
+  }
   let factor = sellerFactor(economy, sid, lm, kisi);
   const h = bargain ? haggle(c, now) : null;
   if (h) factor += h.factor;
+  // Gözetimdeki yabancıya esnaf biraz fazla söyler (kısıtlı yerleşimlerde)
+  if (strangerStatus(economy, sid) === 'gözetim' && strangerPolicy(sid)?.services) factor -= 0.1;
   const unit = Math.max(1, Math.round(buyPrice(economy, sid, item) * priceFactor(c, sid, false) * (1 - factor)));
   const total = unit * n;
   if (c.money < total) {
@@ -273,6 +285,15 @@ export function resolveBuy(
   }
   const stored = !item.service && !item.ac && !item.wear;
   const fit = stored ? Math.min(n, Math.max(0, carryLimit(c) - c.inventory.length)) : n;
+  if (fit <= 0 && item.food && (c.needs.aclik >= 20 || c.needs.susuzluk >= 20)) {
+    // Çanta dolu ama karnı aç: bir tane alıp hemen orada yer (taşımaya gerek yok)
+    c.money -= unit;
+    moveStock(economy, sid, item, -1);
+    c.needs.aclik = Math.max(0, c.needs.aclik - item.food.aclik);
+    c.needs.susuzluk = Math.max(0, c.needs.susuzluk - item.food.susuzluk);
+    soundEngine.playSfx('coins');
+    return { minutes: 15, text: `ALIŞVERİŞ (motor): Çantan dolu olduğu için ${item.name} için ${formatMoney(unit)} ödeyip hemen orada yedin. Kesende kalan: ${formatMoney(c.money)}.` };
+  }
   if (fit <= 0) return { minutes: 1, text: `ALIŞVERİŞ (motor): Taşıyacak yerin yok (en çok ${carryLimit(c)} eşya). Önce bir şey sat, bırak ("at") ya da depoya koy; ya da bir sırt çantası al.` };
   const paid = unit * fit;
   c.money -= paid;
@@ -351,7 +372,8 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   const m = Math.max(60, Math.min(8 * 60, Math.round((minutes || 240) / 60) * 60));
   const hours = m / 60;
   const com = communalPolicy(k.currentSettlement);
-  const pay = Math.round(wagePerHour(c, economy, k.currentSettlement) * hours * (com ? com.wageShare : 1));
+  const owed = economy ? workOffPromise(economy, k.currentSettlement, hours) : { hours: 0, text: '' };
+  const pay = Math.round(wagePerHour(c, economy, k.currentSettlement) * (hours - owed.hours) * (com ? com.wageShare : 1));
   const duty = com && economy ? payDuty(economy, k.currentSettlement, m) : 0;
   c.money += pay;
   c.needs.yorgunluk = Math.min(100, c.needs.yorgunluk + hours * 6);
@@ -361,10 +383,10 @@ export function resolveWork(k: PlayerKnowledge, c: PlayerCharacter, minutes: num
   const learned = craft ? addSkillXp(c, craft, hours * 0.4, k.lastMinutes ?? 0, 3) : [];
   soundEngine.playSfx('coins', 0.9);
   if (lm === 'streets' && (k.currentSettlement === 'altinova' || k.currentSettlement === 'yesilkoru')) {
-    window.setTimeout(() => soundEngine.playSfx('blacksmith_forge', 0.75), 180);
+    sfxLater(() => soundEngine.playSfx('blacksmith_forge', 0.75), 180);
   }
   return {
     minutes: m,
-    text: `${com ? 'GÖREV' : 'İŞ'} (motor): ${hours} saat ${com ? 'görev yaptın' : 'gündelik işte çalıştın'} (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'})${com ? `. Emeğin ortaklığa sayıldı${duty > 0 ? `; ambar borcundan ${dutyHours(duty)} düştü (kalan: ${dutyHours(owedIn(economy!, k.currentSettlement))})` : ''}; dış ticaret için eline ${formatMoney(pay)} verildi` : ` ve ${formatMoney(pay)} kazandın`}. Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,
+    text: `${com ? 'GÖREV' : 'İŞ'} (motor): ${hours} saat ${com ? 'görev yaptın' : 'gündelik işte çalıştın'} (${craft === 'asci' ? 'mutfakta yardım' : craft === 'deri' ? 'tabakhanede post yıkamak' : craft === 'sifa' ? 'şifahanede hastalara bakmak' : craft === 'avcilik' ? 'avcıların postlarını ve oklarını hazırlamak' : 'yük taşıma, ayak işleri'})${com ? `. Emeğin ortaklığa sayıldı${duty > 0 ? `; ambar borcundan ${dutyHours(duty)} düştü (kalan: ${dutyHours(owedIn(economy!, k.currentSettlement))})` : ''}; dış ticaret için eline ${formatMoney(pay)} verildi` : ` ve ${formatMoney(pay)} kazandın`}.${owed.text} Yoruldun. Kesende: ${formatMoney(c.money)}.${learned.length ? ` ${learned.join(' ')}` : ''}`,
   };
 }

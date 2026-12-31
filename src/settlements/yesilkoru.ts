@@ -577,7 +577,7 @@ export const YESILKORU: SettlementContent = {
     fullAt: 35,
     refuseBelow: -20,
     faction: 'elfler',
-    services: { ev: 'kabul', ders: 'kefil' },
+    services: { ev: 'kabul', ders: 'kefil', pano: 'kefil', oda: 'gözetim' },
     sponsor: 20,
     exiles: {
       yd_lyra: {

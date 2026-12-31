@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { usePanelOpen } from './panelState';
 import { ChevronDown, ChevronUp, GripVertical, PanelRightClose, ScrollText } from 'lucide-react';
 import {
   SettlementId,
@@ -33,6 +34,7 @@ const KIND_META: Record<
   season_change: { label: 'Mevsim', colorClass: 'text-indigo-300' },
   stock_alert: { label: 'Ambar', colorClass: 'text-rose-300' },
   civic: { label: 'Şehir', colorClass: 'text-teal-300' },
+  personal: { label: 'Sen', colorClass: 'text-amber-300' },
   raid: { label: 'Baskın', colorClass: 'text-red-400' },
   quest: { label: 'Lonca', colorClass: 'text-amber-200' },
   goblin_fission: { label: 'Goblin', colorClass: 'text-red-300' },
@@ -81,7 +83,7 @@ export function WorldEventsPanel({
         onDragStart(e);
       }}
       title="Sürükleyerek taşı"
-      className="flex items-center text-slate-500 hover:text-slate-200 cursor-move touch-none shrink-0"
+      className="flex items-center text-slate-400 hover:text-slate-200 cursor-move touch-none shrink-0"
     >
       <GripVertical className="w-3.5 h-3.5" />
     </span>
@@ -97,7 +99,7 @@ export function WorldEventsPanel({
       <PanelRightClose className="w-3.5 h-3.5" />
     </button>
   ) : null;
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = usePanelOpen('olaylar', true);
   const [filter, setFilter] = useState<EventFilter>('all');
   const [seenEventId, setSeenEventId] = useState<number>(
     events[0]?.id ?? 0
@@ -143,7 +145,7 @@ export function WorldEventsPanel({
     }
     if (filter === 'life') {
       return events.filter(
-        (ev) => ev.kind === 'market' || ev.kind === 'crisis' || ev.kind === 'festival' || ev.kind === 'npc'
+        (ev) => ev.kind === 'personal' || ev.kind === 'market' || ev.kind === 'crisis' || ev.kind === 'festival' || ev.kind === 'npc'
       );
     }
     if (filter === 'nature') {
@@ -176,21 +178,23 @@ export function WorldEventsPanel({
             setOpen(true);
             setSeenEventId(latestEventId);
           }}
-          className="flex items-center gap-2 rounded-lg bg-[#12161b]/88 hover:bg-[#1a2028] border border-white/15 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+          className={`flex min-w-0 ${floating ? 'max-w-[420px]' : ''} flex-1 items-center gap-2 rounded-lg bg-[#12161b]/88 hover:bg-[#1a2028] border border-white/15 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg transition-colors cursor-pointer whitespace-nowrap`}
         >
           <ScrollText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-          <span>Dünya Olayları</span>
-          <span aria-hidden="true" className="text-slate-500">
-            ·
-          </span>
+          <span className="shrink-0">Dünya Olayları</span>
           <span
-            className={`font-mono tabular-nums text-[11px] ${
-              unreadCount > 0 ? 'text-amber-300 font-semibold' : 'text-slate-400'
+            className={`shrink-0 font-mono tabular-nums text-[12px] ${
+              unreadCount > 0 ? 'text-amber-300 font-semibold' : 'text-slate-300'
             }`}
           >
             {unreadCount > 0 ? `+${unreadCount} yeni` : `${events.length}`}
           </span>
-          <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          {events[0] && (
+            <span className="min-w-0 flex-1 truncate text-left font-normal text-slate-300" title={events[0].title}>
+              {events[0].title}
+            </span>
+          )}
+          <ChevronUp className="ml-auto w-3.5 h-3.5 text-slate-300 shrink-0" />
         </button>
         {dockButton}
       </div>
@@ -213,10 +217,10 @@ export function WorldEventsPanel({
           <h2 className="text-xs font-semibold tracking-wide text-slate-100 whitespace-nowrap">
             Dünya Olayları
           </h2>
-          <span aria-hidden="true" className="text-slate-500">
+          <span aria-hidden="true" className="text-slate-400">
             ·
           </span>
-          <span className="font-mono tabular-nums text-[11px] text-slate-400">
+          <span className="font-mono tabular-nums text-[12px] text-slate-300">
             {filteredEvents.length}
           </span>
         </div>
@@ -228,7 +232,7 @@ export function WorldEventsPanel({
           onClick={() => setOpen(false)}
           aria-label="Dünya olayları panelini kapat"
           title="Paneli daralt"
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <span>Gizle</span>
           <ChevronDown className="w-3.5 h-3.5" />
@@ -245,10 +249,10 @@ export function WorldEventsPanel({
               key={opt.id}
               type="button"
               onClick={() => setFilter(opt.id)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-amber-400/20 text-amber-200 border border-amber-400/35'
-                  : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
+                  : 'text-slate-300 hover:text-slate-100 hover:bg-white/5 border border-transparent'
               }`}
             >
               {opt.label}
@@ -260,7 +264,7 @@ export function WorldEventsPanel({
       {/* Scrollable Chronological Feed (newest on top) */}
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-white/5">
         {filteredEvents.length === 0 ? (
-          <div className="px-4 py-6 text-xs text-slate-400 text-center">
+          <div className="px-4 py-6 text-xs text-slate-300 text-center">
             Bu kategoride henüz kaydedilmiş bir olay yok.
           </div>
         ) : (
@@ -293,18 +297,18 @@ export function WorldEventsPanel({
                     : ''
                 }`}
               >
-                <div className="flex items-baseline justify-between gap-2 text-[10px]">
+                <div className="flex items-baseline justify-between gap-2 text-[calc(11.5px*var(--anl-fs,1))]">
                   <span className={`font-semibold ${meta.colorClass}`}>
                     {meta.label}
                   </span>
-                  <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                  <span className="font-mono tabular-nums text-slate-400 shrink-0">
                     {ev.timestampLabel}
                   </span>
                 </div>
-                <div className="text-xs font-medium text-slate-100 leading-snug">
+                <div className="text-[calc(13px*var(--anl-fs,1))] font-medium text-slate-50 leading-snug">
                   {ev.title}
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
+                <p className="text-[calc(12.5px*var(--anl-fs,1))] leading-relaxed text-slate-300">
                   {ev.detail}
                 </p>
               </div>

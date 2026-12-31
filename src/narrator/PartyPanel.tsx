@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react';
+import { usePanelOpen } from '../panelState';
 import { ChevronDown, ChevronRight, Heart, Users } from 'lucide-react';
 import { PortraitThumb } from '../PortraitView';
 import { FEAR_LABEL } from './companions';
@@ -64,30 +65,30 @@ function MemberRow({ c, open, onToggle }: { c: Companion; open: boolean; onToggl
             <span className="truncate font-semibold text-amber-100">{c.name}</span>
             {c.stage >= 4 && <Heart className={`w-3 h-3 shrink-0 ${c.stage >= 6 ? 'text-rose-400 fill-rose-400' : 'text-rose-300'}`} />}
           </div>
-          <div className="truncate text-[10px] text-slate-400">
+          <div className="truncate text-[11.5px] text-slate-400">
             {c.role} · {healthWord(c)} · {moodWord(c)}
           </div>
           <HpBar c={c} />
-          <div className="mt-0.5 truncate text-[10px] text-slate-300">
+          <div className="mt-0.5 truncate text-[11.5px] text-slate-300">
             {STAGE_LABEL[c.stage]} · {attitudeWord(c)}
           </div>
-          {c.bound && <div className="text-[10px] text-orange-300">Esirin (azat edilmedi)</div>}
-          {c.wish && <div className="truncate text-[10px] text-sky-200/90">İstiyor: {c.wish.text}</div>}
-          {c.leaveWarnedAt != null && <div className="text-[10px] text-rose-300">Ayrılmayı düşünüyor</div>}
+          {c.bound && <div className="text-[11.5px] text-orange-300">Esirin (azat edilmedi)</div>}
+          {c.wish && <div className="truncate text-[11.5px] text-sky-200/90">İstiyor: {c.wish.text}</div>}
+          {c.leaveWarnedAt != null && <div className="text-[11.5px] text-rose-300">Ayrılmayı düşünüyor</div>}
         </button>
       </div>
       {open && (
-        <div className="mt-1.5 space-y-0.5 border-t border-white/10 pt-1 text-[10px] leading-snug text-slate-300">
+        <div className="mt-1.5 space-y-0.5 border-t border-white/10 pt-1 text-[11.5px] leading-snug text-slate-300">
           <div>
-            <span className="text-slate-500">Mizacı:</span> {c.traits.join(', ')}
+            <span className="text-slate-400">Mizacı:</span> {c.traits.join(', ')}
           </div>
           <div>
-            <span className="text-slate-500">{c.goalKnown ? 'Amacı:' : 'Dışarıdan:'}</span> {c.goalKnown ? c.goal : c.goalHint}
+            <span className="text-slate-400">{c.goalKnown ? 'Amacı:' : 'Dışarıdan:'}</span> {c.goalKnown ? c.goal : c.goalHint}
             {c.questDone ? ' (gerçekleşti)' : c.promised ? ' (söz verdin)' : ''}
           </div>
           {c.fearsKnown.length > 0 && (
             <div>
-              <span className="text-slate-500">Korkuları:</span> {c.fearsKnown.map((f) => FEAR_LABEL[f]).join(', ')}
+              <span className="text-slate-400">Korkuları:</span> {c.fearsKnown.map((f) => FEAR_LABEL[f]).join(', ')}
             </div>
           )}
           {c.learned.map((l, i) => (
@@ -97,7 +98,7 @@ function MemberRow({ c, open, onToggle }: { c: Companion; open: boolean; onToggl
           ))}
           {rels.length > 0 && (
             <div>
-              <span className="text-slate-500">Diğerleriyle:</span> {rels.join(' · ')}
+              <span className="text-slate-400">Diğerleriyle:</span> {rels.join(' · ')}
             </div>
           )}
         </div>
@@ -108,18 +109,19 @@ function MemberRow({ c, open, onToggle }: { c: Companion; open: boolean; onToggl
 
 export function PartyPanel({ className = '' }: { className?: string }) {
   useSyncExternalStore(subscribe, () => getParty().version);
-  const [collapsed, setCollapsed] = useState(false);
+  const [open, setOpen] = usePanelOpen('parti', true);
+  const collapsed = !open;
   const [openId, setOpenId] = useState<string | null>(null);
   const ms = members();
   const gone = Object.values(getParty().companions).filter((c) => (c.status === 'ayrildi' || c.status === 'oldu') && c.leftAt != null);
   if (!ms.length && !gone.length) return null;
   return (
-    <div className={`shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-2 py-1.5 text-[11px] text-slate-200 shadow-lg ${className}`}>
-      <button type="button" onClick={() => setCollapsed((v) => !v)} className="flex w-full items-center gap-1.5 cursor-pointer">
+    <div className={`shrink-0 rounded-lg border border-white/15 bg-[#12161b] px-2 py-1.5 text-[12px] text-slate-200 shadow-lg ${className}`}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full items-center gap-1.5 cursor-pointer">
         <Users className="w-3.5 h-3.5 text-amber-200" />
         <span className="font-semibold text-amber-200">Parti</span>
         <span className="text-slate-400">{ms.length ? `${ms.length} yoldaş` : 'kimse yok'}</span>
-        <span className="ml-auto text-slate-500">{collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}</span>
+        <span className="ml-auto text-slate-400">{collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}</span>
       </button>
       {!collapsed && (
         <div className="mt-1.5 max-h-[34vh] space-y-1.5 overflow-y-auto pr-0.5">
@@ -127,7 +129,7 @@ export function PartyPanel({ className = '' }: { className?: string }) {
             <MemberRow key={c.id} c={c} open={openId === c.id} onToggle={() => setOpenId(openId === c.id ? null : c.id)} />
           ))}
           {gone.length > 0 && (
-            <div className="text-[10px] text-slate-500">
+            <div className="text-[11.5px] text-slate-400">
               Ayrılanlar: {gone.map((c) => `${c.name} (${c.status === 'oldu' ? 'öldü' : c.leftReason ?? 'ayrıldı'})`).join(' · ')}
             </div>
           )}

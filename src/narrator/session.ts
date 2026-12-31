@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { DiceRequest } from './dice';
 import type { HistoryItem } from './narrator';
+import type { SceneMark } from './sceneChange';
 
 /**
  * Anlatıcı oturumu: ekrandaki kayıt, modele giden geçmiş ve motorun biriktirdiği notlar.
@@ -39,6 +40,10 @@ interface SessionState {
   summarizing: boolean;
   /** Oyuncu yazmadan anlatıcının konuşması istendi (yürüyüş bitti, uyandın, arama sonucu) */
   autoPending: boolean;
+  /** Son anlatımdaki sahne: yolda yalnızca değişen anlatılsın diye */
+  scene: SceneMark | null;
+  /** Daha önce anlatılmış yerler (ilk gelişte uzunca betimlenir) */
+  seenSpots: string[];
   version: number;
 }
 
@@ -51,10 +56,12 @@ export interface SessionSnapshot {
   options: string[];
   started: boolean;
   summary?: string;
+  scene?: SceneMark | null;
+  seenSpots?: string[];
 }
 
 let seq = 1;
-const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, summary: '', streaming: '', fixing: false, summarizing: false, autoPending: false, version: 0 };
+const state: SessionState = { log: [], history: [], pendingNotes: [], pendingDice: null, options: [], started: false, busy: false, summary: '', streaming: '', fixing: false, summarizing: false, autoPending: false, scene: null, seenSpots: [], version: 0 };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -72,7 +79,8 @@ export const narratorSession = {
   /** Motorun olduğu bir şey: kayda yazılır ve bir sonraki anlatıcı çağrısına eklenir. */
   engineNote(text: string, show = true) {
     state.pendingNotes.push(text);
-    if (show) this.addLog('engine', text);
+    // Eylem adları ve kimlikler yalnızca anlatıcı içindir
+    if (show) this.addLog('engine', text.replace(/\s*\([^()]*("konus"|kisi: )[^()]*\)/g, ''));
     else emit();
   },
   takeNotes(): string[] {
@@ -88,6 +96,11 @@ export const narratorSession = {
   setOptions(o: string[]) {
     state.options = o;
     emit();
+  },
+  /** Bu sahne anlatıldı */
+  markScene(m: SceneMark) {
+    state.scene = m;
+    if (m.spot && !state.seenSpots.includes(m.spot.key)) state.seenSpots.push(m.spot.key);
   },
   markStarted() {
     state.started = true;
@@ -115,6 +128,8 @@ export const narratorSession = {
       options: state.options.slice(),
       started: state.started,
       summary: state.summary,
+      scene: state.scene,
+      seenSpots: state.seenSpots.slice(),
     };
   },
   restore(s: SessionSnapshot) {
@@ -125,6 +140,8 @@ export const narratorSession = {
     state.options = s.options.slice();
     state.started = s.started;
     state.summary = s.summary ?? '';
+    state.scene = s.scene ?? null;
+    state.seenSpots = s.seenSpots?.slice() ?? [];
     state.streaming = '';
     state.summarizing = false;
     state.busy = false;

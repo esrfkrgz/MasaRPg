@@ -137,17 +137,3 @@ export function advanceChainByPlayer(state: WorldEconomyState, concernKey: strin
   return next.summary;
 }
 
-/** Anlatıcı için: bir yerleşimdeki zincirlerin durumu (oyuncuya gösterilmez). */
-export function getChainSummaries(state: WorldEconomyState, settlementId: SettlementId) {
-  return ALL_CHAINS.filter((c) => c.settlementId === settlementId).map((c) => {
-    const cs = state.storyChains?.[c.id];
-    return {
-      id: c.id,
-      title: c.title,
-      stage: cs?.stage ?? -1,
-      stages: c.stages.length,
-      ending: cs?.ending,
-      history: cs?.history ?? [],
-    };
-  });
-}

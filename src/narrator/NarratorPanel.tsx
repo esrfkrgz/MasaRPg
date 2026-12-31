@@ -2,14 +2,23 @@ import { formatMoney } from './items';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, Dices, Loader2, Send, Settings2, X } from 'lucide-react';
 import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, type PlayerCharacter } from './character';
-import { getEncounter, inferCombatAction, inferTradeAction, inferWalkAction, type InstantResult, type NarratorAction } from './actions';
+import { getEncounter, inferCombatAction, inferTradeAction, type InstantResult, type NarratorAction } from './actions';
 import type { Encounter } from './combat';
 import type { Deed } from './companions';
 import { NEED_IDS, NEED_LABEL, needWord } from './needs';
 import { describeRequest, resolveRoll, resultForNarrator } from './dice';
 import { SKILLS } from './skills';
-import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, summarizeHistory, withNarration } from './narrator';
-import { auditNarration, peoplePresent, speaksTo, avoidNote, retryNote, splitSentences, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
+import { SUMMARIZE_AT, SUMMARIZE_CHUNK, runNarratorTurn, sharedPrefix, summarizeHistory, withNarration } from './narrator';
+import { foldText } from './items';
+import { bodyAction, sideMeal, correctWalk, isTalk, plainWalk, wantsToMove } from './intent';
+import { proposeAct, type Act, type ActorSheet } from './initiative';
+import { asksSomeone, readPlayer, type Listener, type Reading } from './reading';
+import { currentAnswer } from './npcMind';
+import { keepToAnswer } from './answer';
+import { ANSWER_LIMIT, inConversation, talkLimit } from './talk';
+import { dropCloser, inventedItems, plainNarration, tellFound, tellGained } from './plain';
+import { moveNarration, quietMove, quietWalkLine, sceneChange, type SceneMark } from './sceneChange';
+import { auditNarration, peoplePresent, SILENT, avoidNote, retryNote, splitSentences, stripSentences, trimStartNarration, unclearDirection } from './narrationGuard';
 import { DEFAULT_GEMINI_MODEL, fetchGeminiStatus, type GeminiModelInfo } from './gemini';
 import {
   CREATIVITY_META,
@@ -33,7 +42,14 @@ import { soundEngine } from '../soundEngine';
 interface Props {
   character: PlayerCharacter;
   /** Motorun o anki, oyuncunun görebildiği kadarlık durum özeti */
-  getBrief: () => string;
+  /** Oyuncunun okunan sözü verilirse seslendiği kişi cevabına bu sırada karar verir */
+  getBrief: (reading?: Reading | null, said?: string) => string;
+  /** Bu tur kendi kararını verecek kişi (varsa) ve zarın seçtiği hareketi işleyip durumu yeniden yazan */
+  initiative?: { who: (reading: Reading | null, said: string) => ActorSheet | null; act: (id: string, act: Act, why: string) => string };
+  /** Oyuncunun bu sözle seslenebileceği kişiler */
+  getListeners?: (said: string) => Listener[];
+  /** Oyuncunun o an bulunduğu sahnenin izi (yolda yalnızca değişeni anlatmak için) */
+  getScene: () => SceneMark;
   /** Anlatıcının söylediği süre kadar dünyayı ilerlet */
   onAdvance: (minutes: number) => void;
   /** Zaman şu an ilerliyor mu (yürüyüş ya da anlatılan süre) */
@@ -55,10 +71,33 @@ interface Props {
   onMemories?: (ms: { kisi: string; ozet: string; onem: number }[]) => void;
   /** Oyuncunun sözlerinin bir varlıkta bıraktığı izlenim */
   onImpressions?: (ms: { kisi: string; etki: number }[]) => void;
+  /** Önerileri sahneye göre eler; uymayanın yerine o an yapılabilen bir şey koyar */
+  fitOptions?: (options: string[]) => string[];
+  /** Asıl işle birlikte yazılan yeme ya da içmeyi motora işletir; yapılamadıysa null */
+  sideDone?: (meal: 'ye' | 'ic', said: string) => string | null;
+  /** Oyuncunun gitmek istediği, adını bildiği yerleşim */
+  namedPlace?: (said: string) => string | null;
+  /** Oyuncu tutulduğu yerde yapamayacağı bir şey istediyse anlatıcıya giden engel notu */
+  blockedNote?: (text: string) => string | null;
+  /** Baş başa sahne sürüyorsa bu turun anlatım izni (local: yerel model mi) */
+  openScene?: (local: boolean) => string | null;
+  /** Anlatıda, motor bırakmadan oyuncuyu dışarı çıkaran cümleler */
+  findEscapes?: (sentences: string[]) => string[];
+  /** Yazılan açık bir istekse modele sorulmadan motorun yapacağı iş */
+  quickAction?: (text: string, lastDir: string | null) => NarratorAction | null;
+  /** Bilinmeyen adları, yanlış uzaklık ve yönü düzeltir */
+  fixFacts?: (narration: string, playerText: string) => string;
+  /** Ekrana düşen son anlatı (kim kendini tanıttı) */
+  onNarrated?: (narration: string) => void;
+  /** Motorun söylenmesini istediği bir söz eksik kaldıysa ekler (sorgudaki soru) */
+  finishSpeech?: (narration: string) => string;
   /** Anlatı altta: yazı solda, durum/seçenekler/giriş sağ sütunda */
   wide?: boolean;
   className?: string;
 }
+
+const ANSWER_NOTE =
+  'THE PLAYER GOT AN ANSWER: MOTOR NOTLARI say what the person decided. Their first spoken sentence says it plainly (yes or no), then one short reason or condition in their own voice. If it was a no, they do not hint at "later" or bargain.';
 
 export type ActionOutcome =
   | { kind: 'started' }
@@ -91,14 +130,14 @@ function Entry({ e }: { e: LogEntry }) {
           <button
             type="button"
             onClick={() => setOpen((o) => !o)}
-            className="mt-1 flex items-center gap-1 text-[10px] text-slate-500 hover:text-slate-300 cursor-pointer"
+            className="mt-1 flex items-center gap-1 text-[11.5px] text-slate-400 hover:text-slate-300 cursor-pointer"
           >
             {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             Anlatıcının düşüncesi{e.meta ? ` · ${e.meta}` : ''}
           </button>
         )}
         {open && e.thinking && (
-          <div className="mt-1 max-h-48 overflow-auto rounded bg-black/30 p-2 text-[10px] text-slate-400 whitespace-pre-wrap">{e.thinking}</div>
+          <div className="mt-1 max-h-48 overflow-auto rounded bg-black/30 p-2 text-[11.5px] text-slate-300 whitespace-pre-wrap">{e.thinking}</div>
         )}
       </div>
     );
@@ -106,7 +145,7 @@ function Entry({ e }: { e: LogEntry }) {
   if (e.kind === 'dice') {
     return (
       <div
-        className={`flex items-center gap-2 rounded-md border px-2 py-1 text-[11px] ${
+        className={`flex items-center gap-2 rounded-md border px-2 py-1 text-[12px] ${
           e.success ? 'border-emerald-400/35 bg-emerald-400/10 text-emerald-100' : 'border-rose-400/35 bg-rose-400/10 text-rose-100'
         }`}
       >
@@ -116,10 +155,10 @@ function Entry({ e }: { e: LogEntry }) {
     );
   }
   if (e.kind === 'error') {
-    return <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-200">{e.text}</div>;
+    return <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[12px] text-rose-200">{e.text}</div>;
   }
   // time & engine
-  return <div className="text-center text-[10.5px] text-slate-500 italic">{e.text}</div>;
+  return <div className="text-center text-[12px] text-slate-400 italic">{e.text}</div>;
 }
 
 function NeedBar({ label, value, word, health }: { label: string; value: number; word: string; health?: boolean }) {
@@ -128,7 +167,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   const tone = bad >= 85 ? 'bg-rose-500' : bad >= 55 ? 'bg-amber-400' : 'bg-emerald-400/70';
   return (
     <div className="flex-1 min-w-0" title={`${label}: ${word} (${Math.round(value)}/100)`}>
-      <div className="text-[9.5px] text-slate-400 truncate">{label}</div>
+      <div className="text-[9.5px] text-slate-300 truncate">{label}</div>
       <div className="h-1 rounded bg-white/10 overflow-hidden">
         <div className={`h-full ${tone}`} style={{ width: `${Math.max(3, value)}%` }} />
       </div>
@@ -136,7 +175,7 @@ function NeedBar({ label, value, word, health }: { label: string; value: number;
   );
 }
 
-export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, onImpressions, now, wide = false, className = '' }: Props) {
+export function NarratorPanel({ character, getBrief, initiative, getListeners, getScene, onAdvance, onAction, timeRunning, onSaveGame, onMainMenu, onDeeds, onMemories, onImpressions, fitOptions, blockedNote, openScene, findEscapes, quickAction, fixFacts, onNarrated, finishSpeech, namedPlace, sideDone, now, wide = false, className = '' }: Props) {
   const [saveMsg, setSaveMsg] = useState('');
   useNarratorSession();
   const encounter = getEncounter();
@@ -158,8 +197,11 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     saveNarratorSettings(next);
   };
   const [conn, setConn] = useState<'checking' | 'ok' | 'missing' | 'down'>('checking');
+  const [connTick, setConnTick] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /** Son anlatımdaki envanter: yeni alınan eşya anlatıcıya "önceden vardı" gibi görünmesin */
+  const carriedRef = useRef<string[]>(character.inventory.slice());
 
   useEffect(() => {
     let alive = true;
@@ -195,7 +237,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
       alive = false;
       ac.abort();
     };
-  }, [model, nset.provider, nset.geminiModel]);
+  }, [model, nset.provider, nset.geminiModel, connTick]);
+
+  // Bir istek hata ile dönerse bağlantıyı yeniden denetle; böylece oyunun ortasında kopan anlatıcı görünür olur
+  const lastLogKind = s.log[s.log.length - 1]?.kind;
+  useEffect(() => {
+    if (lastLogKind === 'error') setConnTick((v) => v + 1);
+  }, [lastLogKind, s.log.length]);
+
+  // Bağlantı yokken arada bir yeniden dene: Ollama sonradan açılırsa oyuncu bir şey yapmadan yeşile döner
+  useEffect(() => {
+    if (conn === 'ok' || conn === 'checking') return;
+    const t = window.setTimeout(() => setConnTick((v) => v + 1), 15000);
+    return () => window.clearTimeout(t);
+  }, [conn, connTick]);
 
   // Oyun açılınca anlatıcı hikâyeyi kendisi başlatır
   const startStory = () => {
@@ -219,11 +274,56 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
     if (el) el.scrollTop = el.scrollHeight;
   }, [s.version, collapsed]);
 
-  async function callNarrator(userText: string) {
+  /** Son yürüyüşün yönü ("devam" için); araya bir yere yolculuk girdiyse null */
+  const lastWalkDir = (): string | null => {
+    const l = [...narratorSession.get().log].reverse().find((e) => e.kind === 'engine' && / yönüne yürümeye başladın| hedefine yola çıktın/.test(e.text));
+    return l && / yönüne yürümeye/.test(l.text) ? l.text.split(' yönüne')[0].toLocaleLowerCase('tr') : null;
+  };
+
+  /** Eylemi motora ver; anında sonuçlanırsa sonucu anlattır */
+  function runAction(a: NarratorAction) {
+    const out = onAction(a);
+    if (out.kind === 'error') {
+      narratorSession.engineNote(out.text);
+      narratorSession.requestNarration();
+    } else if (out.kind === 'instant') {
+      const r = out.result;
+      if (r.diceLog) {
+        soundEngine.playSfx('dice', 0.8);
+        narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
+      }
+      if (r.diceLogs?.length) {
+        if (!r.diceLog) soundEngine.playSfx('dice', 0.75);
+        for (const d of r.diceLogs) narratorSession.addLog('dice', d.text, { success: d.success });
+      }
+      if (r.minutes > 0) {
+        narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
+        onAdvance(r.minutes);
+      }
+      narratorSession.engineNote(r.text, false);
+      narratorSession.requestNarration();
+    }
+  }
+
+  /** Olaysız yürüyüşten sonra modele sorulmadan sunulan seçenekler */
+  const quietOptions = (): string[] => {
+    const dir = lastWalkDir();
+    const n = character.needs;
+    return [
+      dir ? `${dir[0].toLocaleUpperCase('tr')}${dir.slice(1)} yönüne yürümeye devam ediyorum` : 'Yürümeye devam ediyorum',
+      n.susuzluk >= 50 ? 'Çevrede su arıyorum' : n.aclik >= 50 ? 'Çevrede yiyecek arıyorum' : 'Çevreme dikkatle bakıyorum',
+      ...(n.yorgunluk >= 50 ? ['Biraz dinleniyorum'] : []),
+    ];
+  };
+
+  async function callNarrator(userText: string, blocked = false) {
     narratorSession.setBusy(true);
     const notes = narratorSession.takeNotes();
+    const before = carriedRef.current;
+    const gained = [...new Set(character.inventory)].filter((i) => !before.includes(i));
+    carriedRef.current = character.inventory.slice();
     const input = `${notes.length ? `MOTOR NOTLARI (bu arada olanlar):\n${notes.map((n) => `- ${n}`).join('\n')}\n\n` : ''}${
-      userText || 'Oyuncu bir şey yazmadı. Motor notlarındaki olanları anlat ve oyuncuya ne yapacağını sor.'
+      userText || (notes.some((n) => n.startsWith('Oyuncunun ')) ? '' : 'Oyuncu bir şey yazmadı. ') + 'Motor notlarındaki olanları anlat.'
     }`;
     const ac = new AbortController();
     abortRef.current = ac;
@@ -236,10 +336,55 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         .map((l) => l.text);
       const avoid = avoidNote(recent);
       // Dünya durumu bir kez hazırlanır (sahnedekilerin kararları bu sırada verilir); yeniden istekte de aynısı gider
-      const brief = getBrief();
-      const addressed = userText.startsWith('EYLEM:') && peoplePresent(brief) && speaksTo(userText);
-      const ask = (extra: string[], stream = true) =>
-        runNarratorTurn(
+      // Birine söylenen söz önce okunur (ne isteniyor, hangi tonla); cevabı kişinin kendisi verir, anlatıcı değil
+      const said = userText.startsWith('EYLEM:') && !blocked ? userText.slice(6).trim() : '';
+      const listeners = said ? (getListeners?.(said) ?? []) : [];
+      const heard = listeners.length > 0 && (isTalk(said, inConversation(recent)) || asksSomeone(said, listeners));
+      const reading = heard
+        ? await readPlayer(said, listeners, nset.provider === 'ollama' ? model : null, () => sharedPrefix(narratorSession.get().history, narratorSession.get().summary), ac.signal)
+        : null;
+      if (reading?.ask === 'ilgi' && reading.to) {
+        for (const n of notes) narratorSession.get().pendingNotes.push(n);
+        narratorSession.engineNote(`Oyuncunun sözü: ${said}`, false);
+        runAction({ tur: 'yaklas', kisi: reading.to, seviye: reading.effect >= 2 ? 'flort' : 'iltifat' });
+        return;
+      }
+      let brief = getBrief(reading, said);
+      // Yapacak başka işi olmayan biri kendi kararını verir: yapay zeka üç şey önerir, motor eler, zar seçer
+      const actor = nset.provider === 'ollama' && !getEncounter() ? initiative?.who(reading, said) : null;
+      const own = actor && (await proposeAct(actor, model, sharedPrefix(narratorSession.get().history, narratorSession.get().summary), ac.signal));
+      if (own) brief = initiative!.act(actor.id, own.act, own.why);
+      const answered = currentAnswer();
+      // Baş başa sahne: izin yalnızca bu tura aittir; konuşma turunun kısa sınırı uygulanmaz
+      const open = blocked ? null : (openScene?.(nset.provider === 'ollama') ?? null);
+      const addressed = !open && userText.startsWith('EYLEM:') && peoplePresent(brief) && (heard || isTalk(userText.slice(6), inConversation(recent)));
+      // Konuşma turunda cevap öne çıkar, betimleme kısa kalır (yeni yer, ilk karşılaşma ve olaylar normal anlatılır)
+      // Motorun karara bağladığı bir teklifin (davet, yakınlaşma) cevabı da konuşmadır
+      const answer = !open && !userText && notes.some((n) => /^(DAVET|YAKINLAŞMA) \(motor\)/.test(n));
+      const limit = open ? null : answer ? ANSWER_LIMIT : talkLimit(userText, peoplePresent(brief), notes.length > 0, recent);
+      // Yürüyüş ya da mekân değişikliğinin sonucu: ne değiştiğini motor söyler, gerisi yeniden betimlenmez
+      const scene = getScene();
+      const change = userText ? null : sceneChange(narratorSession.get().scene, scene, narratorSession.get().seenSpots);
+      // Yol olaysız geçti ve çevre aynı: anlatacak bir şey yok, modele sorulmaz
+      if (change && !change.isNew && !change.changes.length && !getEncounter() && quietMove(notes) && !peoplePresent(brief)) {
+        const line = quietWalkLine(scene, recent);
+        narratorSession.markScene(scene);
+        narratorSession.pushHistory(input, JSON.stringify({ anlati: line }));
+        narratorSession.addLog('narrator', line);
+        narratorSession.setOptions(quietOptions());
+        return;
+      }
+      const calm = !open && !answer && !getEncounter()?.hostile;
+      const move = !calm
+        ? null
+        : change
+          ? moveNarration(change, notes, getEncounter())
+          : limit
+            ? null
+            : plainNarration({ userText, notes, gained, present: peoplePresent(brief) });
+      const facts = (t: string) => fixFacts?.(t, userText) ?? t;
+      const ask = async (extra: string[], stream = true) => {
+        const t = await runNarratorTurn(
           model,
           nset,
           narratorSession.get().history,
@@ -247,39 +392,50 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           input,
           ac.signal,
           narratorSession.get().summary,
-          stream ? (t) => narratorSession.setStreaming(t) : undefined,
-          extra
+          stream ? (s) => narratorSession.setStreaming(facts(s)) : undefined,
+          open ? [...extra, open] : answer ? [...extra, ANSWER_NOTE] : extra,
+          limit && { limit, recent },
+          move
         );
+        const narration = facts(t.narration);
+        return narration === t.narration ? t : { ...t, narration, raw: withNarration(t.raw, narration) };
+      };
       let turn = await ask(avoid ? [avoid] : []);
       narratorSession.setStreaming('');
       // Eylemi yalnızca oyuncu seçer: açılışta ya da kendiliğinden anlatımda modelin önerdiği eylem işletilmez
       // (yoksa sonuç yeniden anlatım ister, model yine eylem verir ve anlatıcı hiç durmaz)
       const playerTurn = !!userText && userText !== 'HİKÂYEYİ BAŞLAT';
-      const noAuto = <T extends { action: unknown }>(t: T): T => (playerTurn ? t : { ...t, action: null });
+      const noAuto = <T extends { action: unknown }>(t: T): T => (playerTurn && !blocked ? t : { ...t, action: null });
       turn = noAuto(turn);
+      // Karar verildi: anlatıcının ikna zarı onu değiştiremez
+      if (answered) turn.dice = null;
       // Anlatı denetçisi: tekrar, iç işleyiş sızıntısı, sonuçsuz eylem. Sorun varsa bir kez yeniden iste.
       const guardCtx = (t: typeof turn) => ({
         playerActed: userText.startsWith('EYLEM:'),
         hasDice: !!t.dice,
         hasAction: !!t.action,
-        engineText: userText,
+        engineText: userText || notes.join('\n'),
         addressed: addressed && !t.dice,
         spoke: (t.lines?.length ?? 0) > 0,
+        escaped: findEscapes?.(splitSentences(t.narration)),
+        invented: inventedItems(t.narration, `${brief}\n${input}`, gained, before),
       });
       let issues = auditNarration(turn.narration, recent, guardCtx(turn));
       let fixNote = '';
       // Tekrar, iç işleyiş ve uydurma gelişme yerinde düzeltilir (o cümleler ayıklanır); yeniden yazdırmak
       // yalnızca anlatı eksikse gerekir: cevapsız kalan konuşma, sonucu anlatılmayan eylem ya da ayıklayınca
       // geriye neredeyse hiçbir şey kalmaması.
-      const strippable = (k: string) => k === 'meta' || k === 'uydurma' || k === 'tekrar';
+      const strippable = (k: string) => k === 'meta' || k === 'uydurma' || k === 'tekrar' || k === 'esya';
       const dropOf = (list: typeof issues) => list.filter((i) => strippable(i.kind)).flatMap((i) => i.sentences ?? []);
-      const tooThin = (t: string) => splitSentences(t).length < 2 || t.length < 120;
+      // Konuşma turunda kısa olmak eksiklik değildir; söz kaldıysa yeter
+      const tooThin = (t: string) => (move?.max ? false : limit ? !/["“«]/.test(t) : splitSentences(t).length < 2 || t.length < 120);
       const needRetry = issues.some((i) => !strippable(i.kind)) || (dropOf(issues).length > 0 && !turn.action && tooThin(stripSentences(turn.narration, dropOf(issues))));
       if (issues.length) console.info(`[anlatı denetçisi] ${needRetry ? 'yeniden isteniyor' : 'yerinde düzeltiliyor'}:`, issues.map((i) => i.detail).join('; '));
       if (needRetry && !ac.signal.aborted) {
         // İlk metin ekranda kalır; yeni yanıt akışla değil, bitince tek seferde yerine geçer
         narratorSession.setStreaming(turn.narration, true);
         const second = noAuto(await ask([avoid, retryNote(issues)].filter(Boolean), false));
+        if (answered) second.dice = null;
         narratorSession.setStreaming('');
         const issues2 = auditNarration(second.narration, recent, guardCtx(second));
         const worse = (l: typeof issues) => l.filter((i) => !strippable(i.kind)).length * 10 + l.length;
@@ -290,10 +446,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         fixNote = ` · düzeltildi (${issues.length ? 'kısmen' : 'tam'})`;
       }
       // Hâlâ iç işleyiş sızıyorsa o cümleleri ayıkla
-      const drop = dropOf(issues);
+      // Yinelenen söz, geriye başka bir söz kalıyorsa atılır
+      const repeated = issues.filter((i) => i.kind === 'ayni_soz').flatMap((i) => i.sentences ?? []);
+      if (repeated.length && /["“«]/.test(stripSentences(turn.narration, repeated))) issues = [...issues, { kind: 'tekrar', detail: '', sentences: repeated }];
+      const drop = [...dropOf(issues), ...issues.filter((i) => i.kind === 'kacis').flatMap((i) => i.sentences ?? [])];
       if (drop.length) {
         turn.narration = stripSentences(turn.narration, drop);
         turn.raw = withNarration(turn.raw, turn.narration);
+      }
+      {
+        const plain = tellFound(limit ? turn.narration : tellGained(dropCloser(turn.narration, input), gained), input);
+        if (plain !== turn.narration) {
+          turn.narration = plain;
+          turn.raw = withNarration(turn.raw, plain);
+        }
       }
       // Tehlike anında zarları motor atar: model zar isterse oyuncunun yazdığından dövüş eylemini çıkar
       if (getEncounter()?.hostile && !turn.action && userText.startsWith('EYLEM:')) {
@@ -303,8 +469,18 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           turn.dice = null;
         }
       }
+      if (answered) {
+        const kept = keepToAnswer(answered.id, turn.narration);
+        if (kept !== turn.narration) {
+          turn.narration = kept;
+          turn.raw = withNarration(turn.raw, kept);
+        }
+        // İstenen şeyi motor verdi, parasını da aldı: aynı söz bir de alışveriş ya da yürüyüş başlatmaz
+        const kind = turn.action?.tur;
+        if ((kind === 'al' && answered.ask !== 'bilgi') || ((kind === 'yuru' || kind === 'yolculuk') && !wantsToMove(said))) turn.action = null;
+      }
       // Pazarda alım/satımı motor yapar: model zar isterse ya da eylemi unutursa oyuncunun yazdığından çıkar
-      if (!turn.action && userText.startsWith('EYLEM:') && getBrief().includes('BURADA SATILANLAR')) {
+      if (!turn.action && (!answered || answered.ask === 'bilgi') && userText.startsWith('EYLEM:') && brief.includes('BURADA SATILANLAR')) {
         const inferred = inferTradeAction(userText.slice(6));
         if (inferred) {
           turn.action = inferred;
@@ -312,33 +488,65 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         }
       }
       // Yürümek isteyen oyuncu için model eylem vermeyi unuttuysa yürüyüşü motor başlatır (yoksa yalnızca zaman geçer)
-      if (!turn.action && !getEncounter() && userText.startsWith('EYLEM:')) {
-        const lastWalk = [...narratorSession.get().log]
-          .reverse()
-          .find((l) => l.kind === 'engine' && / yönüne yürümeye başladın/.test(l.text));
-        const inferred = inferWalkAction(userText.slice(6), lastWalk ? lastWalk.text.split(' yönüne')[0].toLocaleLowerCase('tr') : null);
+      if (!turn.action && !blocked && !getEncounter() && userText.startsWith('EYLEM:')) {
+        const inferred = plainWalk(userText.slice(6), lastWalkDir());
         if (inferred) {
           turn.action = inferred;
           turn.dice = null;
         }
       }
+      if (turn.action && userText.startsWith('EYLEM:')) {
+        // Yön ve süre oyuncunun yazdığıdır; gitmek istemediyse sohbetin ortasında yürüyüş başlamaz
+        if ((turn.action.tur === 'yuru' || turn.action.tur === 'yolculuk') && peoplePresent(brief) && said.trim().split(/\s+/).length > 3 && !wantsToMove(said)) turn.action = null;
+        else turn.action = correctWalk(turn.action, said, lastWalkDir());
+        // Adını söylediği yere yürüyorsa yönü değil yolu motor bulur
+        const place = turn.action?.tur === 'yuru' ? namedPlace?.(said) : null;
+        if (place) turn.action = { tur: 'yolculuk', yer: place };
+      }
+      // Söze karışan su içme ya da arama da gerçekten yapılır
+      // (zar yerine de motor: su var mı, zar değil harita bilir)
+      const bodily = !turn.action && !blocked && !open && !getEncounter()?.hostile && said ? bodyAction(said) : null;
+      const usable = bodily?.tur !== 'kullan' || character.inventory.some((i) => foldText(i).includes(foldText(bodily.esya)));
+      if (bodily && usable) {
+        turn.action = bodily;
+        turn.dice = null;
+      }
+      const complete = finishSpeech?.(turn.narration) ?? turn.narration;
+      if (complete !== turn.narration) {
+        turn.narration = complete;
+        turn.raw = withNarration(turn.raw, complete);
+      }
+      if (turn.narration === SILENT) turn.narration = turn.action || turn.dice ? 'Çevreni yokluyorsun.' : 'Bir an duruyorsun; dikkatini çeken bir şey olmuyor.';
+      // Birkaç cümlelik bir konuşma çeyrek saat sürmez
+      if (open && !turn.action) turn.minutes = Math.min(Math.max(turn.minutes, 5), 20);
+      if (limit && !turn.action) turn.minutes = Math.min(turn.minutes, 5);
       // Motorun işleteceği bir eylem başlıyorsa yalnızca kısa bir giriş: asıl anlatım sonuç gelince
       // (yürüyüşte tek cümle: yolda olanları sonuç anlatımı verir, yoksa yürüyüş iki kez anlatılır)
       if (turn.action && onAction(turn.action, true).kind !== 'none') {
-        const short = trimStartNarration(turn.narration, turn.action.tur === 'yuru' || turn.action.tur === 'yolculuk' ? 1 : 2);
+        const short = trimStartNarration(turn.narration, turn.action.tur === 'yuru' || turn.action.tur === 'yolculuk' || turn.action.tur === 'mekan' ? 1 : 2);
         if (short !== turn.narration) {
           turn.narration = short;
           turn.raw = withNarration(turn.raw, short);
         }
       }
+      // Sohbet sahneyi betimlemez: arada değişen hava ya da vakit bir sonraki yürüyüşte söylensin
+      if (!limit) narratorSession.markScene(scene);
       narratorSession.pushHistory(input, turn.raw);
-      narratorSession.addLog('narrator', turn.narration, {
+      // Yürüyüş anlatımı bitince gelir; başlarken yalnızca biri bir şey söylediyse yazılır
+      const setOff = (turn.action?.tur === 'yuru' || turn.action?.tur === 'yolculuk') && !/["“«]/.test(turn.narration);
+      if (!setOff) narratorSession.addLog('narrator', turn.narration, {
         thinking: turn.thinking,
         meta: `${(turn.durationMs / 1000).toFixed(1).replace('.', ',')} sn${fixNote}`,
       });
+      onNarrated?.(turn.narration);
       if (turn.deeds.length && userText.startsWith('EYLEM:')) onDeeds?.(turn.deeds);
       if (turn.memories?.length) onMemories?.(turn.memories);
       if (turn.impressions?.length || userText.startsWith('EYLEM:')) onImpressions?.(turn.impressions ?? []);
+      // Aynı cümlede yenen ya da içilen de gerçekten yenir (sonra asıl iş)
+      for (const meal of userText.startsWith('EYLEM:') && !blocked && !getEncounter()?.hostile ? sideMeal(said) : []) if (meal !== turn.action?.tur && !(turn.action?.tur === 'ara' && turn.action.ye)) {
+        const line = sideDone?.(meal, said);
+        if (line) narratorSession.addLog('engine', line);
+      }
       if (turn.action && onAction(turn.action, true).kind === 'none') {
         // Motorun karışmadığı eylem (ör. dostça biriyle konuşmak): motor yalnızca kaydı tutar, anlatıcının süresi geçerli
         onAction(turn.action);
@@ -348,27 +556,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         }
       } else if (turn.action) {
         // Süreyi motor işletir; anlatıcının verdiği süre yok sayılır
-        const out = onAction(turn.action);
-        if (out.kind === 'error') {
-          narratorSession.engineNote(out.text);
-          narratorSession.requestNarration();
-        } else if (out.kind === 'instant') {
-          const r = out.result;
-          if (r.diceLog) {
-            soundEngine.playSfx('dice', 0.8);
-            narratorSession.addLog('dice', r.diceLog.text, { success: r.diceLog.success });
-          }
-          if (r.diceLogs?.length) {
-            if (!r.diceLog) soundEngine.playSfx('dice', 0.75);
-            for (const d of r.diceLogs) narratorSession.addLog('dice', d.text, { success: d.success });
-          }
-          if (r.minutes > 0) {
-            narratorSession.addLog('time', `${fmtMinutes(r.minutes)} geçti`);
-            onAdvance(r.minutes);
-          }
-          narratorSession.engineNote(r.text, false);
-          narratorSession.requestNarration();
-        }
+        runAction(turn.action);
       } else if (turn.minutes > 0 && userText && userText !== 'HİKÂYEYİ BAŞLAT') {
         // Motorun bildirdiği olayları anlatırken ya da açılışta zaman zaten işlemiştir
         narratorSession.addLog('time', `${fmtMinutes(turn.minutes)} geçti`);
@@ -437,8 +625,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         false
       );
     }
-    void callNarrator(`EYLEM: ${text}`);
+    const blocked = blockedNote?.(text) ?? null;
+    if (blocked) narratorSession.engineNote(blocked, false);
+    const quick = blocked ? null : (quickAction?.(text, lastWalkDir()) ?? null);
+    if (quick) {
+      const offer = quick.tur === 'davet' || quick.tur === 'yaklas';
+      narratorSession.engineNote(`Oyuncunun ${offer ? 'sözü' : 'yaptığı'}: ${text}`, false);
+      if (offer) onImpressions?.([]);
+      runAction(quick);
+      return;
+    }
+    void callNarrator(`EYLEM: ${text}`, !!blocked);
   };
+
+  const options = fitOptions ? fitOptions(s.options) : s.options;
 
   const roll = () => {
     const req = s.pendingDice;
@@ -494,11 +694,20 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
   const log = (
         <div ref={scrollRef} className="flex-1 min-h-0 min-w-0 overflow-y-auto px-4 py-3 space-y-3.5">
           {!s.busy && !s.log.some((e) => e.kind === 'narrator') && (
-            <div className="text-[11px] text-slate-500 leading-snug space-y-2">
-              <div>
-                Anlatıcı yalnızca karakterinin gördüğünü bilir. Zaman yalnızca sen bir şey yaptığında ilerler. Ne yapacağını
-                seçeneklerden seçebilir ya da serbestçe yazabilirsin.
+            <div className="text-[13px] text-slate-300 leading-relaxed space-y-2.5">
+              <div className="font-serif text-[calc(15px*var(--anl-fs,1))] text-slate-100">
+                Gözlerini sık ağaçların arasında açıyorsun. Nerede olduğunu, buraya nasıl geldiğini bilmiyorsun.
               </div>
+              <ul className="list-disc pl-4 space-y-1 text-slate-300">
+                <li>Ne yapmak istediğini aşağıya kendi sözlerinle yaz ya da anlatıcının sunduğu seçeneklerden birini seç.</li>
+                <li>Haritaya tıklayarak da yürüyebilirsin; karakterinin görmediği yerler sisle kapalı kalır.</li>
+                <li>Zaman yalnızca sen bir şey yaptığında ilerler. Açlık, susuzluk ve yorgunluk üstteki çubuklarda.</li>
+              </ul>
+              {conn !== 'ok' && conn !== 'checking' && (
+                <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[12px] text-rose-100">
+                  {connTitle}. Anlatıcı olmadan hikâye başlamaz; Ollama'yı açıp birkaç saniye bekle ya da ayarlardan başka bir sağlayıcı seç.
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -532,17 +741,17 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             </div>
           )}
           {s.summarizing && !s.busy && (
-            <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
+            <div className="flex items-center gap-2 text-[12px] text-slate-400">
               <Loader2 className="w-3 h-3 animate-spin" /> Eski olaylar özetleniyor…
             </div>
           )}
           {s.busy && (
-            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+            <div className="flex items-center gap-2 text-[12px] text-slate-300">
               <Loader2 className="w-3.5 h-3.5 animate-spin" /> {s.fixing ? 'Anlatı düzeltiliyor…' : s.streaming ? 'Anlatıcı yazıyor…' : 'Anlatıcı düşünüyor…'}
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="ml-auto rounded border border-white/15 px-1.5 text-slate-400 hover:bg-white/10 cursor-pointer"
+                className="ml-auto rounded border border-white/15 px-1.5 text-slate-300 hover:bg-white/10 cursor-pointer"
               >
                 Durdur
               </button>
@@ -564,13 +773,13 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         <BookOpen className="w-4 h-4 text-amber-300" />
         <span className="font-semibold text-slate-100">Anlatıcı</span>
         <span className={`w-2 h-2 rounded-full ${connDot}`} title={connTitle} />
-        <span className="text-[10px] text-slate-500 truncate">{character.name}</span>
+        <span className="text-[11.5px] text-slate-400 truncate">{character.name}</span>
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
             onClick={() => setSettingsOpen((o) => !o)}
             title="Anlatıcı ayarları"
-            className="rounded p-1 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="rounded p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
           >
             <Settings2 className="w-3.5 h-3.5" />
           </button>
@@ -578,12 +787,27 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             type="button"
             onClick={() => setCollapsed(true)}
             title="Küçült"
-            className="rounded p-1 text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="rounded p-1 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
+
+      {conn !== 'ok' && conn !== 'checking' && s.log.some((e) => e.kind === 'narrator') && (
+        <div role="alert" className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[12px] text-rose-100">
+          <span className="flex-1 min-w-0">
+            {connTitle}.{nset.provider === 'ollama' ? ' Ollama açık mı?' : ''} Anlatıcı dönene kadar yazdıkların cevapsız kalır.
+          </span>
+          <button
+            type="button"
+            onClick={() => setConnTick((v) => v + 1)}
+            className="shrink-0 rounded-md border border-rose-300/40 px-2 py-0.5 text-rose-50 hover:bg-rose-400/20 cursor-pointer"
+          >
+            Tekrar dene
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-2 border-b border-white/10 px-3 py-1.5">
         <NeedBar label="Can" health value={(character.hp / character.maxHp) * 100} word={`${character.hp}/${character.maxHp}`} />
@@ -591,7 +815,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
           <NeedBar key={id} label={NEED_LABEL[id]} value={character.needs[id]} word={needWord(id, character.needs[id])} />
         ))}
       </div>
-      <div className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 flex flex-wrap gap-x-2">
+      <div className="border-b border-white/10 px-3 py-1 text-[11.5px] text-slate-300 flex flex-wrap gap-x-2">
         {ABILITY_IDS.map((id) => (
           <span key={id} title={`${ABILITY_LABEL[id]} ${character.abilities[id]}`}>
             {ABILITY_LABEL[id]} <span className="text-slate-200">{formatMod(abilityMod(character.abilities[id]))}</span>
@@ -599,7 +823,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         ))}
       </div>
       <div
-        className="border-b border-white/10 px-3 py-1 text-[10px] text-slate-400 truncate"
+        className="border-b border-white/10 px-3 py-1 text-[11.5px] text-slate-300 truncate"
         title={[character.clothing, ...character.inventory].join(', ')}
       >
         <span className="text-amber-200/80">Kese: {formatMoney(character.money ?? 0)}</span>
@@ -631,7 +855,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
                   setSaveMsg('Kaydediliyor…');
                   void onSaveGame().then(setSaveMsg, (e: Error) => setSaveMsg(`Kaydedilemedi: ${e.message}`));
                 }}
-                className="rounded border border-white/15 px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="rounded border border-white/15 px-2 py-1 text-[12px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
               >
                 Kaydet
               </button>
@@ -641,14 +865,14 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
                 type="button"
                 disabled={s.busy || timeRunning}
                 onClick={onMainMenu}
-                className="rounded border border-white/15 px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="rounded border border-white/15 px-2 py-1 text-[12px] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer disabled:cursor-default"
               >
                 Ana menü
               </button>
             )}
-            <span className="text-[10.5px] text-slate-500">{saveMsg || 'Her anlatıdan sonra otomatik kaydedilir.'}</span>
+            <span className="text-[12px] text-slate-400">{saveMsg || 'Her anlatıdan sonra otomatik kaydedilir.'}</span>
           </div>
-          <label className="block pt-1 text-[11px] text-slate-400">Anlatıcı sağlayıcısı</label>
+          <label className="block pt-1 text-[12px] text-slate-300">Anlatıcı sağlayıcısı</label>
           <div className="flex gap-1">
             {(
               [
@@ -660,7 +884,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
                 key={p.id}
                 type="button"
                 onClick={() => updateNset({ provider: p.id })}
-                className={`flex-1 rounded border px-1.5 py-1 text-[11px] cursor-pointer ${
+                className={`flex-1 rounded border px-1.5 py-1 text-[12px] cursor-pointer ${
                   nset.provider === p.id
                     ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
                     : 'border-white/15 text-slate-300 hover:bg-white/10'
@@ -673,7 +897,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
 
           {nset.provider === 'gemini' ? (
             <>
-              <label className="block pt-1 text-[11px] text-slate-400">Gemini modeli</label>
+              <label className="block pt-1 text-[12px] text-slate-300">Gemini modeli</label>
               <div className="flex gap-1.5">
                 <select
                   value={activeGeminiModel}
@@ -690,7 +914,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
             </>
           ) : (
             <>
-              <label className="block pt-1 text-[11px] text-slate-400">Ollama modeli</label>
+              <label className="block pt-1 text-[12px] text-slate-300">Ollama modeli</label>
               <div className="flex gap-1.5">
                 <select
                   value={model}
@@ -710,9 +934,9 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
               </div>
             </>
           )}
-          <div className="text-[10.5px] text-slate-500">{connTitle}</div>
+          <div className="text-[12px] text-slate-400">{connTitle}</div>
 
-          <label className="block pt-1 text-[11px] text-slate-400">Yaratıcılık</label>
+          <label className="block pt-1 text-[12px] text-slate-300">Yaratıcılık</label>
           <div className="flex gap-1">
             {(Object.keys(CREATIVITY_META) as Creativity[]).map((c) => (
               <button
@@ -720,7 +944,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
                 type="button"
                 onClick={() => updateNset({ creativity: c })}
                 title={CREATIVITY_META[c].hint}
-                className={`flex-1 rounded border px-1.5 py-1 text-[11px] cursor-pointer ${
+                className={`flex-1 rounded border px-1.5 py-1 text-[12px] cursor-pointer ${
                   nset.creativity === c
                     ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
                     : 'border-white/15 text-slate-300 hover:bg-white/10'
@@ -730,16 +954,16 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
               </button>
             ))}
           </div>
-          <div className="text-[10.5px] text-slate-500">{CREATIVITY_META[nset.creativity].hint}.</div>
+          <div className="text-[12px] text-slate-400">{CREATIVITY_META[nset.creativity].hint}.</div>
 
-          <div className="pt-1 text-[11px] text-slate-200">Düşünme</div>
+          <div className="pt-1 text-[12px] text-slate-200">Düşünme</div>
           <div className="flex gap-1">
             {(Object.keys(THINK_META) as ThinkLevel[]).map((lv) => (
               <button
                 key={lv}
                 type="button"
                 onClick={() => updateNset({ think: lv })}
-                className={`flex-1 rounded border px-1.5 py-0.5 text-[10.5px] ${
+                className={`flex-1 rounded border px-1.5 py-0.5 text-[12px] ${
                   nset.think === lv
                     ? 'border-amber-400/50 bg-amber-400/20 text-amber-100'
                     : 'border-white/15 text-slate-300 hover:bg-white/10'
@@ -749,7 +973,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
               </button>
             ))}
           </div>
-          <div className="text-[10.5px] text-slate-500">{THINK_META[nset.think].hint}.</div>
+          <div className="text-[12px] text-slate-400">{THINK_META[nset.think].hint}.</div>
 
         </div>
       )}
@@ -758,13 +982,13 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
 
       {encounter && (
         <div
-          className={`border-t px-3 py-1.5 text-[11px] ${
+          className={`border-t px-3 py-1.5 text-[12px] ${
             encounter.hostile ? 'border-rose-500/30 bg-rose-500/10 text-rose-100' : 'border-sky-400/30 bg-sky-400/10 text-sky-100'
           }`}
         >
           <div className="font-medium">{encounter.hostile ? 'Tehlike' : 'Karşılaşma'}: {encounter.label}</div>
           {encounter.hostile && encounter.foes.length > 0 && (
-            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px]">
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px]">
               {encounter.foes.map((f, i) => (
                 <span key={i} className={f.state === 'ayakta' ? '' : 'opacity-50 line-through'}>
                   {f.name} {f.state === 'ayakta' ? `${f.hp}/${f.maxHp}` : f.state}
@@ -775,9 +999,9 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         </div>
       )}
 
-      {s.options.length > 0 && !s.busy && !s.pendingDice && !timeRunning && (
+      {options.length > 0 && !s.busy && !s.pendingDice && !timeRunning && (
         <div className="border-t border-white/10 px-3 py-2 flex flex-col gap-1">
-          {s.options.map((o, i) => (
+          {options.map((o, i) => (
             <button
               key={i}
               type="button"
@@ -793,7 +1017,7 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
 
       {s.pendingDice && !s.busy && (
         <div className="border-t border-white/10 px-3 py-2 space-y-1.5">
-          <div className="text-[11px] text-amber-100">
+          <div className="text-[12px] text-amber-100">
             Anlatıcı zar istiyor: <span className="text-slate-300">{s.pendingDice.reason}</span>
           </div>
           <button
@@ -814,9 +1038,14 @@ export function NarratorPanel({ character, getBrief, onAdvance, onAction, timeRu
         }}
       >
         <textarea
+            data-anlatici-giris
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.currentTarget.blur();
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               send();

@@ -2,6 +2,7 @@ import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import { getSettlementContent } from '../settlements';
 import type { CommunalPolicy } from '../settlements/types';
 import type { ItemDef } from './items';
+import { isHeldAtGate } from '../strangers';
 
 /**
  * Ortak geçim (ör. Yeşilkoru): yerleşim içinde yemek ve su paraya değil göreve bağlıdır.
@@ -46,7 +47,7 @@ export function payDuty(e: WorldEconomyState, sid: SettlementId, minutes: number
 /** Anlatıcı için: bu yerleşimde para ve görev nasıl işler */
 export function describeCommunal(e: WorldEconomyState, sid: SettlementId | null): string[] {
   const pol = communalPolicy(sid);
-  if (!pol || !sid) return [];
+  if (!pol || !sid || isHeldAtGate(e, sid)) return [];
   const owed = owedIn(e, sid);
   return [
     `ORTAK GEÇİM: ${pol.summary} Ambar: ${pol.store}. Yemek ve içecek "al" eylemiyle ambardan parasız alınır; her pay için ~${hours(pol.dutyPerShare)} görev yazılır, "calis" ile ödenir. ${

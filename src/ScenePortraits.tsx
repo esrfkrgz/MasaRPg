@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Encounter } from './narrator/combat';
 import { PortraitModal, type PortraitPerson } from './PortraitView';
 import { UNKNOWN_PERSON, useKnowledge } from './KnowledgeContext';
-import { portraitUrl, silhouetteUrl, usePortraitVersion } from './portraits';
+import { creatureFallbackUrl, portraitUrl, silhouetteUrl, usePortraitVersion } from './portraits';
 import { getSceneSpeaker, setSceneSpeaker, useSceneVersion } from './sceneFocus';
 import { getEncounter } from './narrator/actions';
 import { patrolProfile } from './narrator/combat';
@@ -11,8 +11,8 @@ import { useNarratorSession } from './narrator/session';
 
 /**
  * Anlatıcı kutusunun üstündeki sahne şeridi: konuştuğun kişinin portresi ve
- * karşına çıkan yaratıklar/kişiler. Görseli olmayan için boş bir çerçeve kalır;
- * çerçeveye tıklayıp görsel yüklenebilir. Kişi portresi yalnızca tanışınca açılır.
+ * karşına çıkan yaratıklar/kişiler. Görseli olmayan için tematik bir yedek çizim
+ * gösterilir; çerçeveye tıklayıp görsel yüklenebilir. Kişi portresi yalnızca tanışınca açılır.
  *
  * Yaratık görselleri: portraits/yaratiklar/yaratik_<ad>.png (ör. yaratik_kurt.png)
  * konup scripts/portrelerHazirla.py çalıştırılınca oyuna girer.
@@ -27,7 +27,13 @@ const CREATURE_INFO: Record<string, string> = {
   vaşak: 'Sessiz ve çevik bir avcı; insandan kaçar ama sıkışınca saldırır.',
   'yaban domuzu': 'Sürüyle gezer; azılı erkekleri dişleriyle saldırır.',
   goblin: 'Kamplarda yaşayan küçük, kurnaz yağmacılar.',
+  hobgoblin: 'Goblin sürülerini demir yumrukla yöneten iri, zırhlı savaşçı.',
   devriye: 'Silahlı bir yerleşim devriyesi.',
+  'elf korucu': 'Yeşilkoru sınırlarını kollayan keskin nişancı elf devriyesi.',
+  avcı: 'Çamlıyuva av sahasını koruyan hayvan soylu avcı devriyesi.',
+  muhafız: 'Altınova yollarını ve kapılarını tutan silahlı şehir muhafızları.',
+  bekçi: 'Başakbükü sınırlarını bekleyen köy bekçileri.',
+  korucu: 'Söğütçay kıyı ve orman hattını gözleyen sınır korucuları.',
 };
 
 function fold(s: string): string {
@@ -51,43 +57,51 @@ interface CreatureGroup {
 }
 
 function creatureGroups(enc: Encounter): CreatureGroup[] {
+  const pp = enc.kind === 'patrol' ? patrolProfile(enc.label) : null;
   if (!enc.foes.length) {
     const name = enc.kind === 'patrol' ? 'devriye' : enc.kind === 'goblin' ? 'goblin' : 'yaratık';
     // Devriyenin görseli halkına göre: elf korucusu için insan şövalye gösterilmez
-    const key = enc.kind === 'patrol' ? patrolProfile(enc.label)?.portraitKey ?? name : name;
+    const key = pp?.portraitKey ?? name;
     return [{ key, name, total: 1, standing: 1 }];
   }
   const out = new Map<string, CreatureGroup>();
   for (const f of enc.foes) {
     const base = f.name.replace(/\s+\d+$/, '').trim() || f.name;
-    const g = out.get(base) ?? { key: base, name: base, total: 0, standing: 0 };
+    const key = pp?.portraitKey ?? base;
+    const g = out.get(key) ?? { key, name: base, total: 0, standing: 0 };
     g.total++;
     if (f.state === 'ayakta') g.standing++;
-    out.set(base, g);
+    out.set(key, g);
   }
   return [...out.values()];
+}
+
+/** Kart görsellerinin en/boy oranı */
+const IMG_RATIO = 64 / 94;
+const SPEAKER_IMG_W = 120;
+/** Karşılaşma görselinin genişliği: ne kadar az grup varsa o kadar büyük */
+const CREATURE_IMG_W: Record<number, number> = { 1: 180, 2: 150, 3: 120 };
+
+/**
+ * Görsel boyutu. Harita alanı darsa ya da kısaysa küçülür: `cols` yan yana görsel sayısı,
+ * `rows` üst üste duran kart sayısıdır. Yazılar ve boşluklar için kart başına 130px ayrılır.
+ */
+function imageSize(width: number, cols: number, rows: number): CSSProperties {
+  const byHeight = `calc(((100vh - var(--ov-b, 0px) - 24px) / ${rows} - 130px) * ${IMG_RATIO.toFixed(4)})`;
+  const byWidth = `calc((100vw - var(--side-w, 0px) - 60px) / ${cols})`;
+  return { width: `max(64px, min(${width}px, ${byHeight}, ${byWidth}))`, aspectRatio: '64 / 94' };
 }
 
 function cap(s: string): string {
   return s.charAt(0).toLocaleUpperCase('tr') + s.slice(1);
 }
 
-function EmptyFrame({ w, h, label }: { w: number; h: number; label?: string }) {
-  return (
-    <div
-      style={{ width: w, height: h }}
-      className="flex items-center justify-center rounded border border-dashed border-white/20 bg-black/30 text-center text-[9px] leading-tight text-slate-500"
-    >
-      {label ?? 'görsel yok'}
-    </div>
-  );
-}
-
-function CreatureCard({ g, enc }: { g: CreatureGroup; enc: Encounter }) {
+function CreatureCard({ g, enc, size }: { g: CreatureGroup; enc: Encounter; size: CSSProperties }) {
   usePortraitVersion();
   const [open, setOpen] = useState(false);
   const id = `yaratik_${fold(g.key)}`;
   const url = portraitUrl(id, 'buyuk');
+  const displayUrl = url ?? creatureFallbackUrl(id);
   const person: PortraitPerson = {
     id,
     name: cap(g.name),
@@ -97,7 +111,7 @@ function CreatureCard({ g, enc }: { g: CreatureGroup; enc: Encounter }) {
     statusText: g.standing === 0 ? (enc.foes.some((f) => f.state === 'kaçtı') ? 'Kaçtı / yere serildi' : 'Yere serildi') : undefined,
   };
   return (
-    <div className="shrink-0 w-[64px]">
+    <div className="shrink-0" style={{ width: size.width }}>
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -106,25 +120,26 @@ function CreatureCard({ g, enc }: { g: CreatureGroup; enc: Encounter }) {
           enc.hostile ? 'ring-1 ring-rose-500/50' : 'ring-1 ring-sky-400/40'
         }`}
       >
-        {url ? (
-          <img src={url} alt="" className={`block h-[94px] w-[64px] object-cover object-top ${g.standing === 0 ? 'grayscale opacity-50' : ''}`} />
-        ) : (
-          <EmptyFrame w={64} h={94} />
-        )}
+        <img
+          src={displayUrl}
+          alt=""
+          style={size}
+          className={`block object-cover object-top ${g.standing === 0 ? 'grayscale opacity-50' : ''}`}
+        />
         {g.total > 1 && (
-          <span className="absolute right-0.5 top-0.5 rounded bg-black/75 px-1 text-[9px] font-semibold text-slate-100">×{g.total}</span>
+          <span className="absolute right-0.5 top-0.5 rounded bg-black/75 px-1 text-[12px] font-semibold text-slate-100">×{g.total}</span>
         )}
       </button>
-      <div className="mt-0.5 truncate text-center text-[10px] text-slate-200">{cap(g.name)}</div>
+      <div className="mt-0.5 truncate text-center text-[13px] text-slate-200">{cap(g.name)}</div>
       {enc.foes.length > 0 && g.standing < g.total && (
-        <div className="truncate text-center text-[9px] text-rose-300">{g.standing} ayakta</div>
+        <div className="truncate text-center text-[12px] text-rose-300">{g.standing} ayakta</div>
       )}
       {open && <PortraitModal person={person} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
-function SpeakerCard({ now }: { now: number }) {
+function SpeakerCard({ now, size }: { now: number; size: CSSProperties }) {
   usePortraitVersion();
   const kn = useKnowledge();
   const [open, setOpen] = useState(false);
@@ -142,24 +157,24 @@ function SpeakerCard({ now }: { now: number }) {
         className="shrink-0 overflow-hidden rounded ring-1 ring-amber-200/40 hover:ring-amber-200/80 focus:outline-none"
       >
         {url ? (
-          <img src={url} alt="" className="block h-[94px] w-[64px] object-cover object-top" />
+          <img src={url} alt="" style={size} className="block object-cover object-top" />
         ) : known ? (
-          <EmptyFrame w={64} h={94} />
+          <img src={silhouetteUrl(s.race)} alt="" style={size} className="block object-cover object-top opacity-90" />
         ) : (
-          <img src={silhouetteUrl(s.race)} alt="" className="block h-[94px] w-[64px] object-cover opacity-50" />
+          <img src={silhouetteUrl(s.race)} alt="" style={size} className="block object-cover opacity-50" />
         )}
       </button>
       <div className="min-w-0 flex-1 pb-0.5">
-        <div className="text-[9px] uppercase tracking-wider text-amber-300/70">Konuşuyorsun</div>
+        <div className="text-[12px] uppercase tracking-wider text-amber-300/70">Konuşuyorsun</div>
         <div className="truncate text-[13px] font-semibold text-amber-50">{known ? s.name : UNKNOWN_PERSON}</div>
-        {s.subtitle && <div className="truncate text-[10.5px] text-slate-400">{s.subtitle}</div>}
-        {known && s.info && <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-500">{s.info}</div>}
+        {s.subtitle && <div className="truncate text-[12px] text-slate-400">{s.subtitle}</div>}
+        {known && s.info && <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-slate-400">{s.info}</div>}
       </div>
       <button
         type="button"
         onClick={() => setSceneSpeaker(null)}
         title="Sahneden kaldır"
-        className="mb-auto shrink-0 rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-slate-200"
+        className="mb-auto shrink-0 rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-200"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -182,15 +197,19 @@ export function ScenePortraits({ now, op = 0.9 }: { now: number; op?: number }) 
   const cardBorder = op < 0.4 ? 'rgba(0, 0, 0, 0)' : 'rgba(255, 255, 255, 0.1)';
   const cardTextShadow = op < 0.4 ? '0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9)' : undefined;
 
-  const cards: React.ReactNode[] = [];
+  const rows = speaking && groups.length ? 2 : 1;
+  const shown = groups.slice(0, 3);
+  const creatureSize = imageSize(CREATURE_IMG_W[shown.length] ?? 120, shown.length, rows);
+
+  const cards: ReactNode[] = [];
   if (speaking) {
     cards.push(
       <div
         key="speaker"
-        className="shrink-0 rounded-lg border p-1.5"
+        className="w-full shrink-0 rounded-lg border p-1.5"
         style={{ backgroundColor: cardBackground, borderColor: cardBorder, ...(cardTextShadow ? { textShadow: cardTextShadow } : {}) }}
       >
-        <SpeakerCard now={now} />
+        <SpeakerCard now={now} size={imageSize(SPEAKER_IMG_W, 2, rows)} />
       </div>
     );
   }
@@ -202,16 +221,16 @@ export function ScenePortraits({ now, op = 0.9 }: { now: number; op?: number }) 
         style={{ backgroundColor: cardBackground, borderColor: cardBorder, ...(cardTextShadow ? { textShadow: cardTextShadow } : {}) }}
       >
         {!speaking && encounter && (
-          <div className="mr-auto min-w-0 self-start pr-1">
-            <div className={`text-[9px] uppercase tracking-wider ${encounter.hostile ? 'text-rose-300/80' : 'text-sky-300/80'}`}>
+          <div className="mb-1.5 w-0 min-w-full">
+            <div className={`text-[12px] uppercase tracking-wider ${encounter.hostile ? 'text-rose-300/80' : 'text-sky-300/80'}`}>
               {encounter.hostile ? (encounter.fighting ? `Dövüş · ${encounter.round}. tur` : 'Tehlike') : 'Karşılaşma'}
             </div>
-            <div className="line-clamp-3 text-[10.5px] leading-snug text-slate-300">{cap(encounter.label)}</div>
+            <div className="line-clamp-3 text-[12px] leading-snug text-slate-300">{cap(encounter.label)}</div>
           </div>
         )}
-        <div className={`flex items-end gap-1.5 ${speaking ? 'border-l border-white/10 pl-2' : ''}`}>
-          {groups.slice(0, 3).map((g) => (
-            <CreatureCard key={g.key} g={g} enc={encounter!} />
+        <div className={`flex items-start gap-1.5 ${speaking ? 'border-l border-white/10 pl-2' : ''}`}>
+          {shown.map((g) => (
+            <CreatureCard key={g.key} g={g} enc={encounter!} size={creatureSize} />
           ))}
         </div>
       </div>
@@ -219,7 +238,7 @@ export function ScenePortraits({ now, op = 0.9 }: { now: number; op?: number }) 
   }
 
   return (
-    <div style={{ position: 'absolute', right: 'calc(var(--ov-r, 0px) + 12px)', bottom: 'calc(var(--ov-b, 0px) + 12px)', width: 340, zIndex: 30, display: 'flex', flexDirection: 'column-reverse', gap: 8 }}>
+    <div style={{ position: 'absolute', right: 'calc(var(--ov-r, 0px) + 12px)', bottom: 'calc(var(--ov-b, 0px) + 12px)', width: 420, maxWidth: 'calc(100% - var(--ov-r, 0px) - 24px)', zIndex: 30, display: 'flex', flexDirection: 'column-reverse', alignItems: 'flex-end', gap: 8 }}>
       {cards}
     </div>
   );

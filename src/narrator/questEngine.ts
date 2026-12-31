@@ -1,3 +1,4 @@
+import { sharesPlayerName } from '../playerName';
 import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import { pushWorldEvent } from '../economySimulation';
 import { getGameCalendar } from '../gameTime';
@@ -5,6 +6,8 @@ import { KM_PER_PX } from '../mapGrid';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { addRumor } from '../rumorNetwork';
 import { getSettlementName } from '../settlementPolitics';
+import { getSettlementContent } from '../settlements';
+import { getNpcProfiles } from '../npcLife';
 import type { AbilityId, PlayerCharacter } from './character';
 import { gainXp } from './character';
 import type { Encounter, Foe } from './combat';
@@ -61,7 +64,9 @@ export type SagaKind =
   | 'ustalik_sinavi'
   | 'sifa_arayisi'
   | 'iz_birakmadan'
-  | 'takipten_kurtul';
+  | 'takipten_kurtul'
+  /** Hikâye yönetmeninin (storyDirector) bir yay adımı */
+  | 'hikaye';
 
 export interface SagaPath {
   id: string;
@@ -104,7 +109,19 @@ export interface Saga {
   rival?: { name: string; progress: number; perDay: number };
   choice?: SagaChoice;
   reward: { money: number; lesson?: SkillId; recipe?: string; secret?: boolean; companionTrust?: boolean; faction?: [FactionId, number][] };
-  data: { groupId?: string; campId?: number; legendId?: string; skill?: SkillId; teacherId?: string; dest?: SettlementId; step?: number; literacy?: boolean; trailRead?: boolean };
+  data: {
+    groupId?: string; campId?: number; legendId?: string; skill?: SkillId; teacherId?: string; dest?: SettlementId; step?: number; literacy?: boolean; trailRead?: boolean;
+    /** İş bitti ama teslim edilmedi: bu ana kadar teslim edilmezse kendiliğinden kapanır (ödülsüz) */
+    deliverBy?: number;
+    /** storyDirector: yay kimliği ve adım kimliği */
+    arc?: string; beat?: string;
+    /** Teklif yerleşimin her yerinde (ya da "anywhere" ise her yerde) duyulur */
+    anywhere?: boolean;
+    /** Serüvenin kişisi (kaçak, tanık) ve giydirilen sürüm; sürüme özel kapanış notları (seçenek kimliğine ya da "basari"ya göre) */
+    who?: string; flavor?: string; outro?: Record<string, string>;
+    /** Dövüş yolunun son adımındaki düşman (storyDirector) */
+    foe?: { kind: Encounter['kind']; label: string; foes: Foe[] };
+  };
   log: string[];
 }
 
@@ -114,6 +131,21 @@ export interface SagaResult {
   diceLogs: { text: string; success: boolean }[];
   encounter?: Encounter;
   deeds?: Deed[];
+}
+
+// ---------------------------------------------------------------------------
+// Kapanış kancası: bir serüven bittiğinde / düştüğünde başka modüller (storyDirector) haber alır
+
+export type SagaCloseHow = 'basari' | 'kayip' | 'rakip';
+type SagaCloseHook = (c: PlayerCharacter, economy: WorldEconomyState, s: Saga, how: SagaCloseHow, now: number) => string[];
+const closeHooks: SagaCloseHook[] = [];
+export function onSagaClose(h: SagaCloseHook) {
+  if (!closeHooks.includes(h)) closeHooks.push(h);
+}
+function fireClose(c: PlayerCharacter, economy: WorldEconomyState, s: Saga, how: SagaCloseHow, now: number): string[] {
+  const out: string[] = [];
+  for (const h of closeHooks) out.push(...h(c, economy, s, how, now));
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,11 +274,25 @@ const genPoachers: Gen = (c, economy, sid, now) => {
   }, now, 14);
 };
 
+/**
+ * Prosedürel serüven kişisi için ad: yerleşimin (ya da verilen yerleşimin) isim havuzundan,
+ * açık bir serüvende ya da bir sakinde kullanılmayan biri. Sabit liste aynı kişiyi tekrar tekrar kaçırıyordu.
+ */
+function freshSagaName(c: PlayerCharacter, sid: SettlementId, fallback: string[]): string {
+  const names = getSettlementContent(sid)?.names;
+  const pool = [...(names?.male ?? []), ...(names?.female ?? [])];
+  const busy = new Set<string>();
+  for (const s of prog(c).sagas) if (s.status !== 'bitti' && s.status !== 'basarisiz') busy.add(s.title);
+  const taken = (n: string) => sharesPlayerName(n) || [...busy].some((t) => t.includes(n)) || getNpcProfiles().some((p) => p.name === n);
+  const free = pool.filter((n) => !taken(n));
+  const base = free.length ? free : fallback.filter((n) => !taken(n));
+  return pick(base.length ? base : fallback)!;
+}
+
 const genPrisoner: Gen = (c, economy, sid, now) => {
   if (!['altinova', 'camliyuva', 'sogutcay'].includes(sid) || !chance(0.25)) return null;
   const liar = chance(0.45);
-  const names = ['Bram Kettle', 'Oren Vashti', 'Tilda Marsh', 'Jory Flint', 'Kestrel Dunn'];
-  const who = pick(names)!;
+  const who = freshSagaName(c, sid, ['Bram Kettle', 'Oren Vashti', 'Tilda Marsh', 'Jory Flint', 'Kestrel Dunn']);
   return newSaga(c, {
     kind: 'kacak_esir',
     title: `Kaçak ${who}`,
@@ -266,7 +312,7 @@ const genPrisoner: Gen = (c, economy, sid, now) => {
     rival: rivalParty(economy),
     choice: { prompt: `${who} karşında, yorgun ve çaresiz.`, options: [{ id: 'getir', label: 'zincire vurup geri götürmek', deeds: ['soz_tutmak'] }, { id: 'birak', label: 'kaçmasına göz yummak', deeds: ['merhamet', 'kanun_cignemek'] }] },
     reward: { money: 200, faction: [['soylular', 6]] },
-    data: {},
+    data: { who },
   }, now, 12);
 };
 
@@ -392,8 +438,7 @@ const genShakeOff: Gen = (c, economy, sid, now) => {
   if (!['altinova', 'camliyuva', 'sogutcay', 'basakbuku'].includes(sid) || !chance(0.25)) return null;
   const from = pick(CIVIL.filter((x) => x !== sid && x !== 'yesilkoru'));
   if (!from) return null;
-  const names = ['Mira Holt', 'Ansel Brook', 'Dorrin Vale', 'Hester Quill'];
-  const who = pick(names)!;
+  const who = freshSagaName(c, from, ['Mira Holt', 'Ansel Brook', 'Dorrin Vale', 'Hester Quill']);
   return newSaga(c, {
     kind: 'takipten_kurtul',
     title: `${who}'i takipçilerden kurtar`,
@@ -410,9 +455,182 @@ const genShakeOff: Gen = (c, economy, sid, now) => {
     ],
     need: 3,
     reward: { money: 170, faction: [['soylular', 5]], companionTrust: true },
-    data: { dest: from },
+    data: { dest: from, who },
   }, now, 10);
 };
+
+
+// ---------------------------------------------------------------------------
+// SERÜVEN SÜRÜMLERİ: aynı tür serüven tekrar geldiğinde başka bir başlangıç, işleyiş ve sonla gelir.
+// Seçim oyuncunun görmediği sürümden yapılır (prog.sagaSeen); hepsi görüldüyse en eskisine döner.
+// Seçenek kimlikleri (getir/birak/teslim…) aynı kalır, çünkü dünya sonuçları onlara bağlı; değişen
+// başlangıç, yollar, engel, seçeneklerin anlamı ve kapanış notudur.
+
+interface SagaFlavor {
+  id: string;
+  apply: (s: Saga, c: PlayerCharacter) => void;
+}
+
+const SAGA_FLAVORS: Partial<Record<Saga['kind'], SagaFlavor[]>> = {
+  kacak_esir: [
+    {
+      id: 'aile',
+      apply: (s, c) => {
+        const who = s.data.who ?? 'mahkûm';
+        s.giver = 'zindan bekçisi';
+        s.event = `${who} zindandan kaçmış; söylentiye göre doğum yapmak üzere olan karısını görmeye gitti`;
+        s.obstacle = 'köylüler ona acıyor, kapılarını açıyorlar; ama zindanbaşı örnek olsun diye onu istiyor';
+        s.paths = [
+          { id: 'iz', label: 'karısının köyüne giden patikayı izlemek', skill: 'iz', ability: 'sezgi', dc: 13, where: 'disari', hours: 3 },
+          { id: 'sokak', label: 'ebeyi ve komşuları konuşturmak', skill: 'sokak', ability: 'karizma', dc: 13, where: 'baska', hours: 2 },
+          { id: 'ikna', label: 'doğumdan sonra teslim olmaya razı etmek', skill: 'ikna', ability: 'karizma', dc: 14, where: 'disari', hours: 2, deeds: ['merhamet'] },
+          fightPathFor(c, 12, 2),
+        ];
+        s.choice = { prompt: `${who} beşiğin başında; bebeği kucağında, seni görünce donup kaldı.`, options: [{ id: 'getir', label: 'yine de zincire vurup götürmek', deeds: ['soz_tutmak'] }, { id: 'birak', label: 'görmezden gelip ailesiyle bırakmak', deeds: ['merhamet', 'kanun_cignemek'] }] };
+        s.data.outro = { getir: `${who} götürülürken karısının çığlığı köyün sonuna kadar duyuldu.`, birak: `Zindanbaşına ${who}'in izini kaybettiğini söyledin; köyde biri kapına taze ekmek bıraktı.` };
+      },
+    },
+    {
+      id: 'odul_avcilari',
+      apply: (s, c) => {
+        const who = s.data.who ?? 'mahkûm';
+        s.giver = 'bir soylunun kâhyası';
+        s.event = `${who} kaçalı üç gün oldu; başına konan ödül yüzünden iki ödül avcısı da peşinde`;
+        s.obstacle = `ödül avcıları ${who}'i ölü getirmeyi daha kolay buluyor; onlardan önce yetişmek gerek`;
+        s.paths = [
+          { id: 'iz', label: 'ödül avcılarının izini sürüp önlerine geçmek', skill: 'iz', ability: 'sezgi', dc: 14, where: 'disari', hours: 4 },
+          { id: 'yalan', label: 'ödül avcılarını yanlış yöne yollamak', skill: 'yalan', ability: 'karizma', dc: 13, where: 'disari', hours: 1, deeds: ['yalan'] },
+          { id: 'gizlilik', label: 'gece kamplarını geçip kaçağa ulaşmak', skill: 'gizlilik', ability: 'ceviklik', dc: 14, where: 'disari', hours: 3 },
+          fightPathFor(c, 13, 2),
+        ];
+        s.choice = { prompt: `${who} bir kayanın dibinde, yaralı; ödül avcılarının sesleri yaklaşıyor.`, options: [{ id: 'getir', label: 'sağ olarak kâhyaya teslim etmek', deeds: ['soz_tutmak'] }, { id: 'birak', label: 'nehre kadar götürüp bir salla göndermek', deeds: ['merhamet', 'kanun_cignemek'] }] };
+        s.data.outro = { getir: `${who}'i sağ teslim ettin; ödül avcıları eli boş dönünce adını kara listeye yazdılar.`, birak: `${who} salın üstünde el salladı; ödül avcıları günlerce boşuna aradı.` };
+      },
+    },
+  ],
+  takipten_kurtul: [
+    {
+      id: 'mektup',
+      apply: (s) => {
+        const who = s.data.who ?? 'tanık';
+        s.giver = 'bir lonca kâtibi';
+        s.event = `${who} bir soylunun hesap defterinden kopardığı sayfaları taşıyor; defterin sahibi adamlarını salmış`;
+        s.obstacle = 'takipçiler atlı; ama sayfalar ıslanırsa ya da kaybolursa her şey boşa gider';
+        s.paths = [
+          { id: 'gizlilik', label: 'gündüz saklanıp gece yol almak', skill: 'gizlilik', ability: 'ceviklik', dc: 14, where: 'disari', hours: 5 },
+          { id: 'iz', label: 'atlıların izinden yollarını tahmin etmek', skill: 'iz', ability: 'sezgi', dc: 13, where: 'disari', hours: 3 },
+          { id: 'sokak', label: 'bir kervana karışıp göz önünde saklanmak', skill: 'sokak', ability: 'karizma', dc: 14, where: 'disari', hours: 4 },
+        ];
+        s.data.outro = { basari: `${who} sayfaları yargıca uzattığında ellerinin titremesi ancak durdu.` };
+      },
+    },
+    {
+      id: 'cocuk_tanik',
+      apply: (s, c) => {
+        const who = s.data.who ?? 'tanık';
+        s.event = `${who} küçük kardeşiyle birlikte bir cinayete tanık oldu; ikisi de korkudan konuşamıyor, peşlerinde iki kiralık adam var`;
+        s.obstacle = 'yanında küçük bir çocukla hızlı gidemezsin; çocuk ağlarsa yeriniz belli olur';
+        s.paths = [
+          { id: 'gizlilik', label: 'çocuğu sakinleştirip sessizce ilerlemek', skill: 'gizlilik', ability: 'ceviklik', dc: 14, where: 'disari', hours: 4 },
+          { id: 'hayvan', label: 'bir köylüden eşek alıp çocuğu taşımak', skill: 'hayvan', ability: 'sezgi', dc: 12, where: 'disari', hours: 3 },
+          { id: 'yon', label: 'kısa ama zorlu sırt yolunu seçmek', skill: 'yon', ability: 'sezgi', dc: 14, where: 'disari', hours: 3 },
+          fightPathFor(c, 13, 2),
+        ];
+        s.data.outro = { basari: `Kapıdan girdiğinizde ${who}'in kardeşi ilk kez güldü ve sana bir çakıl taşı hediye etti.` };
+      },
+    },
+  ],
+  kacak_avci: [
+    {
+      id: 'kurk_tuccari',
+      apply: (s) => {
+        s.event = 'pazarda mevsimi olmadığı halde taze kürkler satılıyor; ormanda yavrulu dişiler ölü bulunuyor';
+        s.obstacle = 'avcılar yalnızca araç; asıl para kürk tüccarının kesesinde';
+        s.paths = [
+          { id: 'sokak', label: 'kürklerin kimden geldiğini pazarda izlemek', skill: 'sokak', ability: 'sezgi', dc: 13, where: 'her yer', hours: 3 },
+          { id: 'iz', label: 'derilerin yüzüldüğü kampı bulmak', skill: 'iz', ability: 'sezgi', dc: 14, where: 'disari', hours: 4 },
+          { id: 'pazarlik', label: 'alıcı kılığında tüccarla pazarlığa oturmak', skill: 'pazarlik', ability: 'karizma', dc: 14, where: 'her yer', hours: 2, deeds: ['yalan'] },
+        ];
+        s.choice = { prompt: 'Kürk tüccarı ve kiraladığı iki avcı elinde.', options: [{ id: 'teslim', label: 'hepsini muhafızlara teslim etmek', deeds: ['soz_tutmak'] }, { id: 'birak', label: 'avcıları bırakıp yalnızca tüccarı ihbar etmek', deeds: ['merhamet'] }] };
+        s.data.outro = { teslim: 'Tüccarın deposundan çıkan kürkler meydanda yakıldı.', birak: 'Avcılar sana teşekkür edip kuzeye gitti; tüccarın dükkânı mühürlendi.' };
+      },
+    },
+    {
+      id: 'zehirli_yem',
+      apply: (s) => {
+        s.event = 'su başlarında zehirli yem bulunuyor; geyiklerle birlikte köpekler ve bir çocuk da hastalandı';
+        s.obstacle = 'zehir kokusuz; yemi kimin bıraktığını gören yok';
+        s.paths = [
+          { id: 'otlar', label: 'zehrin hangi bitkiden yapıldığını bulmak', skill: 'otlar', ability: 'zeka', dc: 13, where: 'disari', hours: 2 },
+          { id: 'iz', label: 'yemi bırakanın izini sürmek', skill: 'iz', ability: 'sezgi', dc: 14, where: 'disari', hours: 4 },
+          { id: 'gizlilik', label: 'su başında gece beklemek', skill: 'gizlilik', ability: 'ceviklik', dc: 14, where: 'disari', hours: 5 },
+        ];
+        s.choice = { prompt: 'Zehri bırakan elinde; yanında zehir torbaları var.', options: [{ id: 'teslim', label: 'muhafızlara teslim etmek', deeds: ['soz_tutmak'] }, { id: 'birak', label: 'zehirleri yakıp onu kovmak', deeds: ['merhamet'] }] };
+        s.data.outro = { basari: 'Su başları temizlendi; hasta çocuk da iyileşiyor.' };
+      },
+    },
+  ],
+  iz_birakmadan: [
+    {
+      id: 'esir_sayimi',
+      apply: (s) => {
+        s.event = s.event.replace('ne hazırladığı bilinmiyor', 'yanında esir tuttuğu söyleniyor; kaç kişi oldukları bilinmeden kurtarma planlanamaz');
+        s.target = 'kampa fark edilmeden yaklaşıp esirlerin sayısını ve tutuldukları yeri öğrenmek';
+        s.paths = [
+          { id: 'gizlilik', label: 'çalılıklardan sürünerek ağıllara bakmak', skill: 'gizlilik', ability: 'ceviklik', dc: 15, where: 'disari', hours: 4 },
+          { id: 'iz', label: 'esirlerin su taşıdığı patikayı bulmak', skill: 'iz', ability: 'sezgi', dc: 14, where: 'disari', hours: 3 },
+          { id: 'hayvan', label: 'kampın köpeklerini rüzgâr altından atlatmak', skill: 'hayvan', ability: 'sezgi', dc: 14, where: 'disari', hours: 3 },
+        ];
+        s.data.outro = { basari: 'Esirlerin sayısı ve yeri artık biliniyor; kurtarma için muhafızlar plan yapmaya başladı.' };
+      },
+    },
+    {
+      id: 'sef_toplantisi',
+      apply: (s) => {
+        s.event = s.event.replace('ne hazırladığı bilinmiyor', 'başka kamplardan elçiler aldığı görülmüş; bir şeyler planlıyorlar');
+        s.target = 'şeflerin toplantısına yaklaşıp ne konuştuklarını duymak';
+        s.obstacle = 'toplantı ateşinin çevresi aydınlık; goblinlerin kırık sözlerini anlamak için çok yaklaşmak gerekiyor';
+        s.paths = [
+          { id: 'gizlilik', label: 'ateşin gölgesinde bir kayanın ardına sızmak', skill: 'gizlilik', ability: 'ceviklik', dc: 16, where: 'disari', hours: 3 },
+          { id: 'iz', label: 'elçilerin geldiği yönleri izlerden okumak', skill: 'iz', ability: 'sezgi', dc: 13, where: 'disari', hours: 3 },
+          { id: 'gozdagi', label: 'yakalanan bir goblini korkutup konuşturmak', skill: 'gozdagi', ability: 'karizma', dc: 14, where: 'disari', hours: 2 },
+        ];
+        s.data.outro = { basari: 'Şeflerin bir baskın için güç birleştirdiğini öğrendin; muhafızlar surlara nöbetçi ekledi.' };
+      },
+    },
+  ],
+  kurt_belasi: [
+    {
+      id: 'yarali_lider',
+      apply: (s) => {
+        s.event = s.event + '; çobanlar sürünün başında topallayan, oklanmış bir dişi kurt gördüklerini söylüyor';
+        s.obstacle = 'yaralı lider avlanamadığı için sürü kolay lokmaya, ağıllara yöneldi';
+        s.paths = [
+          { id: 'iz', label: 'kanlı izden ini bulmak', skill: 'iz', ability: 'sezgi', dc: 12, where: 'disari', hours: 3 },
+          { id: 'hayvan', label: 'yaralı dişiye yaklaşıp oku çıkarmak', skill: 'hayvan', ability: 'sezgi', dc: 15, where: 'disari', hours: 3, deeds: ['merhamet'] },
+          { id: 'tuzak', label: 'ağılın çevresine tuzak kurmak', skill: 'tuzak', ability: 'zeka', dc: 13, where: 'disari', hours: 4 },
+        ];
+        s.data.outro = { basari: 'Sürü ağıllardan uzaklaştı; çobanlar bir süre sonra ormanda iyileşmiş bir dişi kurdun uluduğunu duydu.' };
+      },
+    },
+  ],
+};
+
+/** Yeni serüvene oyuncunun en az gördüğü sürümü giydirir */
+function flavorSaga(c: PlayerCharacter, s: Saga) {
+  const list = SAGA_FLAVORS[s.kind];
+  if (!list?.length) return;
+  const p = prog(c) as ReturnType<typeof prog> & { sagaSeen?: Record<string, string[]> };
+  const seenAll = (p.sagaSeen ??= {});
+  const seen = seenAll[s.kind] ?? [];
+  const opts = ['temel', ...list.map((f) => f.id)];
+  const unseen = opts.filter((o) => !seen.includes(o));
+  const pickId = unseen.length ? unseen[rollDie(unseen.length) - 1] : [...opts].sort((a, b) => seen.indexOf(a) - seen.indexOf(b))[0];
+  seenAll[s.kind] = [...seen.filter((x) => x !== pickId), pickId];
+  if (pickId === 'temel') return;
+  list.find((f) => f.id === pickId)!.apply(s, c);
+  s.data.flavor = pickId;
+}
 
 const GENERATORS: Gen[] = [genGoblins, genPlague, genConvoy, genLegend, genWolves, genInfiltrate, genPoachers, genPrisoner, genShakeOff, genLetter];
 
@@ -514,14 +732,28 @@ export function stepSagas(c: PlayerCharacter, economy: WorldEconomyState, now: n
         s.status = 'basarisiz';
         applyOutcome(c, economy, s, 'rakip', now);
         if (was === 'aktif') notes.push(`SERÜVEN: ${s.rival.name} partisi "${s.title}" işini senden önce bitirdi; ödülü onlar aldı.`);
+        notes.push(...fireClose(c, economy, s, 'rakip', now));
         continue;
       }
+    }
+    // Bitmiş ama teslim edilmemiş iş: 7 gün içinde teslim edilmezse haber başka yoldan ulaşır, ödül verilmez
+    if (s.status === 'teslim' && s.kind !== 'hikaye') {
+      s.data.deliverBy ??= now + 7 * DAY;
+      if (s.data.deliverBy <= now) {
+        s.status = 'bitti';
+        applyOutcome(c, economy, s, 'basari', now);
+        shiftReputation(economy, s.sid, 1);
+        notes.push(`SERÜVEN: "${s.title}" işini bitirmiştin ama ${getSettlementName(s.sid)} yerleşimine dönüp haber vermedin; haber başka yoldan ulaştı, ödül verilmedi.`);
+        notes.push(...fireClose(c, economy, s, 'basari', now));
+      }
+      continue;
     }
     if (s.expiresAt <= now && s.status !== 'teslim') {
       const was = s.status;
       s.status = 'basarisiz';
       applyOutcome(c, economy, s, 'kayip', now);
-      if (was !== 'teklif') notes.push(`SERÜVEN: "${s.title}" için vakit doldu; iş yarım kaldı.`);
+      if (was !== 'teklif' && s.kind !== 'hikaye') notes.push(`SERÜVEN: "${s.title}" için vakit doldu; iş yarım kaldı.`);
+      notes.push(...fireClose(c, economy, s, 'kayip', now));
     }
   }
   // Eski kayıtları budama
@@ -537,6 +769,7 @@ export function stepSagas(c: PlayerCharacter, economy: WorldEconomyState, now: n
     for (const g of GENERATORS) {
       const s = g(c, economy, sid, now);
       if (s && !p.sagas.some((x) => x.status === 'teklif' && x.kind === s.kind && x.sid === sid)) {
+        flavorSaga(c, s);
         p.sagas.push(s);
         break;
       }
@@ -640,6 +873,7 @@ function findSaga(list: Saga[], want: string | undefined): Saga | undefined {
 /** Teklifin görüldüğü yer: hanın, pazarın ya da yönetimin önünde */
 function offerVisible(k: PlayerKnowledge, s: Saga): boolean {
   const lm = getPlace(k);
+  if (s.kind === 'hikaye') return !!s.data.anywhere || k.currentSettlement === s.sid;
   return k.currentSettlement === s.sid && (lm === 'tavern' || lm === 'market' || lm === 'manor' || lm === 'walls' || lm === 'hunters' || lm === 'infirmary' || lm === 'grove');
 }
 
@@ -666,7 +900,11 @@ function sagaFoe(s: Saga): Encounter {
   const foes: Foe[] = [];
   let label = '';
   let kind: Encounter['kind'] = 'beast';
-  if (s.kind === 'efsane_av') {
+  if (s.data.foe) {
+    kind = s.data.foe.kind;
+    label = s.data.foe.label;
+    foes.push(...s.data.foe.foes.map((f) => ({ ...f })));
+  } else if (s.kind === 'efsane_av') {
     foes.push({ name: s.target.replace(/'in.*$/, ''), hp: 40, maxHp: 40, ac: 13, atk: 6, dmg: [2, 6], state: 'ayakta' });
     label = `${s.target} karşında`;
   } else if (s.kind === 'kurt_belasi') {
@@ -699,7 +937,7 @@ export function resolveSagaAction(
     const offers = p.sagas.filter((s) => s.status === 'teklif' && offerVisible(k, s));
     const s = findSaga(offers, want);
     if (!s) return { minutes: 0, text: offers.length ? `SERÜVEN (motor): Hangisi? ${offers.map((x) => `[S${x.id}] ${x.title}`).join('; ')}.` : 'SERÜVEN (motor): Burada sana önerilen bir serüven yok (han, pazar ya da yönetim binasında duyulur).', diceLogs: logs };
-    if (p.sagas.filter((x) => x.status === 'aktif' || x.status === 'karar' || x.status === 'teslim').filter((x) => x.kind !== 'sifa_arayisi' && x.kind !== 'ustalik_sinavi').length >= 3) {
+    if (s.kind !== 'hikaye' && p.sagas.filter((x) => x.status === 'aktif' || x.status === 'karar').filter((x) => x.kind !== 'sifa_arayisi' && x.kind !== 'ustalik_sinavi' && x.kind !== 'hikaye').length >= 3) {
       return { minutes: 0, text: 'SERÜVEN (motor): Zaten üç serüvenin var; önce birini bitir ya da bırak.', diceLogs: logs };
     }
     if (s.data.literacy && skillLevel(c, 'okuma') < 1) return { minutes: 1, text: 'SERÜVEN (motor): Bu iş için okuma yazma bilmek gerekiyor.', diceLogs: logs };
@@ -730,8 +968,9 @@ export function resolveSagaAction(
     s.status = 'basarisiz';
     applyOutcome(c, economy, s, 'kayip', now);
     if (s.kind === 'ustalik_sinavi' && s.data.skill) delete p.trials[s.data.skill];
+    const closeNotes = fireClose(c, economy, s, 'kayip', now);
     progressChanged();
-    return { minutes: 1, text: `SERÜVEN (motor): "${s.title}" işini bıraktın.`, diceLogs: logs };
+    return { minutes: 1, text: `SERÜVEN (motor): "${s.title}" işini bıraktın. ${closeNotes.join(' ')}`.trim(), diceLogs: logs };
   }
 
   if (op === 'sorgula') {
@@ -755,6 +994,7 @@ export function resolveSagaAction(
     if (!opt) return { minutes: 0, text: `SERÜVEN (motor): Seçenekler: ${s.choice.options.map((o) => `${o.id} = ${o.label}`).join('; ')}.`, diceLogs: logs };
     s.choice.picked = opt.id;
     s.status = s.kind === 'sifa_arayisi' || s.kind === 'ustalik_sinavi' ? 'bitti' : 'teslim';
+    if (s.kind === 'hikaye') return { minutes: 10, text: `HİKÂYE (motor): Kararını verdin: ${opt.label}. ${completeSaga(c, economy, k, s, now)}`, diceLogs: logs, deeds: opt.deeds };
     const lieNote = s.lie && !s.lie.revealed && opt.deeds.includes('soz_tutmak') ? ` (Bilmeden: ${s.lie.truth}. Gerçek ileride ortaya çıkabilir.)` : '';
     return {
       minutes: 10,
@@ -816,6 +1056,9 @@ export function resolveSagaAction(
     else if (s.choice) {
       s.status = 'karar';
       lines.push(`Sona geldin. ${s.choice.prompt}${s.lie && s.lie.revealed ? ` (Gerçek: ${s.lie.truth}.)` : ''} Karar senin: ${s.choice.options.map((o) => `${o.id} = ${o.label}`).join('; ')} ("seruven" islem "karar").`);
+    } else if (s.kind === 'hikaye') {
+      s.status = 'teslim';
+      lines.push(completeSaga(c, economy, k, s, now));
     } else {
       s.status = 'teslim';
       lines.push(`İş tamam; ${getSettlementName(s.sid)} yerleşimine dönüp haber ver ("seruven" teslim).`);
@@ -836,6 +1079,7 @@ export function sagaCombatResult(c: PlayerCharacter, sagaId: number, won: boolea
     return `SERÜVEN: "${s.title}": hedef artık elinde. ${s.choice.prompt} Karar senin: ${s.choice.options.map((o) => `${o.id} = ${o.label}`).join('; ')} ("seruven" islem "karar").`;
   }
   s.status = 'teslim';
+  if (s.kind === 'hikaye') return `HİKÂYE: "${s.title}" için dövüşü kazandın.`;
   return `SERÜVEN: "${s.title}" için dövüşü kazandın; ${getSettlementName(s.sid)} yerleşimine dönüp haber ver ("seruven" teslim).`;
 }
 
@@ -847,6 +1091,11 @@ function rewardText(s: Saga): string {
   if (s.reward.secret) parts.push('bir sır');
   if (s.reward.companionTrust) parts.push('dostluk');
   return parts.join(', ') || 'ün';
+}
+
+/** Hikâye adımı bittiğinde (dövüş sonrası gibi) yönetmen kapatır */
+export function finishSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerKnowledge, s: Saga, now: number): string {
+  return completeSaga(c, economy, k, s, now);
 }
 
 function completeSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerKnowledge, s: Saga, now: number): string {
@@ -874,6 +1123,8 @@ function completeSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerK
   const sold = s.choice?.picked === 'sat';
   const money = sold ? Math.round(s.reward.money * 1.5) : s.reward.money;
   c.money += money;
+  const outro = s.data.outro?.[s.choice?.picked ?? 'basari'] ?? s.data.outro?.basari;
+  if (outro) out.push(outro);
   if (money) out.push(`Ödülün: ${formatMoney(money)}${sold ? ' (sırrı satarak)' : ''}.`);
   applyOutcome(c, economy, s, 'basari', now).forEach((n) => out.push(n));
   for (const [f, d] of s.reward.faction ?? []) {
@@ -919,6 +1170,7 @@ function completeSaga(c: PlayerCharacter, economy: WorldEconomyState, k: PlayerK
   });
   if (t) out.push(`UNVAN: Halk sana artık "${t.label}" diyor.`);
   out.push(...gainXp(c, 60 + Math.round(s.reward.money / 6), 'serüven'));
+  out.push(...fireClose(c, economy, s, 'basari', now));
   progressChanged();
   return `"${s.title}" bitti. ${out.filter(Boolean).join(' ')}`;
 }
@@ -930,17 +1182,20 @@ export function describeSagas(c: PlayerCharacter, k: PlayerKnowledge, now: numbe
   const p = c.prog;
   if (!p) return [];
   const lines: string[] = [];
-  const offers = p.sagas.filter((s) => s.status === 'teklif' && offerVisible(k, s)).slice(0, 2);
+  const offers = p.sagas.filter((s) => s.kind !== 'hikaye' && s.status === 'teklif' && offerVisible(k, s)).slice(0, 2);
   if (offers.length) {
     lines.push('BURADA KONUŞULAN SERÜVENLER ("seruven" islem "kabul", id "S<no>"):');
     for (const s of offers) lines.push(`- [S${s.id}] ${s.title} (${s.giver}): ${s.event}. Hedef: ${s.target}. Ödül: ${rewardText(s)}.${s.data.literacy ? ' Okuma bilmek gerekir.' : ''}`);
   }
-  const mine = p.sagas.filter((s) => s.status === 'aktif' || s.status === 'karar' || s.status === 'teslim');
+  const mine = p.sagas.filter((s) => s.kind !== 'hikaye' && (s.status === 'aktif' || s.status === 'karar' || s.status === 'teslim'));
   if (mine.length) {
     lines.push('SERÜVENLERİN ("seruven": islem "yol" + yol kimliği ile emek ver, "sorgula" ile gerçeği araştır, "karar", "teslim", "birak"):');
-    for (const s of mine) {
-      const st = s.status === 'karar' ? `KARAR BEKLİYOR: ${s.choice?.options.map((o) => `${o.id} = ${o.label}`).join(' / ')}` : s.status === 'teslim' ? `bitti, ${getSettlementName(s.sid)} yerleşiminde teslim et` : `ilerleme ${s.progress}/${s.need}; yollar: ${s.paths.map((x) => `${x.id} (${SKILLS[x.skill].label}, ${x.where === 'disari' ? 'arazide' : x.where === 'burada' ? getSettlementName(s.sid) : x.where === 'baska' ? (s.data.dest ? getSettlementName(s.data.dest) : 'başka yerleşimde') : 'her yerde'})`).join(', ')}`;
-      lines.push(`- [S${s.id}] ${s.title} · ${st} · kalan ${Math.max(0, Math.ceil((s.expiresAt - now) / DAY))} gün${s.rival ? ` · rakip: ${s.rival.name}` : ''}${s.lie?.revealed ? ` · gerçek: ${s.lie.truth}` : ''}.`);
+    // En çok 5 satır: önce karar bekleyenler, sonra süresi azalanlar
+    const shown = [...mine].sort((a, b) => (a.status === 'karar' ? 0 : 1) - (b.status === 'karar' ? 0 : 1) || a.expiresAt - b.expiresAt).slice(0, 5);
+    if (mine.length > shown.length) lines.push(`(Toplam ${mine.length} serüvenin var; en acil ${shown.length} tanesi:)`);
+    for (const s of shown) {
+      const st = s.status === 'karar' ? `KARAR BEKLİYOR: ${s.choice?.options.map((o) => `${o.id} = ${o.label}`).join(' / ')}` : s.status === 'teslim' ? `bitti, ${getSettlementName(s.sid)} yerleşiminde teslim et${s.data.deliverBy ? ` (${Math.max(0, Math.ceil((s.data.deliverBy - now) / DAY))} gün içinde)` : ''}` : `ilerleme ${s.progress}/${s.need}; yollar: ${s.paths.map((x) => `${x.id} (${SKILLS[x.skill].label}, ${x.where === 'disari' ? 'arazide' : x.where === 'burada' ? getSettlementName(s.sid) : x.where === 'baska' ? (s.data.dest ? getSettlementName(s.data.dest) : 'başka yerleşimde') : 'her yerde'})`).join(', ')}`;
+      lines.push(`- [S${s.id}] ${s.title} · ${st}${s.status === 'teslim' ? '' : ` · kalan ${Math.max(0, Math.ceil((s.expiresAt - now) / DAY))} gün`}${s.rival ? ` · rakip: ${s.rival.name}` : ''}${s.lie?.revealed ? ` · gerçek: ${s.lie.truth}` : ''}.`);
     }
   }
   return lines;

@@ -1,3 +1,4 @@
+import { START_YEAR_YS } from './lore';
 import { formatMoney, formatMoneyCompact } from './currency';
 import { MINUTES_PER_DAY, SeasonId, getGameCalendar } from './gameTime';
 import {
@@ -316,7 +317,7 @@ function roundToHalfGold(copper: number): number {
 
 function formatGuildTimestamp(minutes: number): string {
   const cal = getGameCalendar(minutes);
-  return `${cal.year}. Yıl · ${cal.day}. Gün · ${cal.formattedTime}`;
+  return `${START_YEAR_YS + cal.year} Y.S. · ${cal.day}. Gün · ${cal.formattedTime}`;
 }
 
 function pushGuildLog(

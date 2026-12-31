@@ -78,11 +78,9 @@ export function signsFor(a: Approach, max = 3): string[] {
     .map((s) => fill(s.text, a));
 }
 
-/** Yürüyüşte yeni fark edilen işaretler (her biri bir kez bildirilir) */
-const notedBy = new WeakMap<PlayerKnowledge, Set<string>>();
+/** Yürüyüşte yeni fark edilen işaretler (her biri bir kez bildirilir; kayda yazılır) */
 export function newSigns(k: PlayerKnowledge, a: Approach): { text: string; stop: boolean }[] {
-  const noted = notedBy.get(k) ?? new Set<string>();
-  notedBy.set(k, noted);
+  const noted = (k.notedSigns ??= new Set<string>());
   const out: { text: string; stop: boolean }[] = [];
   for (const s of [...a.prof.signs].sort((x, y) => y.maxKm - x.maxKm)) {
     const key = `${a.sid}:${s.maxKm}`;
@@ -99,6 +97,13 @@ export function approachPatrolMult(a: Approach | null): number {
 }
 
 let lastLocalAt = -Infinity;
+/** Kayıt için (JSON -Infinity tutamaz: null) */
+export function getLastLocalAt(): number | null {
+  return Number.isFinite(lastLocalAt) ? lastLocalAt : null;
+}
+export function setLastLocalAt(v: number | null | undefined) {
+  lastLocalAt = v ?? -Infinity;
+}
 
 /** Bu adımda yalnız bir yerliyle karşılaşılıyor mu; karşılaşılıyorsa kim */
 export function rollLocal(a: Approach | null, minutes: number, stepMin: number): ApproachLocal | null {
@@ -106,14 +111,17 @@ export function rollLocal(a: Approach | null, minutes: number, stepMin: number):
   const night = getGameCalendar(minutes).phase === 'night';
   const pct = a.prof.localsPerHour * a.p * (night ? 0.25 : 1) * (stepMin / 60);
   if (rollDie(1000) > Math.round(pct * 10)) return null;
+  // Gece ormanda ot ya da yemiş toplanmaz; yalnızca avcı ve gözcüler dolaşır
+  const pool = night ? a.prof.locals.filter((l) => /avci|gozcu|tuzakci/.test(l.id)) : a.prof.locals;
+  if (!pool.length) return null;
   lastLocalAt = minutes;
-  const total = a.prof.locals.reduce((s, l) => s + l.weight, 0);
+  const total = pool.reduce((s, l) => s + l.weight, 0);
   let r = rollDie(total);
-  for (const l of a.prof.locals) {
+  for (const l of pool) {
     r -= l.weight;
     if (r <= 0) return l;
   }
-  return a.prof.locals[0];
+  return pool[0];
 }
 
 /** DURUM satırı: karakterin fark edebildiği yaklaşma işaretleri */

@@ -61,8 +61,7 @@ export type SfxKind =
   | 'eat'
   | 'search_rustle'
   | 'dice'
-  | 'door_place'
-  | 'map_fold';
+  | 'door_place';
 
 export interface SoundSettings {
   muted: boolean;
@@ -109,9 +108,7 @@ class ProceduralSoundEngine {
   private masterGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
-  private reverbNode: ConvolverNode | null = null;
   private ambientWetGain: GainNode | null = null;
-  private sfxWetGain: GainNode | null = null;
 
   // Özel akustik gürültü tamponları (stereo)
   private whiteBuf: AudioBuffer | null = null;
@@ -219,9 +216,7 @@ class ProceduralSoundEngine {
       this.masterGain = master;
       this.ambientGain = ambient;
       this.sfxGain = sfx;
-      this.reverbNode = reverb;
       this.ambientWetGain = ambWet;
-      this.sfxWetGain = sfxWet;
 
       this.whiteBuf = this.buildStereoNoise(ctx, 4, 'white');
       this.pinkBuf = this.buildStereoNoise(ctx, 5, 'pink');
@@ -1087,11 +1082,6 @@ class ProceduralSoundEngine {
         this.playFootstep('cobble', { volume: 0.4 });
         window.setTimeout(() => this.playFootstep('wood', { volume: 0.36 }), 210);
         this.playWoodGroan(t + 0.18, 0.18, 195, 0.2 * k, 0);
-        break;
-      }
-      case 'map_fold': {
-        // Kalın parşömen harita açılışı
-        this.playSweptNoise(t, 0.14, 1250, 2900, 0.85, 0.26 * k, { buf: this.whiteBuf, pan: 0 });
         break;
       }
     }

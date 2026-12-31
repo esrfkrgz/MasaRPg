@@ -1,3 +1,4 @@
+import { sharesPlayerName } from './playerName';
 import type { SettlementId } from './economySimulation';
 import type { AdventurerParty, GuildRank, GuildSystemState } from './guildSimulation';
 import { formatMoneyCompact } from './currency';
@@ -148,7 +149,7 @@ const s = (
 
 export const STARTING_ROSTERS: Record<string, MemberSeed[]> = {
   'c-1': [
-    s('adv-gerrit', 'Gerrit Ashford', 'insan', false, 'Kılıççı', 'ön saf', 22, ['cesur', 'sinirli'], 34, 'altinova', 'Demirci çırağıyken kılıcı örse tercih etti; kavgaya ilk o atılır.'),
+    s('adv-gerrit', 'Gerrit Stonebrook', 'insan', false, 'Kılıççı', 'ön saf', 22, ['cesur', 'sinirli'], 34, 'altinova', 'Demirci çırağıyken kılıcı örse tercih etti; kavgaya ilk o atılır.'),
     s('adv-bryn', 'Bryn Talloway', 'insan', true, 'Mızrakçı', 'mızrak', 20, ['sadık', 'temkinli'], 30, 'basakbuku', 'Başakbükü tarlalarında büyüdü; mızrağı yaba gibi sağlam tutar.'),
     s('adv-tobin', 'Tobin Kestrel', 'insan', false, 'Okçu', 'okçu', 24, ['açgözlü', 'temkinli'], 36, 'sogutcay', 'Söğütçay kıyısında ördek avlayarak nişancı oldu; her ilanın ücretini ilk o sorar.'),
     s('adv-ilse', 'Ilse Brandt', 'insan', true, 'Çırak Şifacı', 'şifacı', 19, ['merhametli', 'temkinli'], 28, 'altinova', 'Şifahanede bir yıl çıraklık etti; sargı bezini kılıçtan iyi tanır.'),
@@ -397,7 +398,7 @@ function generateRecruit(guild: GuildSystemState, now: number, rand: () => numbe
   for (let i = 0; i < 30 && !name; i++) {
     const given = (female ? pools.f : pools.m)[Math.floor(rand() * (female ? pools.f.length : pools.m.length))];
     const cand = `${given} ${pools.s[Math.floor(rand() * pools.s.length)]}`;
-    if (!taken.has(cand)) name = cand;
+    if (!taken.has(cand) && !sharesPlayerName(cand)) name = cand;
   }
   if (!name) name = `${(female ? pools.f : pools.m)[0]} ${pools.s[0]} ${guild.nextMemberSeq ?? 1}`;
   const roleRow = wantKind ? ROLE_TABLE.find((x) => x.kind === wantKind) ?? ROLE_TABLE[0] : ROLE_TABLE[Math.floor(rand() * ROLE_TABLE.length)];

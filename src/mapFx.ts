@@ -264,10 +264,6 @@ export function drawWildlifeAnimals(
 
 const CITY_POS = new Map(WALLED_CITIES.map((c) => [c.id, { x: c.hitArea.cx, y: c.hitArea.cy, r: Math.min(c.hitArea.rx, c.hitArea.ry) }]));
 
-export function settlementMapPos(id: string): { x: number; y: number; r: number } | undefined {
-  return CITY_POS.get(id);
-}
-
 // ---------------------------------------------------------------------------
 // Gezginler
 // ---------------------------------------------------------------------------

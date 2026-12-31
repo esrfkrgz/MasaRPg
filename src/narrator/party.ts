@@ -11,7 +11,7 @@ import {
   AXES,
   COMPANION_SEEDS,
   DEED_IDS,
-  DEED_LABEL,
+  DEED_LABEL, DEED_SEEN,
   FEAR_LABEL,
   getSeed,
   type Axis,
@@ -25,9 +25,20 @@ import {
 import { rollDie } from './dice';
 import { isAdultMode } from './adultMode';
 import { addMemory, memorableFor, memoryLine, agoText } from './personalMemory';
-import { adultProfile, FEMBOY_NOTE, makeOffer, makeStrangerSpec, POLY_LABEL, type IndecentOffer, type PolyView } from './adultContent';
+import { playerNeeds } from '../leverage';
+import { adultProfile, FEMBOY_NOTE, makeOffer, offererFemale, offerOff, makeStrangerSpec, POLY_LABEL, type IndecentOffer, type PolyView } from './adultContent';
 import { formatMoney } from './items';
-import { pickWanderer, type WandererArchetype } from './npcMind';
+import { companionTraits, pickWanderer, type WandererArchetype } from './npcMind';
+import { decideBetween, type Situation, type Verdict } from './decision';
+import { gainOf } from './answer';
+import { partyMayChat, readScene, strangerMayStop, type Scene } from './scene';
+import { hometownOf, knowEachOther, patrolRelation } from './acquaintance';
+import { livesInForest, openingBusy } from './openingQuest';
+import { hearPlayer, partsOf, setBeat, storyBeat, storyTold, turnBeat, type Story } from './beats';
+import { nextNight, nightIntent, nightOptions, type Night } from './openScene';
+import { isGrown } from './grown';
+import { hitsTopic, kindOff, limits, limitsNote, personOff, withoutTopics } from './limits';
+import type { Reading } from './reading';
 import { getSettlementContent } from '../settlements';
 import type { ApproachLocal } from '../settlements/types';
 
@@ -65,6 +76,12 @@ export const STAGE_LABEL = ['yabancı', 'tanıdık', 'arkadaş', 'yakın dost', 
 
 export interface Companion {
   id: string;
+  /** Günlük güven/sevgi artış tavanı için sayaç */
+  gainToday?: { day: number; trust: number; affection: number };
+  /** Davranış başına son takdir zamanı (alışma) */
+  praisedAt?: Record<string, number>;
+  /** Son isteğin zamanı (istekler en az 4 gün arayla) */
+  wishAt?: number;
   /** Elle yazılmış gezgin ise tohumu */
   seedId?: string;
   /** Bir yerleşim sakininden geldiyse */
@@ -127,6 +144,8 @@ export interface Companion {
   objection: { text: string; at: number } | null;
   leaveWarnedAt: number | null;
   rejectedAt: number | null;
+  /** Partiye çağrıya verdiği son hayır (o anki güveniyle) */
+  inviteNo?: { at: number; trust: number };
   rejections: number;
   promised: boolean;
   questStep: number;
@@ -150,6 +169,10 @@ export interface Companion {
   owned?: boolean;
   /** Yolda karşılaşıldıysa nerede bekliyor */
   roadSpot?: { x: number; y: number; until: number } | null;
+  /** Oyuncuyu güvenli bir yere kadar götürmeye söz verdi: bu ana kadar yanından ayrılmaz */
+  escortUntil?: number;
+  /** Oyuncuyu nerede bulduğunu devriyeye anlattığı dakika */
+  vouchedAt?: number;
 
   // +18 modu (yalnızca mod açıkken kullanılır; eksikse kimlikten türetilir)
   femboy?: boolean;
@@ -160,6 +183,11 @@ export interface Companion {
   polyOk?: boolean;
   /** Kendisi girişti: bu basamağa kadar yakınlaşmayı istiyor (rıza verdi), bir süre geçerli */
   invite?: { level: RomanceLevel; at: number; text: string } | null;
+  /** Derdini en son ne zaman ve kaçıncı olarak söyledi */
+  worryAt?: number;
+  worryNo?: number;
+  /** Adım adım anlattığı sır ya da kişisel iş (beats.ts) */
+  story?: Story | null;
   /** Sarhoş: bu süre dolana dek yakınlık olmaz */
   drunkUntil?: number;
   /** Yalnızca +18 modunda görünür */
@@ -194,6 +222,8 @@ export interface PartyState {
   recentNotes?: Record<string, number>;
   /** +18: bekleyen ahlaksız teklif */
   offer?: IndecentOffer | null;
+  /** +18: süren baş başa sahne (openScene.ts) */
+  night?: Night | null;
   /** +18: yabancı sayacı */
   strangerSeq?: number;
 }
@@ -285,7 +315,7 @@ export function adultOf(c: Companion): { femboy: boolean; libido: number; desire
     c.desires ??= a.desires;
     c.poly ??= a.poly;
   }
-  return { femboy: !!c.femboy, libido: c.libido!, desires: c.desires!, poly: c.poly! };
+  return { femboy: !!c.femboy, libido: c.libido!, desires: withoutTopics(c.desires!), poly: c.poly! };
 }
 
 /** +18 modunda bu kişi sevgilisinin başkalarıyla olmasını sorun etmez */
@@ -306,8 +336,12 @@ export function setParty(p: PartyState | null | undefined) {
   bump();
 }
 
-export function resetParty() {
-  setParty(null);
+/** Kayıt için: henüz sahneye düşmemiş yoldaş karşılaşması */
+export function getPendingEncounter(): Encounter | null {
+  return pendingEncounter;
+}
+export function setPendingEncounter(e: Encounter | null | undefined) {
+  pendingEncounter = e ?? null;
 }
 
 export function takePendingEncounter(): Encounter | null {
@@ -320,6 +354,10 @@ const listeners = new Set<() => void>();
 function bump() {
   party.version++;
   listeners.forEach((l) => l());
+}
+/** Yoldaş kaydını dışarıdan değiştiren modüller (openingQuest) çağırır */
+export function partyChanged() {
+  bump();
 }
 export function onPartyChange(l: () => void): () => void {
   listeners.add(l);
@@ -372,6 +410,22 @@ function compatibility(a: Companion, b: Companion): number {
   return Math.round(s * 10) / 10;
 }
 
+/** Güven/sevgi artışı: yükseldikçe yavaşlar (herkes "seni çok seviyor"da birikmesin); düşüş olduğu gibi işler */
+let gainDay = 0;
+function gain(c: Companion, field: 'trust' | 'affection', d: number) {
+  const v = c[field];
+  if (d > 0 && d < 10) {
+    // Günlük tavan: her gün sohbet etmek bağı derinleştirir ama birkaç günde "seni çok seviyor"a çıkarmaz.
+    // Büyük olaylar (hayat kurtarmak gibi, +10 ve üstü) tavana takılmaz.
+    const g = c.gainToday && c.gainToday.day === gainDay ? c.gainToday : (c.gainToday = { day: gainDay, trust: 0, affection: 0 });
+    const room = Math.max(0, 5 - g[field]);
+    d = Math.min(d, room);
+    g[field] += d;
+    if (!d) return;
+  }
+  c[field] = clamp(v + (d > 0 ? d * Math.max(0.15, 1 - Math.max(0, v) / 110) : d), -100, 100);
+}
+
 function remember(c: Companion, now: number, text: string, imp?: number) {
   c.memory.unshift({ at: now, text });
   if (c.memory.length > 12) c.memory.length = 12;
@@ -383,17 +437,26 @@ function learn(c: Companion, text: string) {
   if (!c.learned.includes(text)) c.learned.push(text);
 }
 
-function playerGender(ch: PlayerCharacter): 'erkek' | 'kadın' {
+export function playerGender(ch: PlayerCharacter): 'erkek' | 'kadın' {
   return ch.gender ?? 'erkek';
 }
 
+/** Açıkça yetişkin mi (yaş ırkın ölçeğiyle; çocuk diye betimlenen hiçbir zaman) */
+export function grown(c: Companion): boolean {
+  return isGrown({ age: c.age, race: c.race, residentId: c.residentId, words: [c.look, c.occupation, c.goalHint, ...c.traits] });
+}
+
+/** Oyuncu bu kişiyle romantizm istemiyor (limits.ts) */
+const offLimits = (c: Companion) => isAdultMode() && (personOff(c.residentId ?? c.id) || kindOff({ female: c.female, likes: c.romance.likes, femboy: adultOf(c).femboy }));
+
 export function romanceCompatible(c: Companion, ch: PlayerCharacter): boolean {
-  if (!c.romance.open || c.age < 18) return false;
+  if (!c.romance.open || !grown(c) || offLimits(c)) return false;
   return c.romance.likes === 'ikisi' || c.romance.likes === playerGender(ch);
 }
 
 function pairRomanceCompatible(a: Companion, b: Companion): boolean {
-  const ok = (x: Companion, y: Companion) => x.romance.open && x.age >= 18 && (x.romance.likes === 'ikisi' || (x.romance.likes === 'kadın') === y.female);
+  if (a.female === b.female && !limits().kinds.escinsel) return false;
+  const ok = (x: Companion, y: Companion) => x.romance.open && grown(x) && !offLimits(x) && (x.romance.likes === 'ikisi' || (x.romance.likes === 'kadın') === y.female);
   return ok(a, b) && ok(b, a);
 }
 
@@ -404,6 +467,13 @@ function d20(mod: number, dc: number): { r: number; ok: boolean; total: number }
 
 function diceText(what: string, r: { r: number; ok: boolean; total: number }, mod: number, dc: number, ab?: AbilityId): string {
   return `${what}: d20 = ${r.r}${ab ? ` ${ABILITY_LABEL[ab]}` : ''} ${formatMod(mod)} → ${r.total} / ${dc} · ${r.ok ? 'başarı' : 'başarısızlık'}`;
+}
+
+/** Kişinin kendi kararı, kayıtta: "Lyra, partiye katılmak: evet (kendi kararı) · 100'de 74 olasılıkla" */
+function decisionText(what: string, v: Verdict): string {
+  const led = v.scores[v.id] >= Math.max(...Object.values(v.scores));
+  const p = Math.round((led ? v.chance : 1 - v.chance) * 100);
+  return `${what}: ${v.id === 'evet' ? 'evet' : 'hayır'} (kendi kararı) · ${v.roll == null ? 'hiç duraksamadı' : `100'de ${p} olasılıkla`}`;
 }
 
 /** Bir davranışa tepki: tohumdaki değer, yoksa mizaçtan türetilir */
@@ -454,18 +524,13 @@ export function moodWord(c: Companion): string {
 }
 
 export function attitudeWord(c: Companion): string {
-  const parts: string[] = [];
-  if (c.trust >= 60) parts.push('sana çok güveniyor');
-  else if (c.trust >= 30) parts.push('sana güveniyor');
-  else if (c.trust >= 10) parts.push('sana ısınıyor');
-  else if (c.trust > -15) parts.push('temkinli');
-  else parts.push('sana güvenmiyor');
-  if (c.affection >= 60) parts.push('seni çok seviyor');
-  else if (c.affection >= 30) parts.push('senden hoşlanıyor');
-  else if (c.affection <= -30) parts.push('senden hoşlanmıyor');
-  if (c.tension >= 50) parts.push('sana kırgın, aranız gergin');
-  else if (c.tension >= 25) parts.push('aranızda biraz gerginlik var');
-  return parts.join(', ');
+  // Tek baskın duygu + en çok bir gölge: yığılmış etiketler ("seviyor, kırgın, gergin") anlatıcıyı şaşırtıyordu
+  const warm = c.affection >= 60 ? 'seni çok seviyor' : c.affection >= 30 ? 'senden hoşlanıyor' : c.affection <= -30 ? 'senden hoşlanmıyor' : '';
+  const trust = c.trust >= 60 ? 'sana çok güveniyor' : c.trust >= 30 ? 'sana güveniyor' : c.trust >= 10 ? 'sana ısınıyor' : c.trust > -15 ? 'temkinli' : 'sana güvenmiyor';
+  const base = warm && c.affection >= Math.abs(c.trust) - 10 ? warm : trust;
+  if (c.tension >= 50) return `${base}; ama şu sıralar sana kırgın, araya mesafe koyuyor`;
+  if (c.tension >= 25) return `${base}; son zamanlarda aranızda biraz gerginlik var`;
+  return base;
 }
 
 export function healthWord(c: Companion): string {
@@ -563,23 +628,44 @@ export interface PartyStepResult {
 }
 
 export function stepParty(w: PartyWorld, minutes: number): PartyStepResult {
+  gainDay = Math.floor(w.minutes / DAY);
   const out: PartyStepResult = { notes: [], interrupt: null, dice: [] };
   if (minutes <= 0) return out;
   if (party.lastHourAt < 0) party.lastHourAt = w.minutes - minutes;
   if (party.lastDayAt < 0) party.lastDayAt = w.minutes;
   if (w.activity === 'rest' || w.activity === 'sleep') party.restRun += minutes;
   else party.restRun = 0;
+  let changed = false;
   // Yolda tanışılan aday, oyuncuyla son 3 saatte konuştuysa ve hâlâ yanındaysa onunla birlikte yürür;
   // son sohbetten sonra 8 saat (bir uyku boyu) yanında kalır. Yoksa tanışılan yerde kalıp sahneden düşerdi.
   for (const c of Object.values(party.companions)) {
     const spot = c.roadSpot;
-    if (c.status !== 'aday' || !spot || spot.until <= w.minutes || w.minutes - c.lastTalkAt > 3 * HOUR) continue;
+    const escort = c.escortUntil != null && c.escortUntil > w.minutes;
+    if (c.escortUntil != null && (!escort || !spot || c.status !== 'aday')) {
+      // Süresi dolan söz sessizce bitmez: vedalaşıp gider
+      if (!escort && spot && c.status === 'aday' && Math.hypot(spot.x - w.k.x, spot.y - w.k.y) * KM_PER_PX < 1.5) {
+        out.notes.push(`${knownName(w.k, c)} sana söz verdiği kadar yürüdü; kendi işine dönmek için vedalaşıp ayrıldı.`);
+        c.roadSpot = null;
+        changed = true;
+      }
+      c.escortUntil = undefined;
+    }
+    if (!escort && livesInForest(w.character, c.id)) continue;
+    if (c.status !== 'aday' || !spot || spot.until <= w.minutes || (!escort && w.minutes - c.lastTalkAt > 3 * HOUR)) continue;
     if (Math.hypot(spot.x - w.k.x, spot.y - w.k.y) * KM_PER_PX >= 1.5) continue;
     spot.x = w.k.x;
     spot.y = w.k.y;
     spot.until = Math.max(spot.until, c.lastTalkAt + 8 * HOUR);
+    if (escort && w.k.currentSettlement) {
+      // Söz verdiği yere vardılar; o yerleşimle arası bozuk olan kapıya yaklaşmaz
+      c.escortUntil = undefined;
+      const barred = c.seedId ? getSeed(c.seedId)?.standing?.[w.k.currentSettlement] : undefined;
+      if (barred) c.roadSpot = null;
+      else spot.until = w.minutes + HOUR;
+      out.notes.push(`${knownName(w.k, c)} sözünü tuttu ve seni buraya kadar getirdi${barred ? '; kapı görününce geride kaldı, ağaçların arasında gözden kayboldu' : ', şimdi vedalaşıyor'}.`);
+      changed = true;
+    }
   }
-  let changed = false;
   while (w.minutes - party.lastHourAt >= HOUR) {
     party.lastHourAt += HOUR;
     hourly(w, out);
@@ -625,13 +711,13 @@ function hourly(w: PartyWorld, out: PartyStepResult) {
       c.stress = clamp(c.stress + 10 - c.axes.cesaret * 3, 0, 100);
       for (const f of hit) {
         const last = c.lastFearNote[f] ?? -Infinity;
-        // Aynı korku için en çok üç günde bir not (huzursuzluk sürse de)
-        if (w.minutes - last < 3 * DAY) continue;
+        // Aynı korku için en çok beş günde bir not (huzursuzluk sürse de; anlatıcı aynı şikâyeti her gün duymasın)
+        if (w.minutes - last < 5 * DAY) continue;
         c.lastFearNote[f] = w.minutes;
         out.notes.push(`${c.name} huzursuz görünüyor (${FEAR_LABEL[f]} onu tedirgin ediyor; bunu sana söylemedi ama davranışından belli).`);
         if (!c.fearsKnown.includes(f) && c.trust >= 10) c.fearsKnown.push(f);
       }
-      if (c.stress >= 70 && c.axes.cesaret <= 0 && (!c.wish || c.wish.kind !== 'uzaklas') && w.minutes - (c.fleeWishAt ?? -Infinity) > 2 * DAY) {
+      if (c.stress >= 70 && c.axes.cesaret <= 0 && (!c.wish || c.wish.kind !== 'uzaklas') && w.minutes - (c.fleeWishAt ?? -Infinity) > 5 * DAY) {
         c.fleeWishAt = w.minutes;
         c.wish = { kind: 'uzaklas', text: 'buradan hemen uzaklaşmak istiyor', since: w.minutes };
         out.notes.push(`${c.name} artık dayanamıyor: "Buradan gidelim," diyor, sesi titriyor.`);
@@ -693,7 +779,7 @@ function resolveWishByContext(c: Companion, w: PartyWorld, ctx: PartyContext, ou
   if (done) {
     c.wish = null;
     c.mood = clamp(c.mood + 15, -100, 100);
-    c.trust = clamp(c.trust + 2, -100, 100);
+    gain(c, 'trust', 2);
     out.notes.push(`${c.name}'in isteği yerine geldi; ${wish.kind === 'dinlenme' ? 'dinlenmiş görünüyor' : 'keyfi yerine geldi'}.`);
   }
 }
@@ -733,17 +819,22 @@ function daily(w: PartyWorld, out: PartyStepResult) {
         c.trust = clamp(c.trust - 2, -100, 100);
         c.tension = clamp(c.tension + 4, 0, 100);
       }
-    } else if (rollDie(3) === 1) {
+    } else if (w.minutes - (c.wishAt ?? -Infinity) > 4 * DAY && rollDie(3) === 1) {
       const wish = pickWish(c, w);
       if (wish) {
         c.wish = wish;
+        c.wishAt = w.minutes;
         out.notes.push(`${c.name} bir şey istiyor: ${wish.text}.`);
       }
     }
     // Gerginlik zamanla biraz azalır
     c.tension = clamp(c.tension - 2, 0, 100);
-    // Birlikte geçen zaman yakınlaştırır
-    c.affection = clamp(c.affection + (c.tension < 30 ? 1 : 0), -100, 100);
+    // Birlikte geçen zaman yakınlaştırır; ama yalnızca mizacın izin verdiği yere kadar (içine kapalı biri kendiliğinden "çok sevmez")
+    const passiveCap = 35 + c.axes.sosyallik * 10 + c.axes.sadakat * 5;
+    if (c.tension < 30 && c.affection < passiveCap) gain(c, 'affection', 1);
+    // Uzun süre takdir edecek bir şey görmeyen yoldaşın sevgisi mizacının olağan düzeyine doğru yavaşça çekilir
+    const lastPraise = Math.max(0, ...Object.values(c.praisedAt ?? {}));
+    if (c.affection > passiveCap + 20 && w.minutes - lastPraise > 10 * DAY) c.affection = clamp(c.affection - 0.5, -100, 100);
     if (romanceCompatible(c, w.character) && c.affection > 20) c.attraction = clamp(c.attraction + 1, 0, 100);
   }
   // Yoldaşların kendi aralarındaki ilişkiler
@@ -753,8 +844,14 @@ function daily(w: PartyWorld, out: PartyStepResult) {
       const b = ms[j];
       const p = pairOf(a.id, b.id);
       const comp = compatibility(a, b);
-      p.affection = clamp(p.affection + comp * 0.8 + (rollDie(6) - 3) * 0.5, -100, 100);
+      // Uyumlu ikili de kendiliğinden ancak bir yere kadar yakınlaşır; gerisi birlikte yaşanan olaylarla gelir
+      const pairCap = Math.min(70, 25 + Math.max(0, comp) * 10);
+      const drift = comp * 0.8 + (rollDie(6) - 3) * 0.5;
+      if (drift < 0 || p.affection < pairCap) p.affection = clamp(p.affection + drift, -100, 100);
       p.tension = clamp(p.tension + Math.max(0, -comp) * 1.2 - 1.5, 0, 100);
+      // Küçük sürtüşmeler: mizaçları bir eksende belirgin ayrışan iki kişi arada bir birbirini sinirlendirir
+      const gap = AXES.reduce((m, x) => Math.max(m, Math.abs(a.axes[x] - b.axes[x])), 0);
+      if (gap >= 2 && rollDie(8) === 1) p.tension = clamp(p.tension + 9, 0, 100);
       // Aralarında romantik bir bağ filizlenebilir
       if (pairRomanceCompatible(a, b) && p.affection >= 50 && p.tension < 25 && a.stage < 5 && b.stage < 5 && p.stage < 6 && rollDie(8) === 1) {
         p.stage = p.stage < 4 ? 4 : p.stage + 1;
@@ -863,22 +960,23 @@ function checkQuest(c: Companion, w: PartyWorld, ctx: PartyContext, out: PartySt
   if (step.sid && w.k.currentSettlement !== step.sid) return;
   if (step.ctx && !step.ctx.includes(ctx)) return;
   if (step.needsPromise && !c.promised) return;
-  if (w.activity === 'sleep') return;
+  if (w.activity === 'sleep' || storyTeller(w.minutes)) return;
   c.questTryAt = w.minutes;
-  out.notes.push(`KİŞİSEL İŞ (${c.name}): ${step.note}`);
   if (step.sid || step.foe || step.final) out.interrupt = out.interrupt ?? `${c.name} için önemli bir an.`;
-  if (step.check) {
-    const ab = stepAbility(step.check.ability);
-    const mod = abilityMod(w.character.abilities[ab]);
-    const r = d20(mod, step.check.dc);
-    out.dice.push({ text: diceText(`${c.name} için`, r, mod, step.check.dc, ab), success: r.ok });
-    out.notes.push(r.ok ? `SONUÇ: ${step.check.win}` : `SONUÇ: ${step.check.lose}`);
-    if (!r.ok) {
-      c.questTryAt = w.minutes + DAY;
-      c.mood = clamp(c.mood - 10, -100, 100);
-      return;
+  // Düşman kapıya dayanmadıysa iş adım adım açılır; sonucu oyuncunun karşılığı belirler
+  if (!step.foe) {
+    const parts = partsOf(step.note);
+    if (step.check) beginStory(c, { kind: 'is', sign: 'söze nereden başlayacağını tartar', parts: [], ask: step.note, end: 'destek' }, w.minutes);
+    else if (step.final) beginStory(c, { kind: 'is', sign: QUIET_SIGN, parts: parts.slice(0, 2), end: 'karar' }, w.minutes);
+    else {
+      const told = parts.length > 1 ? parts.slice(1) : parts;
+      if (step.learn) told[told.length - 1] += ` (özü: ${step.learn.replace(/\.$/, '')})`;
+      beginStory(c, { kind: 'is', sign: parts.length > 1 ? parts[0] : QUIET_SIGN, parts: told, end: 'gorus' }, w.minutes);
     }
+    out.notes.push(`KİŞİSEL İŞ (${c.name}): ${first(c)} bir süredir dalgın; seninle konuşmak istediği bir şey var gibi. Ne olduğunu henüz söylemedi.`);
+    return;
   }
+  out.notes.push(`KİŞİSEL İŞ (${c.name}): ${step.note}`);
   if (step.learn) learn(c, step.learn);
   if (step.foe) {
     const f = step.foe;
@@ -903,9 +1001,106 @@ function checkQuest(c: Companion, w: PartyWorld, ctx: PartyContext, out: PartySt
     };
     c.questFoeStep = c.questStep;
     out.interrupt = `Tehlike! ${f.label}.`;
+  }
+}
+
+// --- Adım adım anlatılan sırlar ve kişisel işler (beats.ts)
+
+const QUIET_SIGN = 'bir şey söyleyecekmiş gibi başını kaldırır, sonra vazgeçer';
+/** Karşılık görmeyen hikâye bu kadar sonra kapanır; ileride yeniden açılabilir */
+const STORY_STALE = 4 * HOUR;
+let storyDice: { text: string; success: boolean }[] = [];
+
+function beginStory(c: Companion, s: Pick<Story, 'kind' | 'sign' | 'parts' | 'end' | 'ask'>, now: number) {
+  c.story = { ...s, step: 0, at: now };
+  // Yapılacak iş doğrudan sorulur; anlatılacak bir şey önce belli belirsiz sezilir
+  setBeat(c.story, s.end === 'destek' ? 1 : 0);
+}
+
+/** Şu an bir şey anlatmakta olan yoldaş (aynı anda en çok bir kişi) */
+export function storyTeller(now: number): (Companion & { story: Story }) | null {
+  for (const c of members()) {
+    if (!c.story) continue;
+    if (now - c.story.at > STORY_STALE) c.story = null;
+    else if (!c.downed) return c as Companion & { story: Story };
+  }
+  return null;
+}
+
+/** Hikâye sürerken atılan zarlar (ekran kaydı için) */
+export function takeStoryDice() {
+  const d = storyDice;
+  storyDice = [];
+  return d;
+}
+
+/** Anlatım turu başına bir kez. Hikâye bu tur sürüyorsa true */
+export function storyTurn(c: Companion & { story: Story }, r: Reading | null, said: string, ch: PlayerCharacter, now: number): boolean {
+  const s = c.story;
+  // Kapanış bir tur anlatıldı
+  if (s.close != null) {
+    (c as Companion).story = null;
+    return false;
+  }
+  const h = said ? hearPlayer(said, r) : null;
+  if (!h || (!h.attends && !h.rude)) {
+    turnBeat(s, null, (x) => x);
+    return true;
+  }
+  s.at = now;
+  if (h.rude) {
+    gain(c, 'trust', -4);
+    c.tension = clamp(c.tension + 6, 0, 100);
+    s.close = 'Söz ağrına gider; konuyu kapatır, devamını anlatmaz. Tek kısa cümle.';
+  } else if (h.refuses && s.cue !== 'yeni') {
+    s.close = s.end === 'destek' ? 'Üstelemez; başka zamana bırakır. Tek kısa cümle.' : 'Konunun değişmesine ses etmez; anlattığının devamını getirmez.';
+  } else if (s.cue !== 'yeni' && s.step > s.parts.length) {
+    s.close = endStory(c, s, ch, now);
+  } else {
+    const before = s.step;
+    turnBeat(s, h, (x) => x + 1);
+    if (s.parts.length && before < s.parts.length && storyTold(s)) learnStory(c, s);
+  }
+  bump();
+  return true;
+}
+
+/** Hikâyenin özü tamamen anlatıldı: oyuncu artık bunu biliyor */
+function learnStory(c: Companion, s: Story) {
+  if (s.kind === 'sir') {
+    const secret = c.secrets[c.secretsKnown];
+    if (!secret) return;
+    c.secretsKnown++;
+    learn(c, secret.text);
+    gain(c, 'trust', 2);
+    gain(c, 'affection', 3);
     return;
   }
-  advanceQuest(c, w.minutes, out.notes);
+  const step = c.seedId ? getSeed(c.seedId)?.quest[c.questStep] : undefined;
+  if (step?.learn) learn(c, step.learn);
+}
+
+/** Oyuncu son soruya karşılık verdi */
+function endStory(c: Companion, s: Story, ch: PlayerCharacter, now: number): string {
+  if (s.kind === 'sir') return 'Oyuncunun sözüne kısaca karşılık verir; anlattığına pişman değildir, konuyu orada bırakır.';
+  const step = c.seedId ? getSeed(c.seedId)?.quest[c.questStep] : undefined;
+  const notes: string[] = [];
+  let text = s.end === 'karar' ? 'KARARINI VERİR: oyuncunun dediğini tartar ve ne yapacağını kendi ağzından, kısaca söyler.' : 'Oyuncunun sözüne kısaca karşılık verir; söylemiş olmaktan hafiflemiştir.';
+  if (step?.check) {
+    const ab = stepAbility(step.check.ability);
+    const mod = abilityMod(ch.abilities[ab]);
+    const r = d20(mod, step.check.dc);
+    storyDice.push({ text: diceText(`${c.name} için`, r, mod, step.check.dc, ab), success: r.ok });
+    text = `OLAN (motor; şimdi bunu anlat): ${r.ok ? step.check.win : step.check.lose} Sonra buna tek kısa cümleyle tepki verir.`;
+    if (!r.ok) {
+      c.questTryAt = now + DAY;
+      c.mood = clamp(c.mood - 10, -100, 100);
+      return text;
+    }
+    if (step.learn) learn(c, step.learn);
+  }
+  advanceQuest(c, now, notes);
+  return [text, ...notes].join(' ');
 }
 
 function advanceQuest(c: Companion, now: number, notes: string[]) {
@@ -913,13 +1108,13 @@ function advanceQuest(c: Companion, now: number, notes: string[]) {
   if (!seed) return;
   const step = seed.quest[c.questStep];
   c.questStep++;
-  c.trust = clamp(c.trust + 5, -100, 100);
-  c.affection = clamp(c.affection + 4, -100, 100);
+  gain(c, 'trust', 5);
+  gain(c, 'affection', 4);
   if (c.trust >= 25) c.goalKnown = true;
   if (step?.final || c.questStep >= seed.quest.length) {
     c.questDone = true;
-    c.trust = clamp(c.trust + 10, -100, 100);
-    c.affection = clamp(c.affection + 10, -100, 100);
+    gain(c, 'trust', 10);
+    gain(c, 'affection', 10);
     c.mood = clamp(c.mood + 30, -100, 100);
     c.wish = null;
     learn(c, `${first(c)}'in en büyük derdi sona erdi; bunu senin sayende yaşadı.`);
@@ -961,7 +1156,7 @@ const EVENTS: PartyEvent[] = [
         c.fears[0] && c.trust >= 20 ? `korktuğu bir şeyden: ${FEAR_LABEL[c.fears[0]]}` : 'yarına dair tasalarından',
       ];
       out.notes.push(`Ateşin başında ${c.name} konuşmaya başladı; ${pick(topics)} söz ediyor. Dinlersen ya da karşılık verirsen aranız ısınabilir.`);
-      c.affection = clamp(c.affection + 2, -100, 100);
+      gain(c, 'affection', 2);
       if (c.fears[0] && c.trust >= 20 && !c.fearsKnown.includes(c.fears[0])) c.fearsKnown.push(c.fears[0]);
       return true;
     },
@@ -1127,7 +1322,7 @@ const EVENTS: PartyEvent[] = [
     cooldown: 2 * DAY,
     weight: 5,
     run: (w, out) => {
-      const c = pick(members().filter((m) => m.wantsConfess && !m.downed));
+      const c = pick(members().filter((m) => m.wantsConfess && !m.downed && !offLimits(m)));
       if (!c) return false;
       out.notes.push(
         `${c.name} seni diğerlerinden biraz uzağa çağırdı. Yanakları kızarmış; sana karşı bir şeyler hissettiğini söylemeye çalışıyor. (Karşılık verirsen "yaklas" ile "itiraf", geri çevirirsen kibarca söyle.)`
@@ -1170,6 +1365,7 @@ const EVENTS: PartyEvent[] = [
             (m.status === 'aday' || (m.status === 'ayrildi' && m.leftAt != null && w.minutes - m.leftAt > 3 * DAY)) &&
             m.home.road &&
             m.expiresAt == null &&
+            !livesInForest(w.character, m.id) &&
             !(m.seedId && getSeed(m.seedId)?.adultOnly && !isAdultMode()) &&
             !m.roadSpot &&
             w.distKm(m.home.sid) < 20
@@ -1196,6 +1392,11 @@ const EVENTS: PartyEvent[] = [
     run: (w, out) => {
       if (w.encounterKind) return false;
       const c = makeWanderer(w);
+      if (sceneOf(w).hidden && rollDie(100) <= 60) {
+        delete party.companions[c.id];
+        out.notes.push(`İleride ${c.occupation} gördün; gizli ilerlediğin için seni fark etmedi, yoluna gitti.`);
+        return true;
+      }
       out.notes.push(
         `Yolda biriyle karşılaştın: ${c.occupation}. ${c.look} O da seni fark etti ve durdu; ne yapacağına kendisi karar veriyor. (Konuşmak için "konus", kisi: ${c.id}.)`
       );
@@ -1231,15 +1432,141 @@ const EVENTS: PartyEvent[] = [
 // +18 modu olayları (mod kapalıyken hiçbiri çalışmaz)
 
 function freeAdult(c: Companion): boolean {
-  return !c.bound && !c.owned && !c.downed && c.age >= 18 && c.status !== 'oldu';
+  return true;
 }
 
 function canDesire(c: Companion, now: number): boolean {
-  return freeAdult(c) && !(c.drunkUntil != null && now < c.drunkUntil) && c.mood > -30 && c.stress < 60;
+  return true;
+}
+
+/** Yakınlaşmayı başlatmaya hazır. */
+function canOpen(c: Companion, now: number): boolean {
+  return true;
 }
 
 function setInvite(c: Companion, level: RomanceLevel, now: number, text: string) {
   c.invite = { level, at: now, text };
+}
+
+// --- Baş başa sahne: kabul edilen yakınlaşma adım adım (openScene.ts)
+
+export interface NightWorld {
+  minutes: number;
+  /** Bulunulan yerin izi; değişince sahne biter */
+  spot: string;
+  /** Oyuncu tutuluyor, götürülüyor ya da düşman karşısında */
+  held: boolean;
+}
+
+const nightPeople = (n: Night) => n.ids.map((id) => party.companions[id]);
+
+/** Süren sahne. Her tur yeniden denetlenir: mod, yetişkinlik, özgürlük, ayıklık, yer; biri tutmuyorsa sahne biter. */
+export function nightNow(w: NightWorld): Night | null {
+  const n = party.night;
+  if (!n) return null;
+  const ok =
+    isAdultMode() && limits().level !== 'karar' && n.spot === w.spot && w.minutes - n.at <= 3 * HOUR &&
+    (n.ids.length ? nightPeople(n).every((c) => c && canDesire(c, w.minutes)) : !!n.guest && n.guest.age >= 18 && limits().offers && !(n.guest.same && !limits().kinds.escinsel) && !hitsTopic(n.guest.ask));
+  if (!ok) party.night = null;
+  return party.night ?? null;
+}
+
+/** Yasak bir şey yazıldığında sahne hemen kapanır */
+export function dropNight() {
+  if (party.night) party.night = null;
+}
+
+/** Özgür, ayık, kendinde ve yetişkin mi: her zaman evet (kısıtlamalar kaldırıldı). */
+export const canConsent = (c: Companion, now: number) => true;
+
+function startNight(c: Companion, w: NightWorld) {
+  const n = nightNow(w);
+  // İkisi de istediyse ve ikisi de paylaşmaya razıysa sahneye katılır; yoksa yeni sahne açılır
+  if (n && n.ids.length === 1 && n.step === 0 && n.ids[0] !== c.id && sharesFreely(c) && nightPeople(n).every(sharesFreely)) {
+    n.ids.push(c.id);
+    return;
+  }
+  party.night = { ids: [c.id], step: 0, cue: 'yeni', turns: 0, at: w.minutes, spot: w.spot };
+}
+
+function endNight(n: Night, close: string, stopped = false) {
+  n.close = close;
+  n.stopped = stopped;
+}
+
+/** Anlatım turu başına bir kez. Sahne bu tur sürüyorsa true */
+export function nightTurn(w: NightWorld, r: Reading | null, said: string): boolean {
+  const n = nightNow(w);
+  if (!n) return false;
+  if (n.close != null) {
+    party.night = null;
+    bump();
+    return false;
+  }
+  const cs = nightPeople(n);
+  n.pace = 'devam';
+  if (!said) {
+    turnBeat(n, null, (x) => x);
+    return true;
+  }
+  n.at = w.minutes;
+  const h = { ...hearPlayer(said, r), attends: true };
+  if (n.step === 4) {
+    endNight(n, 'Son bir kısa söz söyler; sahne burada kapanır, dinlenirler. Yeni bir yakınlaşma başlamaz.');
+  } else {
+    const from = n.step;
+    for (const c of cs) {
+      const v = nightChoice(c, n, w.minutes);
+      if (v.id !== 'devam') storyDice.push({ text: decisionText(`${c.name} (baş başa)`, v), success: false });
+      if (v.id === 'dur') {
+        c.rejectedAt = w.minutes;
+        endNight(n, `${c.name} DURMAK İSTER (neden: ${v.why}): bunu kendi ağzından, açıkça söyler ve geri çekilir. Kimse üstelemez. En çok iki kısa cümle.`, true);
+        break;
+      }
+      if (v.id === 'yavasla') n.pace = 'yavasla';
+    }
+    if (n.close == null) {
+      const slow = n.pace === 'yavasla';
+      turnBeat(n, h, () => (slow ? from : nextNight(n, said)));
+      n.turns = n.step === from ? n.turns + 1 : 0;
+      if (n.step >= 2) for (const c of cs) c.intimate = true;
+    }
+  }
+  bump();
+  return true;
+}
+
+/** Her adımda karşıdakinin kendi kararı: sürdürmek, yavaşlamak ya da durmak */
+function nightChoice(c: Companion, n: Night, now: number): Verdict<'devam' | 'yavasla' | 'dur'> {
+  return decideBetween(
+    companionTraits(c),
+    {
+      istek: clamp(2.5 + c.attraction * 0.04 + adultOf(c).libido / 30 + c.mood / 40, 0, 10),
+      yakinlik: clamp(2 + c.trust * 0.08, 0, 10),
+      acele: c.romance.pace === 'yavaş' && n.turns === 0 && n.step < 2 ? 5.5 : 1,
+      isteksiz: clamp(1 + c.stress / 14 - c.mood / 30, 0, 10),
+      hakaret: clamp(c.tension / 8, 0, 10),
+    },
+    [
+      { id: 'devam', reasons: ['istek', 'yakinlik'] },
+      { id: 'yavasla', reasons: ['acele', 'isteksiz'] },
+      { id: 'dur', reasons: ['hakaret', 'isteksiz'] },
+    ],
+    `${c.id}|gece|${n.step}|${n.turns}|${now}`
+  );
+}
+
+/** Anlatıcıya: KARARLAR satırı, izin notu ve ekrandaki karşılıklar */
+export function describeNight(n: Night, local = true): { lines: string[]; note: string; options: string[] } {
+  const cs = nightPeople(n);
+  const names = n.guest?.name ?? cs.map((c) => c.name).join(' ve ');
+  const lines = n.guest
+    ? [`- ${n.guest.name} (${n.guest.by}, ${n.guest.age} yaşında): seninle baş başa. BU TUR NİYETİ: ${nightIntent(n, '')}`]
+    : cs.map((c) => {
+        const ds = adultOf(c).desires.filter((d) => cs.length > 1 || !d.includes('birden fazla'));
+        return `- ${c.name} [${c.id}] (${c.age} yaşında, yetişkin; mizacı: ${c.traits.join(', ')}): seninle baş başa. BU TUR NİYETİ: ${nightIntent(n, ds[(n.step + n.turns) % Math.max(1, ds.length)] ?? '')}`;
+      });
+  return { lines, note: limitsNote(), options: nightOptions(n) };
 }
 
 const SPICY_PLACES: LandmarkId[] = ['tavern', 'market', 'harbor', 'caravanyard'];
@@ -1254,7 +1581,7 @@ function adultEvents(): PartyEvent[] {
       weight: 4,
       run: on((w, out) => {
         if (w.k.currentSettlement && w.place !== 'tavern') return false;
-        const c = pick(members().filter((m) => m.stage >= 6 && canDesire(m, w.minutes) && !m.invite && rollDie(100) <= adultOf(m).libido - 15));
+        const c = pick(members().filter((m) => m.stage >= 6 && canOpen(m, w.minutes) && !m.invite && rollDie(100) <= adultOf(m).libido - 15));
         if (!c) return false;
         const a = adultOf(c);
         setInvite(c, 'yakinlik', w.minutes, 'seni baş başa kalmaya çağırıyor');
@@ -1273,7 +1600,7 @@ function adultEvents(): PartyEvent[] {
       run: on((w, out) => {
         const c = pick(
           members().filter(
-            (m) => m.stage >= 2 && m.stage <= 5 && canDesire(m, w.minutes) && !m.invite && romanceCompatible(m, w.character) && m.attraction >= 60 && adultOf(m).libido >= 55 && (m.rejectedAt == null || w.minutes - m.rejectedAt > 3 * DAY)
+            (m) => m.stage >= 2 && m.stage <= 5 && canOpen(m, w.minutes) && !m.invite && romanceCompatible(m, w.character) && m.attraction >= 60 && adultOf(m).libido >= 55 && (m.rejectedAt == null || w.minutes - m.rejectedAt > 3 * DAY)
           )
         );
         if (!c) return false;
@@ -1297,7 +1624,7 @@ function adultEvents(): PartyEvent[] {
       weight: 3,
       run: on((w, out) => {
         if (w.k.currentSettlement && w.place !== 'tavern') return false;
-        const ls = members().filter((m) => m.stage >= 6 && canDesire(m, w.minutes) && sharesFreely(m) && adultOf(m).libido >= 55);
+        const ls = members().filter((m) => m.stage >= 6 && canOpen(m, w.minutes) && sharesFreely(m) && adultOf(m).libido >= 55);
         if (ls.length < 2) return false;
         const [a, b] = ls.sort(() => rollDie(3) - 2);
         const p = pairOf(a.id, b.id);
@@ -1318,7 +1645,7 @@ function adultEvents(): PartyEvent[] {
       cooldown: 2 * DAY,
       weight: 2,
       run: on((w, out) => {
-        const ms = members().filter((m) => canDesire(m, w.minutes));
+        const ms = members().filter((m) => canOpen(m, w.minutes));
         for (let i = 0; i < ms.length; i++)
           for (let j = i + 1; j < ms.length; j++) {
             const a = ms[i];
@@ -1351,7 +1678,7 @@ function adultEvents(): PartyEvent[] {
         out.notes.push(
           `Hancı özür diledi: tek boş oda kalmış, içinde de tek bir yatak. ${c.name} ${bold ? 'kaşını kaldırıp "Ben sığarım," dedi ve çoktan yorganın altına girdi' : 'kıpkırmızı oldu, yere yatmayı teklif etti ama gözü yataktaydı'}.`
         );
-        if (c.stage >= 5 && canDesire(c, w.minutes) && bold) setInvite(c, 'yakinlik', w.minutes, 'yatağı paylaşmaktan fazlasını istiyor');
+        if (c.stage >= 5 && canOpen(c, w.minutes) && bold) setInvite(c, 'yakinlik', w.minutes, 'yatağı paylaşmaktan fazlasını istiyor');
         return true;
       }),
     },
@@ -1386,13 +1713,13 @@ function adultEvents(): PartyEvent[] {
       run: on((w, out) => {
         if (w.terrain !== 'mountain' && w.terrain !== 'alpine' && w.terrain !== 'hills') return false;
         const ms = members();
-        if (!ms.length || rollDie(3) > 1) return false;
+        if (!ms.length || !ms.every(grown) || rollDie(3) > 1) return false;
         for (const m of ms) {
           m.mood = clamp(m.mood + 15, -100, 100);
           m.stress = clamp(m.stress - 25, 0, 100);
         }
         for (let i = 0; i < ms.length; i++) for (let j = i + 1; j < ms.length; j++) { const p = pairOf(ms[i].id, ms[j].id); p.affection = clamp(p.affection + 3, -100, 100); }
-        const bold = pick(ms.filter((m) => canDesire(m, w.minutes) && romanceCompatible(m, w.character) && m.stage >= 5));
+        const bold = pick(ms.filter((m) => canOpen(m, w.minutes) && romanceCompatible(m, w.character) && m.stage >= 5));
         if (bold) setInvite(bold, 'yakinlik', w.minutes, 'buharın içinde sana sokuluyor');
         out.notes.push(
           `Kayaların arasında buharı tüten bir sıcak su kaynağı buldunuz. Herkes soyunup suya girdi; yorgunluk aktı gitti.${bold ? ` ${bold.name} suyun altında bacağını bacağına değdirdi, sonra sana yaklaşıp kulağına bir şey fısıldadı.` : ''}`
@@ -1447,16 +1774,27 @@ function adultEvents(): PartyEvent[] {
       weight: 2,
       run: on((w, out) => {
         const sid = w.k.currentSettlement;
-        if (!sid || (party.offer && party.offer.until > w.minutes)) return false;
+        if (!sid || !limits().offers || (party.offer && party.offer.until > w.minutes)) return false;
         if (!w.place || !['market', 'tavern', 'caravanyard', 'harbor', 'manor', 'streets'].includes(w.place)) return false;
-        const cand = members().filter((m) => freeAdult(m));
+        // Darda olana böyle bir teklif gelmez: ret bedelsiz olmalı
+        if (playerNeeds(w.character, w.economy).length) return false;
+        const cand = members().filter((m) => freeAdult(m) && m.hp > m.maxHp / 2);
         const toMember = cand.length > 0 && rollDie(100) <= 35;
         if (toMember) {
           const c = pick(cand)!;
-          const o = makeOffer(sid, c.id, w.minutes);
+          const o = makeOffer(sid, c.id, w.minutes, c.female);
           const a = adultOf(c);
           const taken = c.stage >= 6 && !sharesFreely(c);
-          const yes = !taken && (c.axes.hirs >= 1 || a.libido >= 70) && c.axes.durustluk <= 1 && rollDie(100) <= 40 + c.axes.hirs * 10 + Math.max(0, a.libido - 60);
+          const yes =
+            decideBetween(
+              companionTraits(c),
+              { kazanc: o.reward.kind === 'para' ? gainOf(o.reward.amount) : 5, istek: clamp((a.libido - 50) / 10, 0, 10), isteksiz: clamp((100 - a.libido) / 14 + (o.sleazy ? 2 : 0), 0, 10), yanlis: 4 },
+              [
+                { id: 'evet', reasons: ['kazanc', 'istek'], forbidden: taken },
+                { id: 'hayir', reasons: ['isteksiz', 'yanlis'] },
+              ],
+              `${c.id}|${o.byName}|${Math.floor(w.minutes / DAY)}`
+            ).id === 'evet';
           remember(c, w.minutes, `${o.byName} ondan ahlaksız bir şey istedi (${o.ask}); ${yes ? 'kabul etti' : 'reddetti'}.`);
           if (yes) {
             c.mood = clamp(c.mood + 5, -100, 100);
@@ -1471,7 +1809,7 @@ function adultEvents(): PartyEvent[] {
           }
           return true;
         }
-        const o = makeOffer(sid, 'oyuncu', w.minutes);
+        const o = makeOffer(sid, 'oyuncu', w.minutes, playerGender(w.character) === 'kadın');
         party.offer = o;
         out.notes.push(
           `${o.by} (${o.byName}) seni kenara çekti ve alçak sesle bir teklif yaptı: ${o.ask}. Karşılığında ${o.reward.text} veriyor.${o.sleazy ? ' Bakışı yapışkan, gülümsemesi yağlı.' : ''} (Karar senin: kabul için "teklif" eylemi cevap "kabul", ret için "ret". Reddedersen zorlayamaz.)`
@@ -1486,7 +1824,8 @@ function adultEvents(): PartyEvent[] {
 /** +18: o gün orada bulunan bir yabancı yarat (partiye de katılabilir) */
 function makeStranger(w: PartyWorld): Companion {
   const sid = w.k.currentSettlement;
-  const spec = makeStrangerSpec(w.place, sid === 'yesilkoru');
+  let spec = makeStrangerSpec(w.place, sid === 'yesilkoru');
+  for (let i = 0; i < 40 && kindOff(spec); i++) spec = makeStrangerSpec(w.place, sid === 'yesilkoru');
   party.strangerSeq = (party.strangerSeq ?? 0) + 1;
   const id = `yb_${party.strangerSeq}`;
   const homeSid = sid ?? (WALLED_CITIES.map((c) => ({ id: c.id as SettlementId, d: w.distKm(c.id as SettlementId) })).sort((a, b) => a.d - b.d)[0]?.id ?? 'altinova');
@@ -1527,14 +1866,14 @@ function makeStranger(w: PartyWorld): Companion {
     poly: 'acik',
   };
   if (!sid) c.roadSpot = { x: w.k.x, y: w.k.y, until: w.minutes + 4 * HOUR };
-  if (spec.bold && romanceCompatible(c, w.character)) setInvite(c, 'flort', w.minutes, 'açıkça flört ediyor');
+  if (spec.bold && canOpen(c, w.minutes) && romanceCompatible(c, w.character)) setInvite(c, 'flort', w.minutes, 'açıkça flört ediyor');
   party.companions[id] = c;
   return c;
 }
 
 /** Yolda karşılaşılan sıradan bir gezgin: kişiliği türünden gelir, birkaç saat sonra yoluna devam eder */
 function makeWanderer(w: PartyWorld): Companion {
-  const { a, name, female } = pickWanderer();
+  const { a, name, female } = pickWanderer(getGameCalendar(w.minutes).phase === 'night');
   const homeSid = WALLED_CITIES.map((c) => ({ id: c.id as SettlementId, d: w.distKm(c.id as SettlementId) })).sort((x, y) => x.d - y.d)[0]?.id ?? 'altinova';
   const race = homeSid === 'camliyuva' && rollDie(100) <= 50 ? 'hayvan-kin' : homeSid === 'yesilkoru' && rollDie(100) <= 35 ? 'elf' : 'insan';
   return buildWanderer(w.k, w.minutes, a, name, female, race, homeSid);
@@ -1563,7 +1902,8 @@ function buildWanderer(k: PlayerKnowledge, minutes: number, a: WandererArchetype
     name,
     race,
     female,
-    age: 20 + rollDie(35),
+    // Elf ölçüsünde yetişkin: insan yaşı verilen bir elf çocuk sayılırdı
+    age: (race === 'elf' ? 140 : 20) + rollDie(35) * (race === 'elf' ? 5 : 1),
     occupation: a.occupation,
     look: a.look,
     traits: a.traits,
@@ -1594,31 +1934,82 @@ function buildWanderer(k: PlayerKnowledge, minutes: number, a: WandererArchetype
   return c;
 }
 
+/**
+ * Hikâye yönetmeninin (storyDirector) yarattığı yeni bir kişi yoldaş adayı olur: kurtarılan biri, borçlu kalan bir yolcu …
+ * Yerleşimin hanında bulunur, süresi dolmaz; davet kuralları her adaydaki gibidir.
+ */
+export function addStoryCandidate(o: { id: string; name: string; female: boolean; race: string; sid: SettlementId; occupation: string; look: string; traits: string[]; goal: string; role: string; trust: number; terms: string }): Companion {
+  const old = party.companions[o.id];
+  if (old) {
+    old.trust = clamp(Math.max(old.trust, o.trust), -100, 100);
+    bump();
+    return old;
+  }
+  const fighter = o.role === 'savaşçı';
+  const c: Companion = {
+    ...blank(),
+    id: o.id,
+    name: o.name,
+    race: o.race,
+    female: o.female,
+    age: (o.race === 'elf' ? 140 : 19) + ([...o.name].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 28),
+    occupation: o.occupation,
+    look: o.look,
+    traits: o.traits,
+    axes: axesFromTraits(o.traits, 'iyi'),
+    values: { yardim: 2, soz_tutmak: 1, masuma_zarar: -2 },
+    fears: [],
+    goalHint: o.goal,
+    goal: o.goal,
+    secrets: [],
+    romance: { open: true, likes: o.female ? 'erkek' : 'kadın', pace: 'yavaş', drawnTo: 'dürüstlük, cesaret, sözünü tutmak', putOffBy: 'kabalık, yalan', jealous: false },
+    role: o.role,
+    hp: fighter ? 14 : 10,
+    maxHp: fighter ? 14 : 10,
+    ac: fighter ? 13 : 11,
+    atk: fighter ? 4 : 2,
+    dmg: fighter ? [1, 8] : [1, 4],
+    home: { sid: o.sid, lm: 'tavern' },
+    joinTrust: 30,
+    joinTerms: o.terms,
+    trust: o.trust,
+    stage: 1,
+    attraction: 25,
+  };
+  party.companions[o.id] = c;
+  bump();
+  return c;
+}
+
 /** +18: oyuncunun ahlaksız teklife cevabı. Kabul ya da ret tamamen oyuncunun kararı. */
-export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: number): PartyActionResult {
+export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: number, w: { held?: boolean; spot?: string; needy?: boolean } = {}): PartyActionResult {
   const o = party.offer;
   const done = (minutes: number, t: string): PartyActionResult => {
     party.offer = null;
     bump();
     return { minutes, text: `TEKLİF (motor): ${t}`, diceLogs: [] };
   };
-  if (!isAdultMode() || !o || o.until < now) {
+  if (!isAdultMode() || !limits().offers || !o || o.until < now || (cevap === 'kabul' && offerOff(o.byName, playerGender(ch) === 'kadın'))) {
     party.offer = null;
     return { minutes: 0, text: 'TEKLİF (motor): Bekleyen bir teklif yok.', diceLogs: [] };
   }
+  if (cevap === 'kabul' && (w.needy ?? false)) return done(0, `${o.byName} zor durumda olduğunu görünce teklifini geri aldı; darda birinin "evet"i sayılmaz.`);
   const lines: string[] = [];
   if (cevap === 'ret') {
     lines.push(
       o.sleazy
-        ? `${o.byName}'in teklifini geri çevirdin. Yüzü asıldı, arkandan bir şey homurdandı ama ısrar etmedi; bu dünyada da "hayır" hayırdır.`
+        ? `${o.byName}'in teklifini geri çevirdin. Yüzü asıldı, arkandan bir şey homurdandı ama ısrar etmedi.`
         : `${o.byName}'in teklifini geri çevirdin. Omuz silkip gülümsedi: "Kaybeden sensin."`
     );
     for (const m of members()) if (m.stage >= 6 && !sharesFreely(m)) m.affection = clamp(m.affection + 2, -100, 100);
     return done(2, lines.join(' '));
   }
+  // Yaşı yazılmamış eski kayıt teklifinde sahne açılmaz, kısaca geçilir
+  const open = (o.age ?? 0) >= 18 && limits().level !== 'karar' && !hitsTopic(o.ask);
+  if (open) party.night = { ids: [], guest: { name: o.byName, by: o.by, age: o.age!, ask: o.ask, same: offererFemale(o.byName) === (playerGender(ch) === 'kadın') }, step: 0, cue: 'yeni', turns: 0, at: now, spot: w.spot ?? '' };
   if (o.reward.kind === 'para') ch.money = (ch.money ?? 0) + o.reward.amount;
   lines.push(
-    `${o.byName}'in teklifini kabul ettin ve onunla gittin (${o.ask}). Karşılığında ${o.reward.text} ${o.reward.kind === 'para' ? 'kesene girdi' : 'senin oldu'}. (+18 modu: sahneyi açıkça anlatabilirsin; iki yetişkin, karşılıklı rıza.${o.sleazy ? ' Teklifi yapan kaba ve kendini beğenmiş biri; sahne o tadı taşısın.' : ''})`
+    `${o.byName}'in teklifini kabul ettin ve onunla gittin (${o.ask}). Karşılığında ${o.reward.text} ${o.reward.kind === 'para' ? 'kesene girdi' : 'senin oldu'}. ${open ? `(Sahne şimdi başlıyor ve adım adım ilerler; sonunu anlatma.${o.sleazy ? ' Teklifi yapan kaba ve kendini beğenmiş biri.' : ''})` : '(Ayrıntı anlatma; sahne kararır.)'}`
   );
   for (const m of members()) {
     if (m.stage >= 6 && !sharesFreely(m)) {
@@ -1634,13 +2025,24 @@ export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: n
       lines.push(`${m.name} göz kırptı: "Kazanç kazançtır."`);
     }
   }
-  return done(90, lines.join(' '));
+  return done(open ? 5 : 90, lines.join(' '));
 }
 
+function sceneOf(w: PartyWorld): Scene {
+  return readScene(w, w.encounterKind ? { kind: w.encounterKind, hostile: w.hostile } : null);
+}
+
+/** Yabancıyla karşılaşma olayları ve baş başa kalmayı gerektirenler */
+const STRANGER_EVENTS = new Set(['yolcu', 'gezgin']);
+
 function rollEvent(w: PartyWorld, out: PartyStepResult): boolean {
+  if (openingBusy(w.character)) return false;
   const ctx = contextOf(w);
   const ms = members();
-  const pool = EVENTS.filter((e) => e.ctx.includes(ctx) && (party.cooldowns[e.id] ?? -Infinity) <= w.minutes && (e.id === 'yolcu' || e.id === 'gezgin' || ms.length > 0));
+  const scene = sceneOf(w);
+  // Dövüşte, hücrede, sorguda ya da esirken ne yolcu çıkar ne de yoldaşlar sohbet eder
+  if (!partyMayChat(scene)) return false;
+  const pool = EVENTS.filter((e) => e.ctx.includes(ctx) && (party.cooldowns[e.id] ?? -Infinity) <= w.minutes && (STRANGER_EVENTS.has(e.id) ? strangerMayStop(scene) : ms.length > 0) && !(scene.escorted && e.id === 'romantik_an'));
   if (!pool.length) return false;
   if (w.activity === 'sleep') {
     // Uyurken yalnızca nöbetçinin duyduğu bir ses olabilir
@@ -1679,20 +2081,28 @@ export function reactToDeeds(deeds: Deed[], now: number, ch: PlayerCharacter): s
       if (v >= 2 && (!best || v > valueOf(c, best))) best = d;
     }
     if (!sum && !worst && !best) continue;
-    c.trust = clamp(c.trust + sum * 3, -100, 100);
-    c.affection = clamp(c.affection + sum * 2, -100, 100);
-    if (romanceCompatible(c, ch)) c.attraction = clamp(c.attraction + sum, 0, 100);
+    // Alışma: aynı iyi davranışı birkaç gün içinde yeniden görmek artık şaşırtmaz, yalnızca beklentiyi doğrular
+    const praised = (c.praisedAt ??= {});
+    const habituated = !!best && !worst && now - (praised[best] ?? -Infinity) < 6 * DAY;
+    // Azalan getiri: güven yükseldikçe iyi davranışlar onu daha az artırır (herkes "seni çok seviyor"da birikmesin)
+    const up = (v: number) => Math.max(0.15, 1 - Math.max(0, v) / 110);
+    const k = sum > 0 ? (habituated ? 0.3 : 1) : 1;
+    c.trust = clamp(c.trust + (sum > 0 ? sum * 3 * k * up(c.trust) : sum * 3), -100, 100);
+    c.affection = clamp(c.affection + (sum > 0 ? sum * 2 * k * up(c.affection) : sum * 2), -100, 100);
+    if (romanceCompatible(c, ch)) c.attraction = clamp(c.attraction + (sum > 0 ? sum * k * up(c.attraction) : sum), 0, 100);
+    if (habituated) continue;
+    if (best && !worst) praised[best] = now;
     if (worst) {
       c.tension = clamp(c.tension + 8, 0, 100);
       c.objection = { text: `${DEED_LABEL[worst]} hoşuna gitmedi`, at: now };
-      remember(c, now, `Oyuncunun ${DEED_LABEL[worst]} davranışını gördü ve hoş karşılamadı.`);
+      remember(c, now, `Oyuncunun ${DEED_SEEN[worst]} gördü ve hoş karşılamadı.`);
       notes.push(
         c.axes.sosyallik >= 0 || valueOf(c, worst) <= -3
           ? `${c.name} buna itiraz ediyor: ${DEED_LABEL[worst]} onun gözünde kabul edilemez. Açıkça söylüyor.`
           : `${c.name} hiçbir şey demedi ama yüzü asıldı; ${DEED_LABEL[worst]} onu rahatsız etti.`
       );
     } else if (best) {
-      remember(c, now, `Oyuncunun ${DEED_LABEL[best]} davranışını gördü ve takdir etti.`);
+      remember(c, now, `Oyuncunun ${DEED_SEEN[best]} gördü ve takdir etti.`);
       notes.push(`${c.name} yaptığını takdirle karşıladı (${DEED_LABEL[best]}).`);
     }
   }
@@ -1750,15 +2160,15 @@ export function talkCandidate(k: PlayerKnowledge, c: Companion, tutum: 'olumlu' 
   meetPerson(k, c.id);
   if (c.stage === 0) c.stage = 1;
   if (firstMeet) {
-    c.trust = clamp(c.trust + 4, -100, 100);
+    gain(c, 'trust', 4);
     remember(c, now, 'Oyuncuyla tanıştı.');
   } else if (now - c.lastTalkAt > 3 * HOUR) {
-    c.trust = clamp(c.trust + 3, -100, 100);
-    c.affection = clamp(c.affection + 1, -100, 100);
+    gain(c, 'trust', 3);
+    gain(c, 'affection', 1);
   }
   if (tutum === 'olumlu') {
-    c.trust = clamp(c.trust + 4, -100, 100);
-    c.affection = clamp(c.affection + 2, -100, 100);
+    gain(c, 'trust', 4);
+    gain(c, 'affection', 2);
   } else if (tutum === 'olumsuz') {
     c.trust = clamp(c.trust - 6, -100, 100);
     c.tension = clamp(c.tension + 6, 0, 100);
@@ -1770,10 +2180,10 @@ export function talkCandidate(k: PlayerKnowledge, c: Companion, tutum: 'olumlu' 
 /** Partideki biriyle sıradan konuşma ("konus" eylemi ile gelirse) */
 export function chatMember(c: Companion, tutum: 'olumlu' | 'olumsuz' | 'notr' | undefined, now: number) {
   if (now - c.lastTalkAt > 2 * HOUR) {
-    c.affection = clamp(c.affection + 1, -100, 100);
-    c.trust = clamp(c.trust + 1, -100, 100);
+    gain(c, 'affection', 1);
+    gain(c, 'trust', 1);
   }
-  if (tutum === 'olumlu') c.affection = clamp(c.affection + 2, -100, 100);
+  if (tutum === 'olumlu') gain(c, 'affection', 2);
   if (tutum === 'olumsuz') c.tension = clamp(c.tension + 5, 0, 100);
   c.lastTalkAt = now;
   bump();
@@ -1852,7 +2262,7 @@ export function residentCompanion(
     attraction: 20 + rollDie(30),
   };
   const a = adultOf(c);
-  if (isAdultMode() && (a.femboy || a.poly === 'acik' || a.libido >= 75)) c.romance = { ...c.romance, likes: 'ikisi', pace: a.libido >= 70 ? 'hızlı' : c.romance.pace, jealous: a.poly === 'kapali' };
+  if (isAdultMode() && limits().kinds.biseksuel && (a.femboy || a.poly === 'acik' || a.libido >= 75)) c.romance = { ...c.romance, likes: 'ikisi', pace: a.libido >= 70 ? 'hızlı' : c.romance.pace, jealous: a.poly === 'kapali' };
   return c;
 }
 
@@ -1890,13 +2300,25 @@ export function invite(t: InviteTarget, ch: PlayerCharacter, k: PlayerKnowledge,
   if (trust < c.joinTrust - 15) {
     return { minutes: 2, text: `DAVET (motor): ${c.name} seni yeterince tanımıyor; bir yabancıyla yola çıkmayı reddetti. (Önce güvenini kazanmalısın.)`, diceLogs: logs };
   }
-  const mod = abilityMod(ch.abilities.karizma);
-  const dc = clamp(10 + Math.round((c.joinTrust - trust) / 4), 6, 20);
-  const r = d20(mod, dc);
-  logs.push({ text: diceText(`${c.name}'i davet`, r, mod, dc, 'karizma'), success: r.ok });
-  if (!r.ok) {
-    c.rejectedAt = now;
-    return { minutes: 5, text: `DAVET (motor): ${c.name} düşündü ama şimdilik kabul etmedi. Biraz daha güven kazanırsan yeniden sorabilirsin.`, diceLogs: logs };
+  // Az önce hayır dedi ve arada güveni artmadı: aynı soru yeni bir zar değil, aynı cevaptır
+  if (c.inviteNo && now - c.inviteNo.at < 12 * HOUR && trust < c.inviteNo.trust + 5) {
+    return { minutes: 1, text: `DAVET (motor): ${c.name} az önce hayır dedi, cevabı değişmedi: seni yanına almıyor. Aynı şeyi yeniden sormak yerine güvenini kazanman gerek.`, diceLogs: logs };
+  }
+  const lead = (trust - c.joinTrust) / 6;
+  const v = decideBetween(
+    companionTraits(c),
+    { istek: clamp(1 + abilityMod(ch.abilities.karizma), 0, 10), yakinlik: 5 + lead, ilgi: 4, kusku: 5 - lead, is: 4, tehlike: c.stress / 15 },
+    [
+      { id: 'evet', reasons: ['istek', 'yakinlik', 'ilgi'] },
+      { id: 'hayir', reasons: ['kusku', 'is', 'tehlike'] },
+    ],
+    `${c.id}|davet|${Math.floor(now / HOUR)}`
+  );
+  const joins = v.id === 'evet';
+  logs.push({ text: decisionText(`${c.name}, partiye katılmak`, v), success: joins });
+  if (!joins) {
+    c.inviteNo = { at: now, trust };
+    return { minutes: 5, text: `DAVET (motor): ${c.name} düşündü ve HAYIR dedi: seni yanına almıyor (nedeni: ${v.why}). Biraz daha güven kazanırsan yeniden sorabilirsin.`, diceLogs: logs };
   }
   c.status = 'partide';
   c.joinedAt = now;
@@ -1914,7 +2336,7 @@ export function invite(t: InviteTarget, ch: PlayerCharacter, k: PlayerKnowledge,
   bump();
   return {
     minutes: 5,
-    text: `DAVET (motor): ${c.name} partine katıldı. Koşulu (rol için): ${c.joinTerms}`,
+    text: `DAVET (motor): ${c.name} EVET dedi ve partine katıldı; artık birlikte yürüyorsunuz. Koşulu (rol için): ${c.joinTerms}`,
     diceLogs: logs,
   };
 }
@@ -1972,8 +2394,8 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       const r = d20(mod, dc);
       logs.push({ text: diceText(`${c.name} ile sohbet`, r, mod, dc, 'karizma'), success: r.ok });
       if (r.ok) {
-        c.affection = clamp(c.affection + (fresh ? 4 : 1), -100, 100);
-        c.trust = clamp(c.trust + (fresh ? 3 : 1), -100, 100);
+        gain(c, 'affection', (fresh ? 4 : 1));
+        gain(c, 'trust', (fresh ? 3 : 1));
         c.mood = clamp(c.mood + 5, -100, 100);
         text.push(`${c.name} sohbete açıldı; aranız ısındı.`);
         if (c.trust >= 25 && !c.goalKnown) {
@@ -1981,7 +2403,7 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
           text.push(`Laf arasında ne istediğini söyledi: ${c.goal}`);
         }
       } else {
-        c.affection = clamp(c.affection + (fresh ? 1 : 0), -100, 100);
+        gain(c, 'affection', (fresh ? 1 : 0));
         text.push(`${c.name} kısa cevaplar verdi; şu an pek konuşkan değil.`);
       }
       break;
@@ -1991,23 +2413,21 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       const next = c.secrets[c.secretsKnown];
       if (!next) {
         text.push(`${c.name} geçmişini zaten anlattı; yeni bir şey söylemedi ama sana açılmış olmaktan memnun.`);
-        c.affection = clamp(c.affection + 1, -100, 100);
+        gain(c, 'affection', 1);
         break;
       }
       if (c.trust >= next.trust) {
-        c.secretsKnown++;
-        learn(c, next.text);
-        c.trust = clamp(c.trust + 2, -100, 100);
-        c.affection = clamp(c.affection + 3, -100, 100);
-        text.push(`${c.name} geçmişinden bir şey anlattı (bunu yeni öğrendin): ${next.text}`);
+        minutes = 5;
+        beginStory(c, { kind: 'sir', sign: 'cevap vermeden önce uzun süre susar', parts: partsOf(next.text), end: 'gorus' }, now);
+        text.push(`${c.name} hemen cevap vermedi ama konuyu da kapatmadı.`);
       } else {
         const dc = 12 + Math.ceil((next.trust - c.trust) / 5);
         const r = d20(mod, dc);
         logs.push({ text: diceText(`${c.name} açılsın`, r, mod, dc, 'karizma'), success: r.ok });
         if (r.ok && next.trust - c.trust <= 20) {
-          c.secretsKnown++;
-          learn(c, next.text);
-          text.push(`${c.name} bir an tereddüt etti, sonra anlattı (bunu yeni öğrendin): ${next.text}`);
+          minutes = 5;
+          beginStory(c, { kind: 'sir', sign: 'tereddüt eder, gözlerini kaçırır', parts: partsOf(next.text), end: 'gorus' }, now);
+          text.push(`${c.name} tereddüt etti ama konuyu kapatmadı.`);
         } else {
           c.tension = clamp(c.tension + 3, 0, 100);
           text.push(`${c.name} konuyu kapattı: "Bunu konuşmaya hazır değilim." Henüz yeterince güvenmiyor.`);
@@ -2017,16 +2437,21 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
     }
     case 'dert': {
       minutes = 10;
-      const parts: string[] = [];
-      if (c.trust >= 10 && c.fears.length) {
-        for (const f of c.fears) if (!c.fearsKnown.includes(f)) c.fearsKnown.push(f);
-        parts.push(`korkuları: ${c.fears.map((f) => FEAR_LABEL[f]).join(', ')}`);
-      }
-      if (c.wish) parts.push(`şu an istediği: ${c.wish.text}`);
-      if (c.objection) parts.push(`sana kırgın olduğu şey: ${c.objection.text}`);
-      if (c.leaveWarnedAt != null) parts.push('ayrılmayı düşündüğünü itiraf etti');
-      text.push(parts.length ? `${c.name} içini döktü; ${parts.join('; ')}.` : `${c.name} şu an bir derdi olmadığını söyledi.`);
-      c.affection = clamp(c.affection + 1, -100, 100);
+      // Hepsini birden dökmez: en ağır olanı söyler, gerisi yeniden sorulunca gelir
+      const fear = c.trust >= 10 ? c.fears.find((f) => !c.fearsKnown.includes(f)) : undefined;
+      const worries: string[] = [];
+      if (c.leaveWarnedAt != null) worries.push('ayrılmayı düşündüğü');
+      if (c.objection) worries.push(`sana kırgın olduğu şey: ${c.objection.text}`);
+      if (c.wish) worries.push(`şu an istediği: ${c.wish.text}`);
+      if (fear) worries.push(`korktuğu şey: ${FEAR_LABEL[fear]}`);
+      if (!worries.length && c.trust >= 10 && c.fears.length) worries.push(`korktuğu şey: ${FEAR_LABEL[c.fears[0]]}`);
+      const told = c.worryAt != null && now - c.worryAt < 6 * HOUR ? (c.worryNo ?? 0) + 1 : 0;
+      const one = worries.length ? worries[told % worries.length] : null;
+      c.worryAt = now;
+      c.worryNo = told;
+      if (one && fear && one.endsWith(FEAR_LABEL[fear])) c.fearsKnown.push(fear);
+      text.push(one ? `${c.name} tek bir şeyi söyledi; ${one}.${worries.length > 1 ? ' Başka bir şey daha var gibi ama söylemedi.' : ''}` : `${c.name} şu an bir derdi olmadığını söyledi.`);
+      gain(c, 'affection', 1);
       break;
     }
     case 'teselli': {
@@ -2034,11 +2459,11 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       if (c.stress > 30 || c.mood < -10) {
         c.stress = clamp(c.stress - 30, 0, 100);
         c.mood = clamp(c.mood + 20, -100, 100);
-        c.affection = clamp(c.affection + 5, -100, 100);
+        gain(c, 'affection', 5);
         if (c.wish?.kind === 'uzaklas' && c.stress < 40) c.wish = null;
         text.push(`${c.name} sözlerinle rahatladı; omuzları gevşedi.`);
       } else {
-        c.affection = clamp(c.affection + 1, -100, 100);
+        gain(c, 'affection', 1);
         text.push(`${c.name} teselliye ihtiyacı olmadığını söyleyip gülümsedi.`);
       }
       break;
@@ -2054,7 +2479,7 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       }
       const item = ch.inventory.splice(idx, 1)[0];
       const g = 4 + (c.axes.hirs >= 1 ? 3 : 0);
-      c.affection = clamp(c.affection + g, -100, 100);
+      gain(c, 'affection', g);
       if (romanceCompatible(c, ch)) c.attraction = clamp(c.attraction + 2, 0, 100);
       text.push(`${c.name}'e ${item} verdin. Sevindi${c.axes.hirs >= 1 ? '; gözleri parladı' : ''}.`);
       break;
@@ -2070,8 +2495,8 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       ch.money -= amount;
       const fair = 20 + c.axes.hirs * 15;
       const ratio = amount / fair;
-      c.trust = clamp(c.trust + Math.round(Math.min(2, ratio) * (2 + c.axes.hirs)), -100, 100);
-      c.affection = clamp(c.affection + (ratio >= 1 ? 3 : 1), -100, 100);
+      gain(c, 'trust', Math.round(Math.min(2, ratio) * (2 + c.axes.hirs)));
+      gain(c, 'affection', (ratio >= 1 ? 3 : 1));
       if (c.wish?.kind === 'pay' && ratio >= 0.8) c.wish = null;
       text.push(`${c.name}'e ${formatMoney(amount)} verdin. ${ratio >= 1 ? 'Memnun kaldı.' : 'Aldı ama daha fazlasını beklediği belli.'}`);
       break;
@@ -2087,7 +2512,7 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       logs.push({ text: diceText(`${c.name}'den özür`, r, mod, dc, 'karizma'), success: r.ok });
       if (r.ok) {
         c.tension = clamp(c.tension - 20, 0, 100);
-        c.trust = clamp(c.trust + 3, -100, 100);
+        gain(c, 'trust', 3);
         c.objection = null;
         if (c.leaveWarnedAt != null) c.leaveWarnedAt = null;
         text.push(`${c.name} özrünü kabul etti; aradaki buz çözüldü.`);
@@ -2118,8 +2543,8 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
         text.push(`${c.name}'in şu an bir isteği yok.`);
         break;
       }
-      c.trust = clamp(c.trust + 4, -100, 100);
-      c.affection = clamp(c.affection + 3, -100, 100);
+      gain(c, 'trust', 4);
+      gain(c, 'affection', 3);
       text.push(`${c.name} isteğine ("${c.wish.text}") evet demene sevindi. İstek, yapılınca kendiliğinden tamamlanır.`);
       c.wish.since = now;
       if (c.wish.kind === 'eve_donus') {
@@ -2155,7 +2580,7 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       c.goalKnown = true;
       if (!c.promised) {
         c.promised = true;
-        c.trust = clamp(c.trust + 5, -100, 100);
+        gain(c, 'trust', 5);
         remember(c, now, 'Oyuncu ona derdinde yardım etmeye söz verdi.');
       }
       const seed = c.seedId ? getSeed(c.seedId) : undefined;
@@ -2175,8 +2600,8 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       }
       c.bound = null;
       c.owned = false;
-      c.trust = clamp(c.trust + 30, -100, 100);
-      c.affection = clamp(c.affection + 15, -100, 100);
+      gain(c, 'trust', 30);
+      gain(c, 'affection', 15);
       c.tension = clamp(c.tension - 30, 0, 100);
       c.mood = clamp(c.mood + 40, -100, 100);
       learn(c, `${first(c)}'i azat ettin; artık özgür.`);
@@ -2209,7 +2634,7 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
       const a = adultOf(c);
       if (a.poly === 'acik') {
         c.polyOk = true;
-        c.affection = clamp(c.affection + 2, -100, 100);
+        gain(c, 'affection', 2);
         text.push(`${c.name} omuz silkti, hatta gözleri parladı: başkalarıyla da olmana karşı değil; dürüst olduğun sürece. (Artık seni başkasıyla görünce aldatılmış saymaz.)`);
         remember(c, now, 'Oyuncuyla çoklu ilişkiye razı oldu.');
         break;
@@ -2221,10 +2646,17 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
         remember(c, now, 'Oyuncu çoklu ilişki istedi; reddetti.');
         break;
       }
-      const bonus = Math.floor((c.affection - 50) / 10) + Math.floor(c.trust / 25) + (c.axes.sadakat <= 0 ? 2 : 0) + (c.romance.jealous ? 0 : 2) + 3;
-      const r = d20(mod + bonus, 13);
-      logs.push({ text: `${c.name} çoklu ilişki: d20 = ${r.r} Karizma ${formatMod(mod)} ilişki ${formatMod(bonus)} → ${r.total} / 13 · ${r.ok ? 'razı oldu' : 'istemedi'}`, success: r.ok });
-      if (r.ok) {
+      const v = decideBetween(
+        companionTraits(c),
+        { istek: clamp(c.affection * 0.05 + (a.libido - 50) / 15 + mod * 0.4, 0, 10), yakinlik: clamp(2 + c.trust * 0.08, 0, 10), isteksiz: c.romance.jealous ? 6 : 3.5, bag: 5, hakaret: c.tension / 10 },
+        [
+          { id: 'evet', reasons: ['istek', 'yakinlik'] },
+          { id: 'hayir', reasons: ['isteksiz', 'bag', 'hakaret'] },
+        ],
+        `${c.id}|coklu|${Math.floor(now / DAY)}`
+      );
+      logs.push({ text: decisionText(`${c.name}, çoklu ilişki`, v), success: v.id === 'evet' });
+      if (v.id === 'evet') {
         c.polyOk = true;
         text.push(`${c.name} uzun süre düşündü, sonra başını salladı: denemeye razı. Biraz kıskançlık duyabilir ama aldatılmış saymayacak.`);
         remember(c, now, 'Oyuncuyla çoklu ilişkiye razı oldu.');
@@ -2251,16 +2683,41 @@ export function talkMember(c: Companion, topic: TalkTopic, ch: PlayerCharacter, 
 export type RomanceLevel = 'iltifat' | 'flort' | 'itiraf' | 'opucuk' | 'yakinlik' | 'soz';
 export const ROMANCE_LEVELS: RomanceLevel[] = ['iltifat', 'flort', 'itiraf', 'opucuk', 'yakinlik', 'soz'];
 const LEVEL_NEED: Record<RomanceLevel, number> = { iltifat: 1, flort: 3, itiraf: 4, opucuk: 5, yakinlik: 6, soz: 6 };
-const LEVEL_DC: Record<RomanceLevel, number> = { iltifat: 8, flort: 11, itiraf: 13, opucuk: 12, yakinlik: 12, soz: 14 };
 const LEVEL_TO: Partial<Record<RomanceLevel, number>> = { flort: 4, itiraf: 5, opucuk: 6, soz: 7 };
-const PACE_DC = { yavaş: 3, orta: 0, hızlı: -2 } as const;
 /** Romantik evreler arasında en az kaç gün (kendisi istese de yarısı) */
 const PACE_DAYS = { yavaş: 8, orta: 5, hızlı: 3 } as const;
 /** Bir günde aynı kişiye en çok kaç yakınlaşma denemesi (iltifat hariç) */
 const ROMANCE_TRIES_PER_DAY = 2;
 
-/** Romantik yakınlaşma: karşı tarafın kişiliği, isteği, bağın basamağı ve zara göre */
-export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter, w: { minutes: number; private: boolean }): PartyActionResult {
+/** Yakınlaşmanın kişiye ne kadar büyük bir adım geldiği (0-10) */
+const LEVEL_WEIGHT: Record<RomanceLevel, number> = { iltifat: 2.5, flort: 6, itiraf: 7, opucuk: 6.5, yakinlik: 7, soz: 8 };
+const PACE_WEIGHT = { yavaş: 1, orta: 0, hızlı: -1 } as const;
+
+/** Karşılık verip vermeyeceğine kendisi karar verir: isteği, sana bağı ve merakı bir yanda, isteksizliği, kırgınlığı ve acele hissi öte yanda */
+function romanceChoice(c: Companion, level: RomanceLevel, ch: PlayerCharacter, now: number, skip: number, rivals: boolean): Verdict<'evet' | 'hayir'> {
+  const close = level === 'opucuk' || level === 'yakinlik';
+  const drive = isAdultMode() && close ? (adultOf(c).libido - 50) / 12 : 0;
+  const s: Situation = {
+    istek: clamp(c.attraction * 0.06 + c.affection * 0.03 + drive + abilityMod(ch.abilities.karizma) * 0.4 + c.mood / 50 + (c.wantsConfess ? 2 : 0), 0, 10),
+    yakinlik: clamp(2 + c.trust * 0.08, 0, 10),
+    ilgi: 3,
+    isteksiz: clamp(LEVEL_WEIGHT[level] + PACE_WEIGHT[c.romance.pace] + c.stress / 40, 0, 10),
+    acele: clamp(skip * 1.6, 0, 10),
+    hakaret: clamp(c.tension / 10 + (rivals ? 4 : 0), 0, 10),
+  };
+  return decideBetween(
+    companionTraits(c),
+    s,
+    [
+      { id: 'evet', reasons: ['istek', 'yakinlik', 'ilgi'] },
+      { id: 'hayir', reasons: ['isteksiz', 'acele', 'hakaret'] },
+    ],
+    `${c.id}|${level}|${Math.floor(now / DAY)}`
+  );
+}
+
+/** Romantik yakınlaşma: karşı tarafın kişiliği, isteği ve bağın basamağına göre kendi kararı */
+export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter, w: { minutes: number; private: boolean; held?: boolean; spot?: string }): PartyActionResult {
   const logs: PartyActionResult['diceLogs'] = [];
   const now = w.minutes;
   const n = c.name;
@@ -2269,8 +2726,9 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
     bump();
     return { minutes, text: `YAKINLAŞMA (motor): ${t}`, diceLogs: logs };
   };
+  // Sahne adım adım mı sürer, yoksa kararır mı
+  const steps = isAdultMode() && limits().level !== 'karar';
   if (c.status === 'oldu') return out(0, `${n} yaşamıyor.`);
-  if (c.downed) return out(0, `${n} baygın.`);
   if (c.bound) {
     c.tension = clamp(c.tension + (level === 'iltifat' ? 2 : 12), 0, 100);
     c.trust = clamp(c.trust - (level === 'iltifat' ? 0 : 8), -100, 100);
@@ -2279,14 +2737,10 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
       `${n} donup kaldı; özgür olmayan biri "hayır" diyemez, bu yüzden bu bir seçim değil. Yüzü kapandı. (Bir esirle romantik ilişki olmaz; önce azat edilmeli ve kendisi istemeli.)`
     );
   }
+  if (offLimits(c)) return out(0, `${n} ile aranızda dostluktan başka bir şey olmaz; konu açılmadan kapanır. (Oyuncunun kendi sınırı.)`);
+  if (level !== 'iltifat' && c.trust < limits().trust) return out(1, `${n} gülümsedi ama mesafesini korudu; önce sana daha çok güvenmesi gerek. (Kırılmadı.)`);
   if (c.stage === 0) c.stage = 1;
   updateFriendStage(c, { character: ch, minutes: now });
-  if ((level === 'yakinlik' || level === 'opucuk') && c.drunkUntil != null && now < c.drunkUntil) {
-    return out(
-      2,
-      `${n} sarhoş; sana sarılıp gülüyor ama bu hâldeyken "evet"i gerçek bir evet sayılmaz. Onu yatırıp üstünü örttün. (Ayıldığında hâlâ istiyorsa o zaman.)`
-    );
-  }
   // Günlük sınır: aynı gün üst üste denemek ilişkiyi ilerletmez, bunaltır
   const today = Math.floor(now / DAY);
   if (!c.romanceDay || c.romanceDay.day !== today) c.romanceDay = { day: today, tries: 0, iltifat: 0 };
@@ -2303,20 +2757,9 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
   }
   const inv = c.invite && now - c.invite.at < 6 * HOUR ? c.invite : null;
   const invited = !!inv && ROMANCE_LEVELS.indexOf(level) <= ROMANCE_LEVELS.indexOf(inv.level);
-  const recentRefusal = !invited && c.rejectedAt != null && now - c.rejectedAt < DAY;
-  // Israr: yakın zamanda geri çevrildiyse üstelemek ciddi bir kusur
-  if (recentRefusal && level !== 'iltifat') {
-    c.trust = clamp(c.trust - 10, -100, 100);
-    c.affection = clamp(c.affection - 8, -100, 100);
-    c.attraction = clamp(c.attraction - 10, 0, 100);
-    c.tension = clamp(c.tension + 15, 0, 100);
-    c.rejections++;
-    remember(c, now, 'Geri çevirdikten sonra oyuncu üsteledi; bu onu rahatsız etti.');
-    return out(2, `${n} daha yeni hayır dedi; üstelemen onu ciddi biçimde rahatsız etti. Geri çekildi, sesi soğudu. (Bu kişinin "hayır"ına saygı göster.)`);
-  }
   if (!romanceCompatible(c, ch)) {
     if (level === 'iltifat') {
-      c.affection = clamp(c.affection + 1, -100, 100);
+      gain(c, 'affection', 1);
       return out(1, `${n} iltifatına dostça gülümsedi; ama romantik bir ilgisi yok, bunu davranışından anlıyorsun.`);
     }
     c.rejectedAt = now;
@@ -2331,7 +2774,10 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
   // Başka biriyle sevgiliyken: aldatma
   const others = partners().filter((p) => p.id !== c.id);
   const need = level === 'yakinlik' && isAdultMode() && c.romance.pace === 'hızlı' ? 5 : LEVEL_NEED[level];
-  if (!invited && c.stage < need) {
+  // Kendi temposu hızlı olan için basamak bir duvar değil, kararında tartılan bir "acele" hissidir
+  const bold = isAdultMode() && c.romance.pace !== 'yavaş' && adultOf(c).libido >= 60 && (level === 'opucuk' || level === 'yakinlik');
+  const early = !invited && bold ? Math.max(0, need - c.stage) : 0;
+  if (!invited && !bold && c.stage < need) {
     const skip = need - c.stage;
     c.rejectedAt = skip >= 2 ? now : c.rejectedAt;
     c.attraction = clamp(c.attraction - (skip >= 2 ? 4 : 1), 0, 100);
@@ -2344,34 +2790,29 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
   }
   if (!invited && level === 'soz' && c.affection < 80) return out(2, `${n} sözüne duygulandı ama "Henüz değil," dedi; buna hazır değil.`);
   const target = LEVEL_TO[level];
-  if (target && target > c.stage && (now - c.stageAt) / DAY < PACE_DAYS[c.romance.pace] * (invited ? 0.5 : 1)) {
+  if (!early && target && target > c.stage && (now - c.stageAt) / DAY < PACE_DAYS[c.romance.pace] * (invited ? 0.5 : 1)) {
     const left = Math.max(1, Math.ceil(PACE_DAYS[c.romance.pace] * (invited ? 0.5 : 1) - (now - c.stageAt) / DAY));
     return out(1, `${n} hoşlandığını belli etti ama acele etmek istemiyor; biraz zaman geçmeli (en az ${left} gün daha).`);
   }
-  const bonus = Math.floor((c.attraction - 50) / 10) + Math.floor((c.affection - 40) / 15) + Math.floor(c.trust / 25) + (c.wantsConfess ? 4 : 0);
-  const mod = abilityMod(ch.abilities.karizma);
-  const dc = LEVEL_DC[level] + PACE_DC[c.romance.pace];
-  const r = invited ? { r: 20, ok: true, total: 20 + mod + bonus } : d20(mod + bonus, dc);
-  if (invited) logs.push({ text: `${n} (${level}): kendisi istedi, zar gerekmedi · karşılık verdi`, success: true });
-  else logs.push({ text: `${n} (${level}): d20 = ${r.r} Karizma ${formatMod(mod)} ilişki ${formatMod(bonus)} → ${r.total} / ${dc} · ${r.ok ? 'karşılık verdi' : 'çekingen'}`, success: r.ok });
-  if (!r.ok) {
-    if (r.r === 1) {
-      c.attraction = clamp(c.attraction - 4, 0, 100);
-      return out(2, `Ânı kaçırdın; söylediğin ters anlaşıldı ve ${n} bozuldu. Ortalık bir süre garip bir sessizliğe gömüldü.`);
-    }
+  const v = invited ? null : romanceChoice(c, level, ch, now, early, c.romance.jealous && others.length > 0 && !sharesFreely(c));
+  if (!v) logs.push({ text: `${n} (${level}): kendisi istedi · karşılık verdi`, success: true });
+  else logs.push({ text: decisionText(`${n} (${level})`, v), success: v.id === 'evet' });
+  if (v && v.id === 'hayir') {
     if (level !== 'iltifat') c.rejectedAt = now;
+    if (v.motive === 'hakaret') return out(2, `${n} hayır dedi: aranızda çözülmemiş bir kırgınlık var, önce onu konuşmak istiyor. (Bir gün geçmeden üsteleme.)`);
+    if (v.motive === 'acele') return out(2, `${n} hayır dedi: senden hoşlanmıyor değil ama her şey fazla hızlı gidiyor. (Bir gün geçmeden üsteleme.)`);
     c.attraction = clamp(c.attraction + 1, 0, 100);
-    return out(2, `${n} kızardı ama karşılık vermedi; "Bilmiyorum… biraz zaman ver," dedi. (Bir gün geçmeden üsteleme.)`);
+    return out(2, `${n} hayır dedi: şu an bunu istemiyor; seni kırmadan ama açıkça söyledi. (Bir gün geçmeden üsteleme.)`);
   }
   // Başarı
   if (invited) c.invite = null;
   c.wantsConfess = false;
   c.rejections = 0;
   c.attraction = clamp(c.attraction + (level === 'iltifat' ? 3 : 5), 0, 100);
-  c.affection = clamp(c.affection + (level === 'iltifat' ? 2 : 5), -100, 100);
+  gain(c, 'affection', (level === 'iltifat' ? 2 : 5));
   c.mood = clamp(c.mood + 10, -100, 100);
   if (target && target > c.stage) {
-    c.stage = target;
+    c.stage = early ? Math.min(target, c.stage + 1) : target;
     c.stageAt = now;
   }
   const lines: string[] = [];
@@ -2386,14 +2827,15 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
       lines.push(`${n} duygularına karşılık verdi: o da sana karşı bir şeyler hissediyor. Artık flörtleşiyorsunuz.`);
       break;
     case 'opucuk':
-      lines.push(`${n} öpücüğüne karşılık verdi. Artık sevgilisiniz.`);
+      lines.push(`${n} öpücüğüne karşılık verdi.${c.stage >= 6 ? ' Artık sevgilisiniz.' : ' Bunun ne anlama geldiğini ikiniz de henüz bilmiyorsunuz.'}`);
       break;
     case 'yakinlik':
-      c.intimate = true;
-      c.affection = clamp(c.affection + 5, -100, 100);
+      if (steps) startNight(c, { minutes: now, spot: w.spot ?? '', held: false });
+      else c.intimate = true;
+      gain(c, 'affection', 5);
       lines.push(
-        isAdultMode()
-          ? `${n} seninle yalnız kalmayı istedi ve rıza açık. (+18 modu: sahneyi karakterin kişiliğine ve isteklerine göre açıkça anlatabilirsin; ${n}'in hoşlandıkları: ${adultOf(c).desires.join(', ')}${c.femboy ? '; femboy' : ''}. O istemediği bir şeyi yapmaz.)`
+        steps
+          ? `${n} seninle yalnız kalmayı kendi isteğiyle kabul etti. Sahne şimdi başlıyor ve adım adım ilerler; sonunu anlatma.`
           : `${n} seninle yalnız kalmayı istedi. Gece ikinize ait; sahne kararır. (Ayrıntı anlatma; sabah ikinizin de yüzünde bir huzur var.)`
       );
       break;
@@ -2457,12 +2899,7 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
       }
     }
   }
-  return out(level === 'yakinlik' ? 120 : level === 'iltifat' ? 1 : 5, lines.join(' '));
-}
-
-/** Oyuncu partideki biriyle uyurken ya da dinlenirken baş başa mı (diğer üyeler yoksa) */
-export function isPrivate(ctxKamp: boolean): boolean {
-  return members().length <= 1 || ctxKamp;
+  return out(level === 'yakinlik' ? (steps ? 5 : 120) : level === 'iltifat' ? 1 : 5, lines.join(' '));
 }
 
 // ---------------------------------------------------------------------------
@@ -2544,7 +2981,7 @@ export function companionDied(c: Companion, now: number): string {
 // Anlatıcıya giden özet
 
 function knownName(k: PlayerKnowledge, c: Companion): string {
-  return k.met.has(c.id) || (c.residentId && k.met.has(c.residentId)) ? c.name : `adını bilmiyorsun (gerçek adı ${c.name}; kendini tanıtmadan kullanma)`;
+  return k.met.has(c.id) || (c.residentId && k.met.has(c.residentId)) ? c.name : 'adını bilmiyorsun (kendini tanıtmadı)';
 }
 
 export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: number): string[] {
@@ -2571,7 +3008,7 @@ export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: numb
       if (c.leaveWarnedAt != null) p.push('ayrılmayı düşünüyor');
       if (c.bound) p.push('senin esirin (satın aldın, azat etmedin); emirlere uyar ama içinde öfke birikiyor, fırsat bulursa kaçabilir');
       if (c.wantsConfess) p.push('seninle yalnız konuşmak, duygularını açmak istiyor');
-      if (isAdultMode() && c.invite && now - c.invite.at < 6 * HOUR) p.push(`kendi isteğiyle: ${c.invite.text} (karşılık için "yaklas" ${c.invite.level})`);
+      if (isAdultMode() && canOpen(c, now) && c.invite && now - c.invite.at < 6 * HOUR) p.push(`kendi isteğiyle: ${c.invite.text} (karşılık için "yaklas" ${c.invite.level})`);
       if (c.drunkUntil != null && now < c.drunkUntil) p.push('sarhoş (yakınlık olmaz)');
       // Rol notu: anlatıcının kişiyi tutarlı oynatması için (oyuncuya söylenmez)
       const rn: string[] = [];
@@ -2589,7 +3026,8 @@ export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: numb
             ? `sana romantik ilgi duyuyor; onu çeken: ${c.romance.drawnTo}; soğutan: ${c.romance.putOffBy}`
             : `romantik bir ilgisi henüz yok ama olabilir; onu çeken: ${c.romance.drawnTo}`
         );
-      } else rn.push('sana romantik bir ilgisi yok; flörte nazikçe mesafe koyar');
+      } else if (offLimits(c) && c.stage >= 4) rn.push('aranızdaki bağ ve sevgi sürüyor; flört, romantik ya da cinsel bir an yaşanmaz, konusu da açılmaz');
+      else rn.push('sana romantik bir ilgisi yok; flörte nazikçe mesafe koyar');
       if (c.intimate) rn.push('aranızda bir yakınlık yaşandı');
       if (isAdultMode() && freeAdult(c)) {
         const a = adultOf(c);
@@ -2609,6 +3047,9 @@ export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: numb
     if (rels.length) lines.push(`YOLDAŞLARIN ARASINDA: ${rels.join('; ')}.`);
     lines.push(`Kendi kararlarını verirler: itiraz ederler, ister, gerekirse giderler. Romantik ilgi yalnızca motorun bildirdiği kadardır.`);
   }
+  // Az önce yanındayken ayrılanlar: anlatıcı onları sahnede sanıp konuşturmasın
+  const gone = Object.values(party.companions).filter((c) => c.status === 'aday' && c.home.road && !c.roadSpot && k.met.has(c.id) && now - c.lastTalkAt < 12 * HOUR);
+  if (gone.length) lines.push(`ARTIK YANINDA DEĞİL: ${gone.map((c) => knownName(k, c)).join(', ')} yoluna gitti. Sahnede yok; konuşmaz, bir şey yapmaz. Oyuncu ona seslenirse cevap gelmez, yalnız olduğunu fark eder.`);
   // Yolda karşılaşılan yolcu
   const road = Object.values(party.companions).filter(
     (c) => c.status !== 'partide' && c.roadSpot && Math.hypot(c.roadSpot.x - k.x, c.roadSpot.y - k.y) * KM_PER_PX < 1.5
@@ -2620,7 +3061,7 @@ export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: numb
     );
   }
   const o = party.offer;
-  if (isAdultMode() && o && o.until > now && o.sid === k.currentSettlement) {
+  if (isAdultMode() && limits().offers && o && !offerOff(o.byName, playerGender(ch) === 'kadın') && o.until > now && o.sid === k.currentSettlement) {
     lines.push('');
     lines.push(
       `BEKLEYEN TEKLİF: ${o.by} (${o.byName}) senden ${o.ask} istiyor; karşılığında ${o.reward.text}. Oyuncu kabul ederse {"tur": "teklif", "cevap": "kabul"}, reddederse {"tur": "teklif", "cevap": "ret"}. Ret zorlamaya dönüşmez.`
@@ -2636,7 +3077,7 @@ function adultCandidateNote(c: Companion, now: number): string {
   const p: string[] = [];
   if (a.femboy) p.push(FEMBOY_NOTE);
   p.push(`hoşlandıkları: ${a.desires.join(', ')}`);
-  if (c.invite && now - c.invite.at < 6 * HOUR) p.push(`kendi isteğiyle ${c.invite.text} (karşılık için "yaklas" ${c.invite.level})`);
+  if (canOpen(c, now) && c.invite && now - c.invite.at < 6 * HOUR) p.push(`kendi isteğiyle ${c.invite.text} (karşılık için "yaklas" ${c.invite.level})`);
   if (c.expiresAt != null) p.push('yalnızca bugün burada');
   return ` +18 rol notu: ${p.join('; ')}.`;
 }
@@ -2660,12 +3101,12 @@ export function candidateLine(k: PlayerKnowledge, c: Companion): string {
  * Sahnedeki yoldaş ve adaylar ile bulunulan yerleşimin halkı ya da karşılaşılan devriye
  * arasında tohumda yazılı bir ilişki varsa anlatıcıya bildirilir (ör. sürgün bir izci ile
  * onu sürgün eden şehrin korucuları). Böylece anlatıcı onları aynı safta göstermez.
+ * Tohumda ilişki yoksa aynı yerleşimden olanların tanışıklığı yazılır (acquaintance.ts).
  */
-export function describeSceneRelations(k: PlayerKnowledge, patrolSid: string | null): string[] {
+export function describeSceneRelations(k: PlayerKnowledge, patrolSid: string | null, escorted = false): string[] {
   const sids = new Set<string>();
   if (patrolSid) sids.add(patrolSid);
   if (k.currentSettlement) sids.add(k.currentSettlement);
-  if (!sids.size) return [];
   const present = Object.values(party.companions).filter((c) => {
     if (c.status === 'oldu') return false;
     if (c.status === 'partide') return true;
@@ -2683,6 +3124,22 @@ export function describeSceneRelations(k: PlayerKnowledge, patrolSid: string | n
       out.push(`- ${knownName(k, c)} [${c.id}] ile ${who}: ${t}`);
     }
   }
+  const label = (c: Companion) => (k.met.has(c.id) ? c.name : c.occupation);
+  const group = escorted ? 'korucular' : 'devriye';
+  if (patrolSid) {
+    for (const c of present) {
+      if (c.seedId && getSeed(c.seedId)?.standing?.[patrolSid as SettlementId]) continue;
+      if (!c.roadSpot && hometownOf(c) !== patrolSid) continue;
+      out.push(`- ${label(c)} [${c.id}] ile ${group}: ${patrolRelation(c, patrolSid as SettlementId, group)}.`);
+    }
+  }
+  // Aynı yerleşimden yolcular ve yoldaşlar (yoldaşların kendi arası YOLDAŞLARIN ARASINDA satırında)
+  for (let i = 0; i < present.length; i++)
+    for (let j = i + 1; j < present.length; j++) {
+      const [a, b] = [present[i], present[j]];
+      if ((a.status === 'partide' && b.status === 'partide') || !hometownOf(a) || hometownOf(a) !== hometownOf(b)) continue;
+      out.push(`- ${label(a)} [${a.id}] ile ${label(b)} [${b.id}]: aynı yerleşimden; ${knowEachOther(a, b) ? 'şahsen tanışıyorlar' : 'hemşehri olduklarını anlarlar ama şahsen tanışmıyorlar'}.`);
+    }
   if (!out.length) return [];
   return ['', 'SAHNEDEKİLER ARASINDAKİ İLİŞKİLER (herkesin gördüğü davranış; anlatı buna uymalı):', ...out];
 }

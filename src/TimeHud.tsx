@@ -62,17 +62,17 @@ export function TimeHud({
         <span className="font-mono tabular-nums font-medium text-slate-100">
           {START_YEAR_YS + calendar.year} Y.S.
         </span>
-        <span aria-hidden="true" className="text-slate-500">
+        <span aria-hidden="true" className="text-slate-400">
           ·
         </span>
         <span className="font-mono tabular-nums text-slate-200">
           {calendar.day}. Gün
         </span>
-        <span aria-hidden="true" className="text-slate-500 hidden md:inline">
+        <span aria-hidden="true" className="text-slate-400 hidden md:inline">
           ·
         </span>
         <span
-          className={`text-[11px] hidden md:inline ${
+          className={`text-[12px] hidden md:inline ${
             calendar.isWinter ? 'text-sky-300' : 'text-slate-300'
           }`}
         >
@@ -80,24 +80,24 @@ export function TimeHud({
         </span>
         {weatherLabel && (
           <>
-            <span aria-hidden="true" className="text-slate-500 hidden lg:inline">
+            <span aria-hidden="true" className="text-slate-400 hidden lg:inline">
               ·
             </span>
-            <span className={`text-[11px] hidden lg:inline ${weatherTone}`}>
+            <span className={`text-[12px] hidden lg:inline ${weatherTone}`}>
               {weatherLabel}
             </span>
           </>
         )}
-        <span aria-hidden="true" className="text-slate-500">
+        <span aria-hidden="true" className="text-slate-400">
           ·
         </span>
         <span className="font-mono tabular-nums font-semibold text-amber-200 min-w-[38px]">
           {calendar.formattedTime}
         </span>
-        <span aria-hidden="true" className="text-slate-500 hidden sm:inline">
+        <span aria-hidden="true" className="text-slate-400 hidden sm:inline">
           ·
         </span>
-        <span className="text-[11px] text-slate-400 hidden sm:inline min-w-[42px]">
+        <span className="text-[12px] text-slate-400 hidden sm:inline min-w-[42px]">
           {calendar.phaseLabel}
         </span>
       </div>
@@ -133,7 +133,7 @@ export function TimeHud({
               type="button"
               onClick={() => onChangeSpeed(opt)}
               aria-label={`Hız x${opt}`}
-              className={`rounded-md px-2 py-1 font-mono tabular-nums text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-2 py-1 font-mono tabular-nums text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
                   : 'text-slate-300 hover:text-white hover:bg-white/10 border border-transparent'

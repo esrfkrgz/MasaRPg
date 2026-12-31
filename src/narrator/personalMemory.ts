@@ -46,15 +46,6 @@ export function setMemoryStore(s: MemoryStore | null | undefined) {
   version++;
 }
 
-export function resetMemoryStore() {
-  store = {};
-  version++;
-}
-
-export function memoryVersion(): number {
-  return version;
-}
-
 const KIND_WORDS: [RegExp, MemoryKind, number][] = [
   [/aldatt|terk et|ihanet|öldür|ölüm|azat|kurtard|hayatını/i, 'duygu', 5],
   [/söz verdi|sözünü|yemin|ant iç/i, 'soz', 4],
@@ -127,7 +118,9 @@ export function agoText(now: number, at: number): string {
   const d = Math.round(min / DAY);
   if (d < 14) return `${d} gün önce`;
   if (d < 60) return `${Math.round(d / 7)} hafta önce`;
-  return `${Math.round(d / 30)} ay önce`;
+  if (d < 330) return `${Math.round(d / 30)} ay önce`;
+  const y = d / 360;
+  return y < 1.5 ? 'bir yıl kadar önce' : `${Math.round(y)} yıl kadar önce`;
 }
 
 /** Kişinin anıları: önem ve yakınlığa göre en anlamlı n tanesi, zaman sırasıyla */
@@ -153,12 +146,17 @@ export function memoryLine(id: string, now: number, n = 6): string | null {
       if (m.at > g.m.at) g.m = m;
     } else groups.set(m.text, { m, count: 1 });
   }
-  const ms = [...groups.values()]
+  // Eski bir tanışma, başka anı varken yer kaplamasın; tek anıysa "uzun zamandır tanıyor" olarak söylenir
+  const isMeet = (m: PersonMemory) => /tanıştı/.test(m.text) && m.imp <= 1;
+  let pool = [...groups.values()];
+  if (pool.some((g) => !isMeet(g.m))) pool = pool.filter((g) => !isMeet(g.m) || now - g.m.at < 30 * DAY);
+  else if (pool.every((g) => isMeet(g.m) && now - g.m.at >= 30 * DAY)) return `seninle ilgili hatırladıkları: seni ${agoText(now, pool[0].m.at).replace(' önce', 'dır')} tanıyor; aranızda anılacak bir olay geçmedi`;
+  const ms = pool
     .sort((a, b) => score(b.m, now) - score(a.m, now))
     .slice(0, n)
     .sort((a, b) => a.m.at - b.m.at);
   return `seninle ilgili hatırladıkları (yalnızca bu kişi bilir; uygun düşerse kendiliğinden anabilir): ${ms
-    .map(({ m, count }) => `${m.kind === 'ozet' ? '' : `(${count > 1 ? `${count} kez, en son ` : ''}${agoText(now, m.at)}${m.imp >= 4 ? ', unutmaz' : ''}) `}${m.text}`)
+    .map(({ m, count }) => `${m.kind === 'ozet' ? '' : `(${count > 1 ? `${count} kez, en son ` : ''}${agoText(now, m.at)}${m.imp >= 4 ? ', unutmaz' : ''}) `}${m.text.replace(/\.+$/, '')}`)
     .join(' / ')}`;
 }
 

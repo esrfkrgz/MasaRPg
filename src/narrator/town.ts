@@ -1,4 +1,5 @@
 import { isAdultMode } from './adultMode';
+import { sfxLater } from './sfx';
 import { skillCheck } from './skills';
 import { formatMoney } from './items';
 import type { PlayerCharacter } from './character';
@@ -10,6 +11,7 @@ import { getNotablesAt } from '../notables';
 import { getNpcProfile, getOpenQuests, moodLabel, rememberNpc, type NpcState } from '../npcLife';
 import { rewardText } from './quests';
 import { isAway } from '../npcPresence';
+import { witnessed } from '../leverage';
 import { meetPerson, type PlayerKnowledge } from '../playerKnowledge';
 import { getResidentsAt } from '../residents';
 import { getSettlementRumors } from '../rumorNetwork';
@@ -20,7 +22,8 @@ import { candidateLine, candidatesHere, findCompanion, getParty, isInParty, resi
 import { RESIDENTS } from '../residents';
 import { resolveFootstepSurface, soundEngine } from '../soundEngine';
 import { raceOf, speechStyle } from './speech';
-import { checkEntry, describeStranger, placeNeed, reviewStatus, standingIn, type Companionish } from '../strangers';
+import { describeAtGate } from './custody';
+import { checkEntry, describeStranger, isHeldAtGate, placeNeed, reviewStatus, standingIn, type Companionish } from '../strangers';
 
 /**
  * Yerleşimde dolaşmak ve kişilerle konuşmak.
@@ -91,6 +94,13 @@ export function getPlace(k: PlayerKnowledge): LandmarkId | null {
 
 // ---------------------------------------------------------------------------
 // Burada kim var
+
+/** Bulunulan mekân, adıyla */
+export function currentPlace(k: PlayerKnowledge): { id: string; name: string } | null {
+  const id = getPlace(k);
+  const l = k.currentSettlement && id ? placesOf(k.currentSettlement).find((p) => p.id === id) : undefined;
+  return l ? { id: l.id, name: l.name } : null;
+}
 
 export interface PersonHere {
   id: string;
@@ -205,6 +215,11 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
   const lost = reviewStatus(economy, sid, partyList());
   if (lost) lines.push(lost.trim());
   const standing = standingIn(economy, sid, partyList()).value;
+  // Kapıdan çevrilmiş biri için içerideki iş, ambar, pazar yoktur; anlatıcı onlardan söz etmesin
+  if (isHeldAtGate(economy, sid)) {
+    lines.push(...describeAtGate(economy, sid));
+    return lines;
+  }
   lines.push(
     `GİDİLEBİLECEK MEKÂNLAR ("mekan" eylemiyle, "yer" alanına kimliği yaz): ${placesOf(sid)
       .filter((l) => l.id !== lm)
@@ -228,10 +243,14 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
       if ((economy.npcQuests ?? []).some((q) => q.giverId === p.id && (q.status === 'oyuncuda' || (q.status === 'açık' && q.where !== 'pano')))) r += 4;
       if (p.kind === 'yönetici') r += 2;
       if (n && n.trust >= 15) r += 1;
+      // Son 2 saatte konuşulan kişi sahnede: kartı her zaman tam gelir
+      if (now - (lastTalk.get(p.id) ?? -Infinity) <= 120) r += 10;
       return r;
     };
     const ordered = [...people].sort((a, b) => rank(b) - rank(a));
-    const detailed = new Set(ordered.slice(0, 5).map((p) => p.id));
+    // Tam kart en çok 3 kişiye (brief şişmesin); gerisi tek satır
+    const detailed = new Set(ordered.slice(0, 3).map((p) => p.id));
+    const shownPublic = new Set<string>();
     const brief: string[] = [];
     for (const p of people) {
       const n = npcState(economy, p.id);
@@ -247,7 +266,7 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
           : `adını bilmiyorsun (gerçek adı ${p.name}; kendini tanıtırsa söyleyebilir, tanıtmadan bu adı kullanma)`
       );
       parts.push(`${p.occupation}, ${p.age} yaş${p.kin ? `, ${p.kin}` : ''}`);
-      parts.push(`görünüşü ve ünü: ${p.publicImage.length > 180 ? `${p.publicImage.slice(0, 177)}…` : p.publicImage}`);
+      parts.push(`görünüşü ve ünü: ${p.publicImage.length > 150 ? `${p.publicImage.slice(0, 147)}…` : p.publicImage}`);
       parts.push(`mizacı: ${p.traits.join(', ')}`);
       if (raceOf(p.kin) !== 'insan') parts.push(`konuşma tarzı: ${speechStyle(raceOf(p.kin))}`);
       if (n) {
@@ -268,8 +287,12 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
         const mine = (economy.npcQuests ?? []).filter((q) => q.status === 'oyuncuda' && q.giverId === p.id);
         for (const q of mine) parts.push(`senin üstlendiğin işi bekliyor: ${q.title}`);
         if (!quests.length && n.concerns.length) parts.push('bir şeye canı sıkkın, ama yabancıya hemen açmaz');
-        const pub = n.memory.filter((m) => m.public).slice(0, 1);
-        for (const m of pub) parts.push(`herkesin bildiği: ${m.text}`);
+        // Herkesin bildiği aynı olay (çoğu zaman oyuncunun bir işi) sahnede bir kez söylenir
+        const pub = n.memory.filter((m) => m.public && !shownPublic.has(m.text)).slice(0, 1);
+        for (const m of pub) {
+          shownPublic.add(m.text);
+          parts.push(`herkesin bildiği: ${m.text}`);
+        }
       }
       if (known) {
         const mem = memoryLine(p.id, now, 3);
@@ -278,11 +301,12 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
       if (p.goal) parts.push(`istediği (rol için, oyuncuya doğrudan söyleme): ${p.goal}`);
       if (p.offers?.length) parts.push(`sunabilecekleri: ${p.offers.join(', ')}`);
       if (isAdultMode()) {
-        const note = adultPersonNote(p.id, getNpcProfile(p.id)?.female ?? false, p.age);
+        const note = adultPersonNote(p.id, getNpcProfile(p.id)?.female ?? false, p.age, { words: [p.occupation, p.publicImage, p.kin, ...p.traits] });
         if (note) parts.push(`+18 rol notu: ${note}`);
       }
       lines.push(`- [${p.id}] ${parts.join('; ')}.`);
     }
+    for (const l of witnessed(economy, people, k.met)) lines.push(`- GÖZE ÇARPAN: ${l}`);
     if (brief.length) lines.push(`- Ayrıca burada: ${brief.join('; ')}. (Biriyle konuşulursa ayrıntısı sonraki turda gelir.)`);
   }
 
@@ -292,10 +316,22 @@ export function describeTown(k: PlayerKnowledge, economy: WorldEconomyState, now
     for (const c of cands) lines.push(candidateLine(k, c));
   }
 
-  const rumors = getSettlementRumors(economy, sid, now, 4);
-  if (rumors.length) {
+  // Oyuncunun ünlü olduğu yerde kendi hakkındaki söylentiler "biri dolaşıyormuş" diye anlatılmaz
+  const famous = getReputation(economy, sid) >= 30;
+  const all = getSettlementRumors(economy, sid, now, 8);
+  const aboutMe = all.filter((r) => r.topic.startsWith('stranger_'));
+  const rumors = (famous ? all.filter((r) => !r.topic.startsWith('stranger_')) : all).slice(0, 4);
+  // Gündelik dedikodu: yalnızca kriz haberleri değil, nişan, düğün, kavga, şenlik gibi yerel hayat da konuşulur
+  const gossip = economy.events
+    .filter((e) => e.settlementId === sid && (e.kind === 'npc' || e.kind === 'festival') && now - e.atMinutes < 10 * DAY && e.detail)
+    .slice(0, 12)
+    .filter((e, i, arr) => arr.findIndex((x) => x.title === e.title) === i);
+  const daily = gossip.length ? [gossip[Math.floor(now / DAY) % gossip.length], gossip[(Math.floor(now / DAY) + 1) % gossip.length]].filter((e, i, arr) => arr.indexOf(e) === i) : [];
+  if (rumors.length || daily.length || (famous && aboutMe.length)) {
     lines.push('ŞEHİRDE KONUŞULANLAR (kişiler bunları anlatabilir; sayılar abartılı olabilir):');
-    for (const r of rumors) lines.push(`- ${r.text} (${r.reliability.toLocaleLowerCase('tr')})`);
+    for (const r of rumors.slice(0, daily.length ? 3 : 4)) lines.push(`- ${r.text} (${r.reliability.toLocaleLowerCase('tr')})`);
+    for (const e of daily) lines.push(`- ${e.detail.replace(/\.+$/, '')} (gündelik dedikodu)`);
+    if (famous && aboutMe.length) lines.push('- Senin son işlerin de dilden dile dolaşıyor; burada herkes kim olduğunu biliyor, sana "biri varmış" diye değil, doğrudan senden söz ederler.');
   }
   return lines;
 }
@@ -331,10 +367,13 @@ export function describeCityState(economy: WorldEconomyState, sid: SettlementId)
   if (!parts.length && s.happiness > 80) parts.push('ortalık sakin, insanlar keyifli');
   const lines: string[] = [];
   lines.push(`ŞEHRİN HÂLİ: ${parts.length ? parts.join('; ') : 'sıradan bir gün'}. Yöneten: ${rulerAddress(sid, economy)}.`);
+  const family = getLeaderFamily(sid);
+  if (family) lines.push(`YÖNETİCİ AİLE (herkes bilir): ${family.name}; amaçları: ${family.familyGoal}`);
   const tensions = getPublicTensions(economy, sid).slice(0, 3);
   if (tensions.length) lines.push(`HERKESİN BİLDİĞİ GERİLİMLER: ${tensions.map((t) => t.text).join(' ')}`);
   const rep = getReputation(economy, sid);
-  const rl = `${reputationLabel(rep).label}${(economy.reputationScar?.[sid] ?? 0) >= 5 ? '; geçmişteki kötü işlerin burada unutulmadı, bazıları hâlâ arkandan konuşuyor' : ''}`;
+  const scar = (economy.reputationScar?.[sid] ?? 0) >= 5;
+  const rl = `${reputationLabel(rep).label}${scar ? (rep >= 30 ? '; çoğu seni seviyor, ama eski bir kötü işini unutmayan birkaç kişi hâlâ arkandan söyleniyor' : '; geçmişteki kötü işlerin burada unutulmadı, bazıları hâlâ arkandan konuşuyor') : ''}`;
   lines.push(
     `SENİN BURADAKİ ÜNÜN: ${rl}${
       rep >= 30 ? ' (insanlar seni tanıyor, güler yüz gösteriyor, işlerini sana açmaya daha istekli)' : rep <= -30 ? ' (insanlar senden çekiniyor, kapılar yüzüne kapanabilir, muhafızlar gözünü senden ayırmıyor)' : rep <= -10 ? ' (bazıları sana şüpheyle bakıyor)' : ' (çoğu kişi seni tanımıyor)'
@@ -425,8 +464,8 @@ export function goToPlace(k: PlayerKnowledge, economy: WorldEconomyState, want: 
   place = { sid, id: target.id };
   const destSurface = resolveFootstepSurface({ settlementId: sid, landmarkId: target.id, weather: economy.weather });
   soundEngine.playFootstep('cobble', { volume: 0.42 });
-  window.setTimeout(() => soundEngine.playFootstep('cobble', { volume: 0.45 }), 240);
-  window.setTimeout(() => soundEngine.playFootstep(destSurface, { volume: 0.48 }), 480);
+  sfxLater(() => soundEngine.playFootstep('cobble', { volume: 0.45 }), 240);
+  sfxLater(() => soundEngine.playFootstep(destSurface, { volume: 0.48 }), 480);
   const pop = cityOf(sid)?.population ?? 2000;
   const minutes = pop > 8000 ? 15 : pop > 3000 ? 10 : 5;
   const people = peopleHere(economy, sid, target.id);

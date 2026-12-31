@@ -75,6 +75,7 @@ export const ITEMS: ItemDef[] = [
   { name: 'bir av bıçağı', keys: ['bicak', 'hancer'], kind: 'silah', good: 'demir', price: 180, dmg: [1, 4] },
   { name: 'bir mızrak', keys: ['mizrak'], kind: 'silah', good: 'demir', price: 250, dmg: [1, 6] },
   { name: 'bir kısa kılıç', keys: ['kilic'], kind: 'silah', good: 'demir', price: 800, dmg: [1, 8] },
+  { name: 'paslı bir goblin hançeri', keys: ['goblin hanceri', 'pasli hancer'], kind: 'silah', good: 'demir', price: 30, dmg: [1, 6], noBuy: true },
   { name: 'bir savaş baltası', keys: ['balta'], kind: 'silah', good: 'demir', price: 450, dmg: [1, 8] },
 
   // Zırh (satın alınınca giyilir; en iyisi geçerli)
@@ -96,7 +97,7 @@ export const ITEMS: ItemDef[] = [
   { name: 'parlak bir dere taşı', keys: ['dere tasi', 'parlak tas'], kind: 'hediye', good: 'tuz', price: 2, noBuy: true },
 
   // Lonca için (pazarda satılmaz)
-  { name: 'bir demet şifalı ot', keys: ['sifali ot', 'ot demeti', 'demet'], kind: 'doga', good: 'ozel', price: 12, noBuy: true },
+  { name: 'bir demet şifalı ot', keys: ['sifali ot', 'ot demeti', 'demet'], kind: 'doga', good: 'ozel', price: 12, noBuy: true, heal: [1, 2, 0] },
 
   // Av ve toplayıcılık (beceri sistemi)
   { name: 'taze av eti', keys: ['taze et', 'av eti', 'cig et', 'geyik eti', 'domuz eti'], kind: 'doga', good: 'et', price: 12, food: { aclik: 12, susuzluk: 0 }, noBuy: true },

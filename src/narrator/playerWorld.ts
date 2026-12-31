@@ -14,6 +14,7 @@ import { addReputation, addReputationScar, getReputation, getSettlementName, rep
 import { WALLED_CITIES, type LandmarkId } from '../worldData';
 import { abilityMod, carryLimit, gainXp, noteAbilityUse, rollBonus, type PlayerCharacter } from './character';
 import type { Encounter } from './combat';
+import { getEncounter } from './actions';
 import { DEED_LABEL, type Deed } from './companions';
 import { rollDie } from './dice';
 import { formatMoney } from './items';
@@ -21,8 +22,9 @@ import type { NeedMods } from './needs';
 import { soundEngine } from '../soundEngine';
 import { setPlaceState } from './town';
 import { getParty } from './party';
+import { getMemoryStore } from './personalMemory';
 import { getNpcProfile, rememberNpc } from '../npcLife';
-import { addBounty, bountyIn, countDeed, mainTitle, prog, shiftFaction, type TitleDef } from './skills';
+import { addBounty, bountyIn, countDeed, hasPerk, mainTitle, prog, shiftFaction, type TitleDef } from './skills';
 
 /**
  * Oyuncunun dünyayla bağı: yaptıklarının ün ve söylenti olarak yayılması, dövüş sonrası
@@ -157,6 +159,14 @@ const DEED_FACTION: Partial<Record<Deed, [import('./skills').FactionId, number][
   soz_tutmak: [['tuccarlar', 2]],
   soz_bozmak: [['tuccarlar', -4]],
 };
+
+/** Anlatıcı dürüst konuşmayı "söz tutmak" sanabiliyor: verilmiş bir söz yoksa sayılmaz */
+export function plausibleDeeds(deeds: Deed[]): Deed[] {
+  const promised = Object.values(getParty().companions).some((c) => c.promised) || Object.values(getMemoryStore()).some((l) => l.some((m) => m.kind === 'soz'));
+  // Merhamet ancak karşısında bir düşman varken olur; bir tanıdığın hâlini sormak düşmana merhamet değildir
+  const foe = !!getEncounter()?.hostile || (getEncounter()?.foes.length ?? 0) > 0;
+  return deeds.filter((d) => (promised || (d !== 'soz_tutmak' && d !== 'soz_bozmak')) && (foe || d !== 'merhamet'));
+}
 
 /**
  * Anlatıcının bildirdiği davranışlar: yerleşimde ya da yakınındaysa tanıklar olur, ün değişir
@@ -596,6 +606,8 @@ export function bodyMods(c: PlayerCharacter, env: BodyEnv): { mods: NeedMods; re
     if (env.activity === 'sleep') recovery *= hasCloak(c) || hasItem(c, /battaniye/) ? 0.9 : 0.75;
   }
   if (env.inLodging) recovery *= 1.4;
+  // Yol bilen: gücünü idareli kullanır, yürürken daha yavaş yorulur
+  if (env.activity === 'walk' && hasPerk(c, 'yol_bilen')) mods.yorgunluk! *= 0.75;
   return { mods, recovery, coldNote };
 }
 

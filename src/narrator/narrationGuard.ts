@@ -10,7 +10,7 @@
  * İkinci deneme de olmazsa meta cümleler ayıklanır.
  */
 
-export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz' | 'uydurma' | 'sessiz';
+export type GuardKind = 'tekrar' | 'meta' | 'sonucsuz' | 'uydurma' | 'sessiz' | 'kacis' | 'esya' | 'ayni_soz' | 'bos';
 
 export interface GuardIssue {
   kind: GuardKind;
@@ -32,17 +32,28 @@ export interface GuardContext {
   addressed?: boolean;
   /** Anlatıcı "replikler" alanına doğrudan konuşma yazdı mı */
   spoke?: boolean;
+  /** Oyuncu sorguda, hücrede ya da esirken onu dışarı çıkaran cümleler (motor bırakmadı) */
+  escaped?: string[];
+  /** Oyuncuda olmayan eşyadan söz eden cümleler */
+  invented?: string[];
 }
 
 /** DURUM'da konuşulabilecek biri var mı (devriye, karar veren varlık, yerleşimdeki kişi, yoldaş) */
 export function peoplePresent(brief: string): boolean {
-  return /KARARLAR \(|KARŞILAŞMA|BURADAKİ KİŞİLER \(|YAKINDAKİ YOLCU|PARTİ/.test(brief);
+  return /KARARLAR \(|KARŞILAŞMA|BURADAKİ KİŞİLER \(|YAKINDAKİ YOLCU|PARTİ|^SORGU: |^HÜCREDESİN: |^GÖTÜRÜLÜYORSUN: |^REHBERLE YOLDASIN: |^KOVULUYORSUN: /m.test(brief);
 }
 
 /** Oyuncunun yazdığı birine söz söylemek mi (tırnak, soru, "soruyorum", "diyorum"…) */
 export function speaksTo(playerText: string): boolean {
   // Tek tırnak yalnızca söz başında sayılır ("Yeşilkoru'ya" gibi ekler konuşma değildir)
-  return /(^|[\s:])["'“«]|\?|\b(sor(uyorum|arım|dum)|di(yorum|dim)|söylü?yorum|cevap|yanıt|seslen|konuşuyorum|anlatıyorum|açıklıyorum|rica|yalvar|tehdit)/i.test(playerText);
+  if (/(^|[\s:])["'“«]|\?/.test(playerText)) return true;
+  const t = fold(playerText);
+  if (/\b(konusma(dan|m)|sormu|sormadan|soyle(mi|me)(yor|den)|cevap verm(i|e)(yor|den))/.test(t)) return false;
+  return (
+    /\b(sor(uyorum|arim|dum|ayim)?|di(yorum|dim)|soyluyorum|konus(uyorum|ayim)?|anlat(iyorum|ayim)?|acikliyorum|rica|teklif ediyorum|tesekkur|selam|ozur)\b/.test(t) ||
+    /\b(cevap|yanit|seslen|yalvar|tehdit)/.test(t) ||
+    /\b(kimsin|nerede(yim|yiz|sin))\b|\bm[iu](sin|siniz|yim|yiz|dir)?\s*[.!]*$/.test(t)
+  );
 }
 
 /** Konuşma var mı: replikler ya da anlatıda tırnak içinde söz */
@@ -59,7 +70,7 @@ export function inventedGrowth(text: string, ctx: GuardContext): string[] {
   return splitSentences(text).filter((s) => GROWTH.test(s));
 }
 
-function fold(s: string): string {
+export function fold(s: string): string {
   return s
     .toLocaleLowerCase('tr')
     .replace(/[çc]/g, 'c')
@@ -107,6 +118,9 @@ function ngrams(ws: string[], n: number): Set<string> {
   return out;
 }
 
+/** Yürürken her seferinde dönüp gelen dolgu imgeler: son anlatımlarda geçtiyse kopya sayılır */
+const STOCK = [/\b(toprag|toprak)[a-z]* doku/, /bitki ortusu/, /isi(k|g)[a-z]* (huzme|serit)/, /agac[a-z]* golge/];
+
 /** Yeni anlatıdaki, son anlatımlardan kopyalanmış cümleler (cümlenin çoğu ya da ayırt edici bir imge dizisi) */
 export function repeatedSentences(text: string, recent: string[]): string[] {
   const old = new Set<string>();
@@ -123,6 +137,10 @@ export function repeatedSentences(text: string, recent: string[]): string[] {
   for (const s of splitSentences(text)) {
     const ws = words(s);
     if (ws.length < MIN_WORDS) continue;
+    if (STOCK.some((r) => r.test(fold(s)) && recent.slice(-4).some((x) => r.test(fold(x))))) {
+      out.push(s);
+      continue;
+    }
     const tg = trigrams(ws);
     if (!tg.size) continue;
     let hit = 0;
@@ -130,6 +148,17 @@ export function repeatedSentences(text: string, recent: string[]): string[] {
     if (hit / tg.size >= COPY_RATIO || [...ngrams(ws, PHRASE_WORDS)].some((p) => oldPhrases.has(p))) out.push(s);
   }
   return out;
+}
+
+/** Kişinin son konuşmalarda söylediğini neredeyse aynen yineleyen sözler (sıra ve ek farkı sayılmaz) */
+export function repeatedSpeech(text: string, recent: string[]): string[] {
+  const said = (t: string) => [...t.matchAll(/["“«]([^"“”«»]+)["”»]/g)].flatMap((m) => splitSentences(m[1]));
+  const stems = (s: string) => new Set(words(s).map((w) => w.slice(0, 5)));
+  const old = recent.flatMap(said).map(stems).filter((s) => s.size >= 4);
+  return said(text).filter((s) => {
+    const now = stems(s);
+    return now.size >= 4 && old.some((o) => [...now].filter((w) => o.has(w)).length / now.size >= 0.75);
+  });
 }
 
 /** Oyunun iç işleyişini ele veren sözler. Anlatıda hiçbiri geçmemeli. */
@@ -172,9 +201,13 @@ function unresolved(text: string, ctx: GuardContext): boolean {
   return hedges >= 2;
 }
 
+/** Model anlatıyı boş bırakınca konan yer tutucu; ekrana düşmeden yeniden istenir */
+export const SILENT = '(Anlatıcı sessiz kaldı.)';
+
 /** Anlatıyı denetle; sorun yoksa boş liste */
 export function auditNarration(text: string, recent: string[], ctx: GuardContext): GuardIssue[] {
   const issues: GuardIssue[] = [];
+  if (text === SILENT) return [{ kind: 'bos', detail: 'anlatıcı boş yanıt verdi' }];
   const rep = repeatedSentences(text, recent);
   const total = splitSentences(text).filter((s) => words(s).length >= MIN_WORDS).length || 1;
   if (rep.length >= 2 || (rep.length >= 1 && rep.length / total >= 0.34)) {
@@ -188,8 +221,18 @@ export function auditNarration(text: string, recent: string[], ctx: GuardContext
   if (grown.length) {
     issues.push({ kind: 'uydurma', detail: 'motorun bildirmediği bir gelişme (beceri, yetenek, unvan) yazılmış', sentences: grown });
   }
+  if (ctx.invented?.length) {
+    issues.push({ kind: 'esya', detail: 'oyuncuda olmayan bir eşyadan söz edilmiş', sentences: ctx.invented });
+  }
   if (ctx.addressed && !hasSpeech(text, ctx)) {
     issues.push({ kind: 'sessiz', detail: 'oyuncu birine seslendi ama kimse doğrudan konuşarak cevap vermedi' });
+  }
+  const said = ctx.playerActed || /(DAVET|YAKINLAŞMA) \(motor\)/.test(ctx.engineText ?? '') ? repeatedSpeech(text, recent.slice(-5)) : [];
+  if (said.length) {
+    issues.push({ kind: 'ayni_soz', detail: 'karşısındaki daha önce verdiği cevabı yineledi', sentences: said });
+  }
+  if (ctx.escaped?.length) {
+    issues.push({ kind: 'kacis', detail: 'motor bırakmadığı hâlde oyuncu serbest bırakılmış ya da başka yere götürülmüş', sentences: ctx.escaped });
   }
   if (unresolved(text, ctx)) {
     issues.push({ kind: 'sonucsuz', detail: 'oyuncunun denediği şeyin sonucu anlatılmamış, yalnızca öneri yapılmış' });
@@ -206,8 +249,17 @@ export function retryNote(issues: GuardIssue[]): string {
       for (const s of (i.sentences ?? []).slice(0, 6)) lines.push(`  «${s.length > 160 ? `${s.slice(0, 157)}…` : s}»`);
     } else if (i.kind === 'meta') {
       lines.push('- You mentioned the game\'s inner workings (engine, dice, state, numbers). Never mention them; narrate events as the character experiences them.');
+    } else if (i.kind === 'bos') {
+      lines.push('- "anlati" was empty. Write it: 1–3 plain sentences saying what the player does and what they notice or hear; if there is nothing, say so.');
     } else if (i.kind === 'uydurma') {
       lines.push('- You wrote progress the engine did not report (skill, ability, title, level). Narrate such things only if MOTOR NOTLARI say so; remove those sentences now.');
+    } else if (i.kind === 'esya') {
+      lines.push('- You mentioned an item the player does not have. They own only what "Envanter" lists.');
+    } else if (i.kind === 'kacis') {
+      lines.push('- You released the player or moved them elsewhere, but they are STILL held (see SAHNENİN BÜTÜNÜ and YAPILABİLECEKLER). Nobody announces a verdict or lets them go; stay in the same room, with the same people, and continue from there.');
+    } else if (i.kind === 'ayni_soz') {
+      lines.push('- The person repeated an answer they already gave. They must say something NEW that settles it: a plain yes, a plain no, or one concrete condition, or they notice the player is asking again and end the subject. Do not reuse:');
+      for (const s of (i.sentences ?? []).slice(0, 4)) lines.push(`  «${s}»`);
     } else if (i.kind === 'sessiz') {
       lines.push('- The player spoke to someone present but nobody answered aloud. The person addressed MUST answer now in direct speech: write their words in "replikler" and in quotes in "anlati", in their KONUŞMA TARZI, following their BU TUR NİYETİ from KARARLAR. Do not only describe their posture or face.');
     } else {
@@ -217,12 +269,38 @@ export function retryNote(issues: GuardIssue[]): string {
   return lines.join('\n');
 }
 
-/** İkinci denemede de meta kalırsa: o cümleleri ayıkla (anlatı boş kalmasın) */
+/**
+ * İkinci denemede de meta kalırsa: o cümleleri ayıkla (anlatı boş kalmasın).
+ * Tırnak içi ve dışı ayrı ayrı ayıklanır; böylece konuşmanın bir cümlesi atılınca tırnaklar ve paragraflar bozulmaz.
+ */
 export function stripSentences(text: string, drop: string[]): string {
   if (!drop.length) return text;
-  const set = new Set(drop);
-  const kept = splitSentences(text).filter((s) => !set.has(s));
-  return kept.length ? kept.join(' ') : text;
+  const norm = (s: string) => ` ${words(s).join(' ')} `;
+  const dropped = drop.map(norm);
+  const keep = (part: string) =>
+    splitSentences(part)
+      .filter((s) => !words(s).length || !dropped.some((d) => d.includes(norm(s))))
+      .join(' ');
+  const out = text
+    .split(/(\n+)/)
+    .map((par) =>
+      /^\n+$/.test(par)
+        ? par
+        : par
+            .split(/(["“«][^"“”«»]*["”»])/)
+            .map((seg) => {
+              if (!/^["“«].*["”»]$/.test(seg)) return keep(seg);
+              const inner = keep(seg.slice(1, -1));
+              return inner && `${seg[0]}${inner}${seg[seg.length - 1]}`;
+            })
+            .filter(Boolean)
+            .join(' ')
+            .replace(/(["”»]) ([,.;:!?…])/g, '$1$2')
+    )
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return words(out).length ? out : text;
 }
 
 /**
@@ -247,11 +325,29 @@ export function avoidNote(recent: string[]): string {
 
 /**
  * Süreli bir eylem (yürüyüş, dinlenme, arama) başlarken anlatı kısa tutulur: asıl anlatım
- * eylem bitince gelir. Model uzun yazarsa ilk iki cümle kalır.
+ * eylem bitince gelir. Model uzun yazarsa ilk iki cümle kalır. Sınır yalnızca betimlemeyi keser: söylenen söz hep tam kalır.
  */
 export function trimStartNarration(text: string, maxSentences = 2): string {
-  const ss = splitSentences(text);
-  return ss.length <= maxSentences ? text : ss.slice(0, maxSentences).join(' ');
+  const open = text.search(/["“«]/);
+  if (open < 0) {
+    const ss = splitSentences(text);
+    return ss.length <= maxSentences ? text : ss.slice(0, maxSentences).join(' ');
+  }
+  let left = maxSentences;
+  return text
+    .split(/(["“«][^"“”«»]*(?:["”»]|$))/)
+    .map((seg) => {
+      if (/^["“«]/.test(seg)) return seg;
+      const ss = splitSentences(seg);
+      const kept = ss.slice(0, Math.max(0, left));
+      left -= ss.length;
+      return kept.length === ss.length ? seg : kept.join(' ');
+    })
+    .filter((seg) => seg.trim())
+    .join(' ')
+    .replace(/ *(\n+) */g, '$1')
+    .replace(/ {2,}/g, ' ')
+    .trim();
 }
 
 // ---------------------------------------------------------------------------

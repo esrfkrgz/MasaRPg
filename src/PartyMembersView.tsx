@@ -1,4 +1,3 @@
-import React from 'react';
 import type { AdventurerParty, GuildSystemState } from './guildSimulation';
 import { memberAge, memberTies, TRAIT_HINT, type PartyMember } from './guildMembers';
 import { PortraitThumb } from './PortraitView';

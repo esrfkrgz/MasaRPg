@@ -1,6 +1,7 @@
 import type { SettlementId, WorldEconomyState } from './economySimulation';
+import { getLeaderFamily, getRuler } from './leaderFamilies';
 import { getSettlementContent } from './settlements';
-import { addReputation } from './settlementPolitics';
+import { addReputation, getSettlementName } from './settlementPolitics';
 import { locative } from './turkishText';
 
 /**
@@ -39,6 +40,8 @@ export type RumorTopic =
   | 'adventurer_death'
   | 'party_feat'
   | 'party_split'
+  /** Yönetici ailelerin gerilimleri (leaderFamilies.ts) */
+  | 'family_tension'
   // Oyuncunun yaptıkları (actor: dışarıdan görünüşü)
   | 'stranger_good'
   | 'stranger_bad'
@@ -174,6 +177,8 @@ const ECHO_CAP = 30;
 
 function learn(state: WorldEconomyState, r: Rumor, where: SettlementId, at: number, hops: number) {
   if (where === 'goblin-ini') return;
+  // Aile dedikodusu komşuya kadar gider, daha uzakta kimse o aileyi tanımaz
+  if (r.topic === 'family_tension' && hops > 1) return;
   const known = r.heard[where];
   if (!known || hops < known.hops) {
     r.heard[where] = { at: known ? Math.min(known.at, at) : at, hops };
@@ -210,8 +215,36 @@ export function spreadRumorsByCaravan(
   }
 }
 
+/** Bir ailenin söylentileri bu aralıkla değişir; söylenti daha erken unutulur, arada konu kapanır */
+const FAMILY_EVERY_DAYS = 24;
+const FAMILY_LIFE_DAYS = 14;
+
+/** Yönetici ailelerin gerilimleri sırayla halkın diline düşer (rastgelelik yok, yerleşimler farklı günlerde). */
+function stepFamilyTensions(state: WorldEconomyState, now: number) {
+  CIVILIZED.forEach((sid, i) => {
+    const day = Math.floor(now / DAY) + i * 5;
+    if (day % FAMILY_EVERY_DAYS !== 0) return;
+    const rulerId = getRuler(sid)?.id;
+    const newRuler = (state.rulers?.[sid]?.id ?? rulerId) !== rulerId;
+    const open = (getLeaderFamily(sid)?.tensions ?? []).filter(
+      (t) => !t.who.some((id) => state.npcFlags?.[id] || (newRuler && id === rulerId))
+    );
+    if (!open.length) return;
+    addRumor(state, {
+      topic: 'family_tension',
+      origin: sid,
+      at: now,
+      subjectId: `aile:${sid}`,
+      place: getSettlementName(sid),
+      what: open[Math.floor(day / FAMILY_EVERY_DAYS) % open.length].text,
+      lifeDays: FAMILY_LIFE_DAYS,
+    });
+  });
+}
+
 /** Günlük: ağızdan ağıza yayılma ve eskiyen söylentilerin unutulması. */
 export function stepRumorNetwork(state: WorldEconomyState, now: number) {
+  stepFamilyTensions(state, now);
   const rumors = ensure(state);
   for (const r of rumors) {
     for (const link of WORD_OF_MOUTH_LINKS) {
@@ -314,6 +347,8 @@ function rumorText(r: Rumor, hops: number, n: number | undefined): string {
       return hops >= 2
         ? `${place} birbirine düşmüş, kılıçlarını birbirine çekmişler; parti dağılmış.`
         : `${place} dağılmış; üyeleri handa yeni parti arıyor.`;
+    case 'family_tension':
+      return hops >= 1 ? `${place} tarafından gelenler anlatıyor: ${r.what ?? ''}` : (r.what ?? '');
     case 'refugees':
       return `${place} köylüleri evlerini bırakıp şehre kaçıyormuş.`;
     case 'stranger_good': {
@@ -364,7 +399,8 @@ export function getSettlementRumors(
       id: r.id,
       topic: r.topic,
       text: rumorText(r, h.hops, n),
-      reliability: h.hops === 0 ? 'Görgü tanığı' : h.hops === 1 ? 'Yolculardan duyuldu' : 'Kulaktan kulağa',
+      // Aile dedikodusunun görgü tanığı olmaz
+      reliability: r.topic === 'family_tension' ? 'Kulaktan kulağa' : h.hops === 0 ? 'Görgü tanığı' : h.hops === 1 ? 'Yolculardan duyuldu' : 'Kulaktan kulağa',
       hops: h.hops,
       ageDays: Math.max(0, (now - h.at) / DAY),
       toldCount: n,
@@ -373,5 +409,8 @@ export function getSettlementRumors(
     });
   }
   views.sort((a, b) => a.ageDays - b.ageDays);
-  return views.slice(0, limit);
+  // Tek bir aile dedikodusu konuşulur (önce buranınki); tehlike haberlerinin yerini kaplamasın
+  const family = views.filter((v) => v.topic === 'family_tension');
+  const keep = family.find((v) => v.hops === 0) ?? family[0];
+  return views.filter((v) => v.topic !== 'family_tension' || v === keep).slice(0, limit);
 }

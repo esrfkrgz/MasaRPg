@@ -38,7 +38,6 @@ export interface BeastLegend {
   status: 'yaşıyor' | 'öldü' | 'kayboldu';
   since: number;
   until?: number;
-  sightings: number;
   note: string;
 }
 
@@ -575,7 +574,6 @@ function stepLegends(
         groupId: pack.id,
         status: 'yaşıyor',
         since: now,
-        sightings: 1,
         note: 'Sol gözü kör, ak yeleli, olağandan iri bir kurt. Sürüsünü tuzaklardan uzak tutuyor.',
       };
       nat.legends.push(leg);
@@ -619,7 +617,6 @@ function stepLegends(
         status: 'yaşıyor',
         since: now,
         until: now + 30 * DAY,
-        sightings: 1,
         note: 'Kar beyazı, gümüş boynuzlu bir geyik. Elfler onu ormanın kutsal habercisi sayar; avlamak büyük uğursuzluktur.',
       };
       nat.legends.push(leg);
@@ -665,7 +662,6 @@ function stepLegends(
         groupId: bear.id,
         status: 'yaşıyor',
         since: now,
-        sightings: bear.raids ?? 3,
         note: 'Sırtında eski bir mızrak yarası olan dev, kapkara bir ayı. Köy ambarlarının yolunu ezbere biliyor.',
       };
       nat.legends.push(leg);
@@ -799,6 +795,3 @@ export function getFishYield(state: WorldEconomyState, key: 'irmak' | 'gol'): nu
   return Math.max(0.45, Math.min(1.1, 0.4 + 0.6 * f));
 }
 
-export function getWildfire(state: WorldEconomyState): WildfireState | undefined {
-  return state.nature?.wildfire;
-}

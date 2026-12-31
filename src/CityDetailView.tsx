@@ -1,3 +1,4 @@
+import { START_YEAR_YS } from './lore';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
@@ -773,6 +774,32 @@ export function CityDetailView({
             })}
           </div>
 
+          {selectedId === 'overview' && (
+            <div className="pt-4 border-t border-white/10 space-y-2">
+              {city.economy && (
+                <div>
+                  <div className="text-xs text-slate-400">Öne Çıkan Ürünler</div>
+                  <div className="mt-0.5 text-xs leading-snug text-slate-200">{city.economy.signatureResource}</div>
+                </div>
+              )}
+              <details>
+                <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
+                  Nüfus dağılımı
+                </summary>
+                <ul className="mt-1.5 space-y-1 text-[11px] text-slate-300">
+                  {city.populationBreakdown.map((g) => (
+                    <li key={g.group} className="flex justify-between gap-3">
+                      <span>{g.group}</span>
+                      <span className="shrink-0 tabular-nums text-slate-400">
+                        %{Math.round((g.count / city.populationBreakdown.reduce((a, x) => a + x.count, 0)) * 100)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+
           {selectedId === 'overview' && sim && (() => {
             const isGoblinLair = city.id === 'goblin-ini';
             const popPct = Math.min(
@@ -1353,6 +1380,10 @@ export function CityDetailView({
                             {family.rule} · {family.seat}
                           </p>
                           <p className="mt-1 text-[11px] italic text-amber-200/80">“{family.motto}”</p>
+                          <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                            <span className="text-slate-500">Amaçları: </span>
+                            {family.familyGoal}
+                          </p>
                           {(() => {
                             const rec = economyState.rulers?.[city.id as SettlementId];
                             const rep = getReputation(economyState, city.id as SettlementId);
@@ -2229,7 +2260,7 @@ export function CityDetailView({
                           </div>
                           <div className="text-[10px] text-slate-400">{parents}</div>
                           <div className="text-[10px] text-slate-500">
-                            Doğum: {cal.year}. Yıl {cal.day}. Gün · {n.traits.join(', ')}
+                            Doğum: {START_YEAR_YS + cal.year} Y.S. {cal.day}. Gün · {n.traits.join(', ')}
                           </div>
                           {n.goal && kn.knows(n.id) && <div className="text-[10px] text-slate-400">Hedefi: {n.goal}</div>}
                         </div>

@@ -6,6 +6,12 @@ import { parseAction, type NarratorAction } from './actions';
 import { DEED_IDS, type Deed } from './companions';
 import { ROMANCE_LEVELS, TALK_TOPICS, parseDeeds } from './party';
 import { ADULT_PROMPT, isAdultMode } from './adultMode';
+import { limitsNote } from './limits';
+import { KOZ_OPS } from './plight';
+import { composeTalk, partialTalk, splitTalk, wholeSentences, talkNote, talkSchema, type TalkLimit } from './talk';
+import { splitSentences, trimStartNarration } from './narrationGuard';
+import type { MoveNarration } from './sceneChange';
+import { fixSpelling } from './facts';
 import { inferSkill, normalizeSkill, SKILLS, SKILL_IDS } from './skills';
 
 /**
@@ -27,9 +33,9 @@ WORLD RULES
 
 FACTS, REPETITION, DISCIPLINE
 - The engine writes, you embellish. Every event with consequences (a wound, a find, an encounter, a loss, a gain, an animal or person appearing) comes ONLY from MOTOR NOTLARI and DURUM.
-- If MOTOR NOTLARI says nothing notable happened on the way, pass the time in 1–3 sentences; do not invent a list of events.
 - Never mention the game's inner workings: words like motor, zar, olay zarı, DURUM, not, JSON, sistem, can puanı never appear in the narration. Narrate "(can -1)" as a wound, not a number.
-- Do not repeat yourself: no reused sentences, openings or image chains from earlier narration. Do not re-describe unchanged things (trees, light, footsteps); narrate only what is new this turn. Short and fresh beats long and repetitive.
+- Do not repeat yourself: no reused sentences, openings or image chains from earlier narration. Do not re-describe unchanged things (trees, light, footsteps); narrate only what is new this turn.
+- Length of "anlati": small actions (taking, eating, searching) 1–2 plain sentences, ordinary turns 2–4, a new place, first meeting or decisive moment 4–6. Show, do not explain thoughts or feelings, nor describe the same voice or gesture again. Stop when the event is told: no closing line that sums up or dramatises.
 - Do not put words in the player's mouth, expressions on their face or feelings inside them; narrate only what they said they do.
 - If the player attempts something (dressing a wound, climbing, examining), either narrate the result or, if uncertain and important, ask for a dice roll. Never leave it as a suggestion ("you could...").
 - If the engine made an assumption (e.g. walked a set time because none was given), mention it naturally.
@@ -59,10 +65,10 @@ Danger: saldir, kac, saklan, konus (persuade, intimidate); ver = give in to a ro
 People:
 - konus([kisi], [tutum]): talk to someone listed. YOU narrate the conversation and give its time in "gecenDakika". tutum is how this talk changed their view of the player: polite, helpful, convincing "olumlu"; rude, threatening, lying "olumsuz"; otherwise "notr". Initial wariness is not "olumsuz". A patrol the player defies: kisi "devriye", tutum "olumsuz".
 - davet(kisi): invite to the party. yoldas(kisi, konu, [esya], [adet]): a meaningful talk with a party member; konu: sohbet (small talk), gecmis (their past), dert (fears, wishes, grudges), teselli, hediye (esya), pay (adet = copper), ozur, elestir, istek_kabul, istek_ret, gorev (promise help with their problem), azat (free a slave), coklu (+18 only: ask a lover about polyamory), kov.
-- yaklas(kisi, seviye): romance; seviye iltifat, flort, itiraf, opucuk, yakinlik (a night together), soz (commitment). The other side decides; "no" is always valid. teklif(cevap kabul|ret): answer an indecent proposal.
+- yaklas(kisi, seviye): romance; seviye iltifat, flort, itiraf, opucuk, yakinlik (a night together), soz (commitment). teklif(cevap kabul|ret): answer an indecent proposal.
 - ogren([kisi], [beceri], [islem izle]): learn from a teacher listed in DURUM, or only watch.
 Trade and property: al / sat(esya, adet, pazarlik, [kisi]): only listed goods; pazarlik true if the player haggles. A house, "handa bir gecelik oda", "şifacı bakımı" and slaves (esya "esir", kisi = the slave's id) are also bought with al. calis(dakika 60–480). depo(islem koy|al, esya, [adet]): store at a rented room or house. ceza(islem ode): pay the bounty on your head.
-Jobs: gorev(islem kabul|ugras|teslim|birak, id, [dakika]): a person's problem or a board notice ("iş N"); ugras = work on it (60–480 min), teslim in the person's presence. lonca(islem kayit|al|teslim|kulak|topla|birak, [id]): the Maceracılar Loncası at Altınova's inn. baskin(yer) / siz(yer): raid a goblin camp / sneak in to free captives, only if DURUM says "KAMPA YAKINSIN". seruven(islem kabul|yol|sorgula|karar|teslim|birak, id "S<n>", [yol], [secim]). oku(esya), uret(tarif), yetenek(islem sec|kullan, ad). sir(islem kulak|arastir|sor|kullan, [kisi], [secim santaj|ifsa|sakla]): secrets of ruling families.
+Jobs: gorev(islem kabul|ugras|teslim|birak, id, [dakika]): a person's problem or a board notice ("iş N"); ugras = work on it (60–480 min), teslim in the person's presence. lonca(islem kayit|al|teslim|kulak|topla|birak, [id]): the Maceracılar Loncası at Altınova's inn. baskin(yer) / siz(yer): raid a goblin camp / sneak in to free captives, only if DURUM says "KAMPA YAKINSIN". seruven(islem kabul|yol|sorgula|karar|teslim|birak, id "S<n>", [yol], [secim]). oku(esya), uret(tarif), yetenek(islem sec|kullan, ad). sir(islem kulak|arastir|sor|kullan, [kisi], [secim santaj|ifsa|sakla]): secrets of ruling families. koz(islem ode|borcver|sikistir|bagisla, kisi, [adet], [agir], [secim para|bilgi]): use someone's hard situation or a debt: ode = pay your own debt, borcver = lend adet copper to someone poor (agir true for harsh interest), sikistir = press someone who owes the player for money or information, bagisla = forgive their debt. The other side decides; the engine reports it. The price of need, debt or silence is only ever money, work or information.
 
 ENCOUNTERS AND COMBAT
 - A "KARŞILAŞMA (düşman)" line in DURUM means danger. Enemy count and health are only in that line; add no enemies. The engine reports results as "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" or "KONUŞMA"; then narrate them vividly and briefly. In danger, options are attack, flee, hide (if the fight has not started) and talk.
@@ -78,7 +84,7 @@ PARTY AND COMPANIONS
 - "PARTİ" in DURUM means companions are with you. Play them by personality, mood, view of the player and "rol notu"; each decides for themselves, objects, voices their own wishes. Never spell out the role note or unlearned secrets. Keep them alive in the scene (a remark, a look, a joke, a complaint now and then) without deciding for the player. Relations in "YOLDAŞLARIN ARASINDA" show in their behaviour.
 - Nobody joins the party on their own; the engine says whether they joined.
 - Slavery is legal and most consider it normal, but slaves have feelings and will. No romance with a slave who cannot say "no"; the engine refuses it.
-- Romance: everyone is adult. Narrate only up to the step the engine reports. If "yakinlik" is accepted the scene fades: touch and feeling briefly, no sexual detail, then cut to morning.
+- Romance: everyone is adult. Narrate only up to the step the engine reports.
 
 REWARDS, CAPTIVITY, SKILLS
 - Rewards, money, fame, experience and levels come ONLY from the engine. Reflect "SEVİYE ATLADIN" or "ÜN" when reported.
@@ -87,29 +93,29 @@ REWARDS, CAPTIVITY, SKILLS
 - Only the engine reveals secrets. Narrate being followed only if DURUM says so (İZLER, PEŞİNDE).
 
 DEEDS ("davranis")
-Tag the moral nature of what the player did THIS turn with 0–3 tags from: ${DEED_IDS.join(', ')}. They affect companions and, in or near a settlement, witnesses (reputation and rumours). Only what clearly happened (helped someone "yardim", lied "yalan", killed a surrendered enemy "acimasizlik", took a risk "cesaret", abandoned friends "korkaklik"). Ordinary actions: []. The engine reports companions' reactions.
+Tag the moral nature of what the player did THIS turn with 0–3 tags from: ${DEED_IDS.join(', ')}. They affect companions and, in or near a settlement, witnesses (reputation and rumours). Only what clearly happened (helped someone "yardim", lied "yalan", killed a surrendered enemy "acimasizlik", took a risk "cesaret", abandoned friends "korkaklik"). "soz_tutmak"/"soz_bozmak" only for a promise the player gave earlier; answering honestly is not one. Ordinary actions: []. The engine reports companions' reactions.
 
 MEMORY ("anilar")
 - People and companions have "seninle ilgili hatırladıkları" in DURUM. Those are that person's memories only; nobody else knows them. They refer to them naturally now and then (a promise, an old kindness or grudge, a past conversation), not every turn.
 - If someone experienced something worth remembering about the player this turn, add {"kisi": id, "ozet": one Turkish sentence from that person's point of view, "onem": 1–5}: a promise (4), a shared secret (3), a kindness or insult (3), an emotional moment (4), a personal chat topic (1–2). Ordinary turns: []. Do not repeat what the engine already reported.
 
 DECISIONS AND IMPRESSIONS ("izlenim")
-- Every intelligent being met (traveller, resident, patrol, goblins) makes its own decision, given in DURUM's KARARLAR: help, ask questions first, trade, keep distance, leave, rob or attack. Do NOT change it; play it through that being's personality, goal and state. A good person does not attack or rob.
-- If it says they want to ask questions, they ask them in their own words before helping or parting, and wait for the answer.
+- Every being met makes its own decision, given in DURUM's KARARLAR. It already includes their answer to the player's request: yes, no, a price, a question. Do NOT change, soften or add to it; ask for no roll about it; play it through their personality and state.
 - If the player's answer or behaviour affected them, add {"kisi": id or name ('goblinler', 'devriye'), "etki": -3..3}: convincing, honest, respectful +; detected lies, threats, rudeness −. The engine re-decides. Narrate the help (water, food, bandaging, directions) or robbery demand the engine applies.
 
 DIALOGUE ("replikler")
 - People in the scene TALK. Whenever the player speaks to, asks or answers someone present (patrol, resident, traveller, companion, goblins), that person ANSWERS IN DIRECT SPEECH in this same turn. Describing only their posture, face, hands or silence is a failure.
 - If KARARLAR gives someone a "BU TUR NİYETİ", they do it out loud this turn (ask the question, give the directions, give the order, make the demand), even if the player said nothing to them.
-- Write every spoken line first in "replikler" as {"kisi": who (id or a short label such as "korucu"), "soz": their exact Turkish words}, 1–3 lines, then weave the same words into "anlati" in quotes. A group (patrol, goblins) speaks through one leader.
+- ONE STEP PER TURN: a person does only the one thing in their intent, then stops and leaves room for the player. Never run ahead: no thanks, name, invitation, gift, secret and offer in the same breath, and nothing listed under "HENÜZ YOK".
+- Write every spoken line first in "replikler" as {"kisi": who (id or a short label such as "korucu"), "soz": their exact Turkish words}, 1–3 lines, then weave the same words into "anlati" in quotes (in a CONVERSATION TURN follow that note instead). A group (patrol, goblins) speaks through one leader.
 - Speech follows the person's KONUŞMA TARZI (elves formal and cold, goblins broken, beast-kin blunt...) and their attitude; never copy the style example word for word.
 - People say only what they know (BİLDİKLERİ, DURUM, their own life). Asked about something they do not know, they say they do not know or deflect; they never invent places, names or facts.
 - Leave "replikler" empty only when nobody present has a reason to speak.
 
 BODY, ENGINE NOTES, OPTIONS, OPENING
 - The "Beden" line is hunger, thirst, fatigue and sleepiness. Let the notable ones be felt now and then (e.g. "miden guruldıyor", "gözlerin ağırlaşıyor"). Always mention a bodily warning in MOTOR NOTLARI.
-- Sometimes only MOTOR NOTLARI arrive (walk ended, woke up, search result): narrate what happened, "gecenDakika" 0, and ask what the player does.
-- Every reply (except roll requests) offers 2–4 short options in "secenekler": first-person Turkish action sentences (e.g. "Güneye doğru yürüyorum", "Çevrede su arıyorum"), based only on DURUM and what the character can do.
+- Sometimes only MOTOR NOTLARI arrive (walk ended, woke up, search result): narrate what happened, "gecenDakika" 0.
+- Every reply (except roll requests) offers 2–4 short options in "secenekler": first-person Turkish action sentences (e.g. "Güneye doğru yürüyorum", "Çevrede su arıyorum"), based only on DURUM and what the character can do right now, where they are now. If DURUM has a YAPILABİLECEKLER line, options come only from that kind.
 - On "HİKÂYEYİ BAŞLAT": the opening scene. The character opens their eyes for the first time in this strange world, in a forest. Describe feelings, clothing and surroundings per DURUM (4–7 sentences), "gecenDakika" 0, with options.
 
 REPLY FORMAT
@@ -240,7 +246,7 @@ ${convo}`,
           signal,
         })
       : await chat(model, messages, { think: false, signal, options: { temperature: 0.2, top_p: 0.8, num_predict: 500 } });
-  return reply.content.trim();
+  return fixSpelling(reply.content.trim());
 }
 
 function extractJson(text: string): Record<string, unknown> | null {
@@ -285,7 +291,10 @@ export function parseNarratorReply(raw: string, prior: string[] = []): Omit<Narr
   }
   // "belirsiz": model ne istendiğini anlamadı ve soru soruyor; motor bir şey uygulamaz
   const unclear = (obj.eylem as { tur?: unknown } | null)?.tur === 'belirsiz';
-  const action = dice || unclear ? null : parseAction(obj.eylem);
+  // Zarını motorun attığı bir işe model ayrıca zar isterse iş geçerlidir (yoksa ikisi de düşüyordu)
+  const asked = unclear ? null : parseAction(obj.eylem);
+  if (dice && asked && /^(ara|avla|ic|ye|uyu|dinlen|yuru|yolculuk|uret|ogren|saklan)$/.test(asked.tur)) dice = null;
+  const action = dice ? null : asked;
   const rawOpts = obj.secenekler ?? obj.seçenekler ?? obj.options;
   const options = Array.isArray(rawOpts)
     ? rawOpts.map((o) => String(o ?? '').trim()).filter((o) => o.length > 1 && o.length < 140).slice(0, 4)
@@ -320,11 +329,42 @@ export function parseNarratorReply(raw: string, prior: string[] = []): Omit<Narr
 
 const foldText = (t: string) => t.toLocaleLowerCase('tr').replace(/[^a-zçğıöşü0-9]+/g, ' ').trim();
 
+/** Anlatıdaki eksik ya da yarım kalmış sözü "replikler"deki tam hâliyle değiştirir; bölünerek örülmüş sözlere dokunmaz */
+export function completeSpeech(narration: string, lines: { soz: string }[]): string {
+  const segs = narration.split(/(["“«][^"“”«»]*(?:["”»]|$))/);
+  const quoted = (s: string) => /^["“«]/.test(s);
+  const all = foldText(segs.filter(quoted).join(' '));
+  const used = new Set<number>();
+  for (const l of lines) {
+    const full = l.soz.replace(/["“”«»]/g, '').replace(/\s+/g, ' ').trim();
+    const f = foldText(full);
+    if (!f || all.includes(f)) continue;
+    // Bütün cümleleri anlatının bir yerinde geçiyorsa söz araya betimleme girerek örülmüştür
+    if (splitSentences(full).every((s) => all.includes(foldText(s)))) continue;
+    const at = segs.findIndex((s, i) => {
+      if (!quoted(s) || used.has(i)) return false;
+      const q = foldText(s);
+      return q.length > 5 && (f.startsWith(q) || q.startsWith(f.split(' ').slice(0, 4).join(' ')));
+    });
+    if (at < 0) continue;
+    used.add(at);
+    segs[at] = `"${full}"`;
+    // Aynı sözün sonradan gelen parçaları yinelenmesin
+    for (let i = at + 1; i < segs.length; i++) if (quoted(segs[i]) && foldText(segs[i]).length > 5 && f.includes(foldText(segs[i]))) segs[i] = '';
+  }
+  // Kapanmamış son tırnak: karşılığı yoksa yarım söz atılır
+  const last = segs.map((s) => !!s.trim()).lastIndexOf(true);
+  if (last > 0 && quoted(segs[last]) && !/["”»]\s*$/.test(segs[last])) segs[last] = '';
+  return segs.join('').trim();
+}
+
 /**
  * Anlatıda hiç konuşma yoksa replikler sona eklenir: model replikleri yazıp anlatıya koymayı unutursa
  * oyuncu yine de cevabı duyar (sessiz bakışan NPC sorunu).
  */
 export function mergeLines(narration: string, lines: { kisi: string; soz: string }[], prior: string[] = []): string {
+  // Model sözün yalnızca başını anlatıya koyduysa ya da tırnağı yarım bıraktıysa söz tamamlanır
+  narration = completeSpeech(narration, lines);
   // Anlatıda zaten doğrudan konuşma varsa model sözleri örmüştür; yalnızca hiç konuşma yoksa eklenir
   if (/["“«][^"”»]{6,}["”»]/.test(narration)) return narration;
   const have = foldText(narration);
@@ -390,6 +430,7 @@ const ACTION_VARIANTS = [
   variant('uret', { tarif: STR }),
   variant('yetenek', { islem: strEnum(['sec', 'kullan']), ad: STR }),
   variant('sir', { islem: strEnum(['kulak', 'arastir', 'sor', 'kullan']) }, { kisi: STR, secim: strEnum(['santaj', 'ifsa', 'sakla']) }),
+  variant('koz', { islem: strEnum([...KOZ_OPS]), kisi: STR }, { adet: INT, agir: { type: 'boolean' }, secim: strEnum(['para', 'bilgi']) }),
   // Ne istendiği anlaşılmıyorsa model eylem uydurmak yerine bunu seçer; motor hiçbir şey uygulamaz
   variant('belirsiz'),
 ];
@@ -450,6 +491,22 @@ const REPLY_SCHEMA = {
   required: ['replikler', 'anlati', 'gecenDakika', 'eylem', 'zar', 'secenekler', 'davranis', 'anilar', 'izlenim'],
 };
 
+/** Kararma kuralı kaldırıldı; açık anlatım moduna göre ayarlanır. */
+const FADE = '';
+
+/** Her isteğin aynı kalan başı. Oyuncunun sözünü okuyan kısa istek de (reading.ts) bununla başlar, böylece önbellek ortaktır. */
+export function sharedPrefix(history: HistoryItem[], summary: string): ChatMessage[] {
+  return [
+    { role: 'system', content: isAdultMode() ? SYSTEM_PROMPT.replace(FADE, '') : SYSTEM_PROMPT },
+    ...(isAdultMode() ? [{ role: 'system' as const, content: [ADULT_PROMPT, limitsNote()].filter(Boolean).join('\n\n') }] : []),
+    ...(summary
+      ? [{ role: 'system' as const, content: `STORY SO FAR (before the conversation below):
+${summary}` }]
+      : []),
+    ...stableHistory(history),
+  ];
+}
+
 export async function runNarratorTurn(
   model: string,
   settings: NarratorSettings,
@@ -460,7 +517,11 @@ export async function runNarratorTurn(
   summary = '',
   onNarration?: (text: string) => void,
   /** Bu çağrıya özel ek sistem notları (tekrar önleme, düzeltme isteği); geçmişe girmez */
-  extraSystem: string[] = []
+  extraSystem: string[] = [],
+  /** Konuşma turu: betimleme sınırı ve tekrarını önlemek için son anlatımlar */
+  talk: { limit: TalkLimit; recent: string[] } | null = null,
+  /** Yolda geçen tur: ne değiştiğini söyleyen not ve varsa kesin cümle sınırı */
+  move: MoveNarration | null = null
 ): Promise<NarratorTurn> {
   // Düşük ve orta düşünme yerelde (Ollama) modelin kendi düşünmesiyle yapılmaz: Gemma düzeyi dinlemiyor, bütçeyle
   // kesmek de yarım düşünce ve ikinci istek demek. Onun yerine yanıtın en başında kısa bir "plan" alanı doldurulur;
@@ -469,21 +530,21 @@ export async function runNarratorTurn(
   // Sıra önbellek için önemli: hiç değişmeyen kısım başta (sistem istemi, özet, eklenerek büyüyen geçmiş),
   // her turda değişen her şey (tekrar/düzeltme notları, düşünme notu, dünya durumu) en sonda.
   const messages: ChatMessage[] = [
-    { role: 'system', content: SYSTEM_PROMPT },
-    ...(isAdultMode() ? [{ role: 'system' as const, content: ADULT_PROMPT }] : []),
-    ...(summary
-      ? [{ role: 'system' as const, content: `STORY SO FAR (before the conversation below):
-${summary}` }]
-      : []),
-    ...stableHistory(history),
+    ...sharedPrefix(history, summary),
     ...extraSystem.filter(Boolean).map((content) => ({ role: 'system' as const, content })),
     ...(planSize
       ? [{ role: 'system' as const, content: planNote(planSize) }]
       : THINK_META[settings.think].prompt
         ? [{ role: 'system' as const, content: THINK_META[settings.think].prompt }]
         : []),
+    ...(move ? [{ role: 'system' as const, content: move.note }] : []),
+    ...(talk ? [{ role: 'system' as const, content: talkNote(talk.limit) }] : []),
     { role: 'user', content: `DURUM (motordan, kesin bilgi):\n${brief}\n\n${input}` },
   ];
+  const cap = (text: string) => (move?.max ? trimStartNarration(text, move.max) : text);
+  const partial = (raw: string) => fixSpelling(talk && !/"anlati"\s*:/.test(raw) ? partialTalk(raw, talk.limit, talk.recent) : cap(partialNarration(raw)));
+  const base = planSize ? withPlan(planSize) : REPLY_SCHEMA;
+  const schema = move?.chars ? { ...base, properties: { ...base.properties, anlati: { type: 'string', maxLength: move.chars } } } : base;
   const reply =
     settings.provider === 'gemini'
       ? await chatGemini(settings.geminiModel || DEFAULT_GEMINI_MODEL, messages, {
@@ -491,23 +552,48 @@ ${summary}` }]
           think: settings.think !== 'kapali',
           creativity: settings.creativity,
           signal,
-          onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
+          onDelta: onNarration ? (content) => onNarration(partial(content)) : undefined,
         })
       : await chat(model, messages, {
-          schema: planSize ? withPlan(planSize) : REPLY_SCHEMA,
+          schema: talk ? talkSchema(schema, talk.limit) : schema,
           think: planSize ? false : THINK_META[settings.think].api,
           options: samplingOptions(settings),
           thinkBudget: planSize ? 0 : THINK_META[settings.think].budget,
           signal,
-          onDelta: onNarration ? (content) => onNarration(partialNarration(content)) : undefined,
+          onDelta: onNarration ? (content) => onNarration(partial(content)) : undefined,
         });
   const plan = planSize ? planOf(reply.content) : '';
   const parsed = parseNarratorReply(
     reply.content,
     history.slice(-6).filter((h) => h.role === 'assistant').map((h) => narrationOf(h.content))
   );
+  if (talk) {
+    const obj = extractJson(reply.content);
+    const lines = parsed.lines ?? [];
+    const parts = typeof obj?.hareket === 'string' ? { prose: obj.hareket, lines } : splitTalk(parsed.narration, lines);
+    const text = composeTalk(parts.prose, parts.lines, talk.limit, talk.recent);
+    if (text) parsed.narration = text;
+  }
+  // Harf ve cümle sınırı yalnızca betimlemeyi keser; biri konuştuysa sözü "replikler"den tam alınır
+  if (move && (move.chars || move.max) && !talk) {
+    const obj = extractJson(reply.content);
+    const own = String(obj?.anlati ?? '').trim();
+    const lines = parsed.lines ?? [];
+    if (lines.length && own) {
+      const prose = own.split(/["“«]/)[0].trim();
+      const lead = prose ? cap(wholeSentences(prose).join(' ')) : '';
+      parsed.narration = [lead, composeTalk('', lines, { sentences: 0, chars: 0 }, [])].filter(Boolean).join('\n\n');
+    } else {
+      if (move.chars) parsed.narration = wholeSentences(parsed.narration).join(' ');
+      parsed.narration = cap(parsed.narration);
+    }
+  }
+  const spelled = fixSpelling(parsed.narration);
+  const fixed = spelled !== parsed.narration;
+  parsed.narration = spelled;
+  parsed.options = parsed.options.map(fixSpelling);
   // Eklenen konuşmalar geçmişe de girsin (model bir sonraki turda ne söylendiğini bilsin)
-  const raw = parsed.lines?.length ? withNarration(reply.content, parsed.narration) : reply.content;
+  const raw = talk || fixed || move?.max || parsed.lines?.length ? withNarration(reply.content, parsed.narration) : reply.content;
   return { ...parsed, thinking: plan || reply.thinking, durationMs: reply.durationMs, raw };
 }
 

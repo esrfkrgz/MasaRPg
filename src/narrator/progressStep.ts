@@ -7,6 +7,8 @@ import { activeCombos, resolveTaunt, type Encounter, type Foe } from './combat';
 import { rollDie } from './dice';
 import { members } from './party';
 import { describeSagas, stepSagas } from './questEngine';
+import { describeStory, stepStory } from './storyDirector';
+import { describeOpening, stepOpening } from './openingQuest';
 import { describeTeachers } from './learning';
 import { RECIPES } from './crafting';
 import {
@@ -26,7 +28,6 @@ import {
   progressChanged,
   raceTraits,
   RACE_TRAIT_LABEL,
-  rankLabel,
   skillCheck,
   skillLevel,
   SKILLS,
@@ -112,6 +113,12 @@ export function stepProgress(w: ProgressWorld, hours: number): ProgressStep {
       }
     }
   }
+  // Hikâye yönetmeni: öğlen kararı, bekleyen sahneler, dövüşle biten hikâye adımları
+  notes.push(...stepStory({ k: w.k, economy: w.economy, character: c, minutes: w.minutes, busy: w.busy || !!encounter }));
+  // Açılış görevi: elfin yeri, geri gelen goblinler
+  const op = stepOpening({ ...w, busy: w.busy || !!encounter }, hours);
+  notes.push(...op.notes);
+  encounter ??= op.encounter;
   // İzler ve peşindekiler
   const tr = stepTrails(w, hours);
   notes.push(...tr.notes);
@@ -241,13 +248,11 @@ export function describeProgress(c: PlayerCharacter, k: PlayerKnowledge, economy
   const t = describeTeachers(k, economy, c);
   if (t) lines.push(t);
   lines.push(...describeSagas(c, k, now));
+  lines.push(...describeStory(c, k, now));
+  lines.push(...describeOpening(c, k));
   lines.push(...describeTrails(c, k, economy, now));
   const season = getGameCalendar(now).season;
-  if (season === 'winter' && p.wounds.some((w) => w.severity === 2)) lines.push('Kış: dağ yamaçlarında kar çiçeği açar.');
+  if (season === 'winter' && p.wounds.some((w) => w.severity === 2)) lines.push('İPUCU (ağır yaran için; yerliler bilir): kışın dağ yamaçlarında kar çiçeği açar, şifacılar onu ağır yaralarda kullanır.');
   return lines;
 }
 
-/** Panel ve özet için: rütbe sözcüğü */
-export function skillRank(c: PlayerCharacter, id: (typeof SKILL_IDS)[number]): string {
-  return rankLabel(skillLevel(c, id));
-}

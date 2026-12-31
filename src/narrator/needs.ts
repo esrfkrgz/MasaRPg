@@ -68,6 +68,13 @@ export function crossingNote(id: NeedId, level: number): string {
   return t[id][level];
 }
 
+/** Dinlenmenin sonunda bedenin gerçek hâli: anlatıcı "gücün yerine geldi" diye uydurmasın */
+export function restedNote(tired: number): string {
+  if (tired < 30) return 'Dinçsin.';
+  const more = Math.ceil((((tired - 25) / 25) * 60) / 5) * 5;
+  return `${tired < 55 ? 'Biraz toparlandın ama tam dinlenmiş değilsin' : 'Hâlâ yorgunsun'}; iyice dinlenmek için ~${more} dk daha gerek.`;
+}
+
 export function describeNeeds(n: Needs): string {
   return NEED_IDS.map((id) => `${NEED_LABEL[id]} ${Math.round(n[id])}/100 (${needWord(id, n[id])})`).join(', ');
 }

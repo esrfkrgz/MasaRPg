@@ -1,6 +1,8 @@
 import type { SettlementId } from '../economySimulation';
 import type { LandmarkId } from '../worldData';
 import { rollDie } from './dice';
+import { type GrownInfo } from './grown';
+import { limits, personOff, withoutTopics } from './limits';
 
 export type PolyView = 'acik' | 'belki' | 'kapali';
 
@@ -87,12 +89,14 @@ export const POLY_LABEL: Record<PolyView, string> = {
 export const FEMBOY_NOTE = 'femboy: açıkça yetişkin bir erkek, narin ve kadınsı bir tarzı var (süslü giysiler, uzun saç, ince yapı) ve bunu keyifle taşır';
 
 /** Bir sakin ya da kişi için anlatıcıya giden +18 rol notu */
-export function adultPersonNote(id: string, female: boolean, age: number): string | null {
-  if (age < 18) return null;
+export function adultPersonNote(id: string, female: boolean, age: number, who: Pick<GrownInfo, 'words'>): string | null {
+  if (personOff(id)) return null;
   const a = adultProfile({ id, female, age });
   const p: string[] = [];
   if (a.femboy) p.push(FEMBOY_NOTE);
-  p.push(`arzusu: ${a.libido >= 70 ? 'yüksek' : a.libido >= 45 ? 'orta' : 'düşük'}; hoşlandıkları: ${a.desires.join(', ')}`);
+  // Kimliği kalır; romantik notu gitmez
+  if (a.femboy && !limits().kinds.femboy) return p.join('; ');
+  p.push(`arzusu: ${a.libido >= 70 ? 'yüksek' : a.libido >= 45 ? 'orta' : 'düşük'}; hoşlandıkları: ${withoutTopics(a.desires).join(', ')}`);
   return p.join('; ');
 }
 
@@ -139,7 +143,7 @@ export function makeStrangerSpec(lm: LandmarkId | null, elfLand: boolean): Stran
   const race: 'insan' | 'elf' = elfLand && rollDie(100) <= 70 ? 'elf' : rollDie(100) <= 12 ? 'elf' : 'insan';
   const first = race === 'elf' ? pickOf(NAMES_ELF) : female ? pickOf(NAMES_F) : pickOf(NAMES_M);
   const name = `${first} ${pickOf(SURNAMES)}`;
-  const age = race === 'elf' ? 90 + rollDie(200) : 21 + rollDie(17);
+  const age = race === 'elf' ? 140 + rollDie(200) : 21 + rollDie(17);
   const occupation = pickOf((lm && JOBS[lm]) || ['yoldan geçen bir gezgin', 'yalnız yolculuk eden bir paralı asker', 'gezgin bir şifacı']);
   const body = female
     ? pickOf(['kıvrımlı ve kendinden emin', 'uzun boylu, atletik', 'dolgun dudaklı, kalın kirpikli', 'ince belli, uzun saçlı'])
@@ -163,6 +167,8 @@ export interface IndecentOffer {
   /** Teklifi yapanın tarifi */
   by: string;
   byName: string;
+  /** Yaşı (eski kayıtlarda yok) */
+  age?: number;
   /** Teklifin hedefi: 'oyuncu' ya da yoldaş kimliği */
   target: string;
   /** Ne istiyor (rol notu) */
@@ -177,13 +183,13 @@ export interface IndecentOffer {
 }
 
 const OFFERERS = [
-  { name: 'Gideon Krell', by: 'şişman, yüzükleri parlayan bir ipek tüccarı', sleazy: true },
-  { name: 'Morwen Slate', by: 'soğuk bakışlı, zengin bir dul tefeci', sleazy: true },
-  { name: 'Barnaby Thistle', by: 'terli alınlı, gümrük defterini tutan bir kâtip', sleazy: true },
-  { name: 'Lady Severine Ashcombe', by: 'pahalı kürkler giymiş, sıkılmış bir soylu kadın', sleazy: false },
-  { name: 'Corvin Hask', by: 'göz kırpan, altın dişli bir kervan sahibi', sleazy: true },
-  { name: 'Ottilie Brand', by: 'kahkahası yüksek, varlıklı bir genelev işletmecisi', sleazy: false },
-  { name: 'Percival Mott', by: 'kibirli, genç bir lonca muhasebecisi', sleazy: true },
+  { name: 'Gideon Krell', female: false, by: 'şişman, yüzükleri parlayan bir ipek tüccarı', age: 52, sleazy: true },
+  { name: 'Morwen Slate', female: true, by: 'soğuk bakışlı, zengin bir dul tefeci', age: 47, sleazy: true },
+  { name: 'Barnaby Thistle', female: false, by: 'terli alınlı, gümrük defterini tutan bir kâtip', age: 44, sleazy: true },
+  { name: 'Lady Severine Ashcombe', female: true, by: 'pahalı kürkler giymiş, sıkılmış bir soylu kadın', age: 38, sleazy: false },
+  { name: 'Corvin Hask', female: false, by: 'göz kırpan, altın dişli bir kervan sahibi', age: 41, sleazy: true },
+  { name: 'Ottilie Brand', female: true, by: 'kahkahası yüksek, varlıklı bir genelev işletmecisi', age: 49, sleazy: false },
+  { name: 'Percival Mott', female: false, by: 'kibirli, otuzlarında bir lonca muhasebecisi', age: 32, sleazy: true },
 ];
 
 const ASKS = [
@@ -193,8 +199,13 @@ const ASKS = [
   'bir akşam yemeğinde onun "eşlikçisi" olmak ve gecenin geri kalanında ne isterse',
 ];
 
-export function makeOffer(sid: SettlementId, target: string, now: number): IndecentOffer {
-  const o = pickOf(OFFERERS);
+export const offererFemale = (byName: string) => OFFERERS.find((o) => o.name === byName)?.female;
+
+/** Teklif eden, hedefiyle aynı cinsiyetten ve bu içerik kapalı mı */
+export const offerOff = (byName: string, targetFemale: boolean) => !limits().kinds.escinsel && OFFERERS.some((o) => o.name === byName && o.female === targetFemale);
+
+export function makeOffer(sid: SettlementId, target: string, now: number, targetFemale = false): IndecentOffer {
+  const o = pickOf(OFFERERS.filter((x) => !offerOff(x.name, targetFemale)));
   const kind = pickOf(['para', 'para', 'para', 'bilgi'] as const);
   const amount = kind === 'para' ? 60 + rollDie(20) * 10 : 0;
   const text = kind === 'para' ? `${amount} bakır` : 'şehirde dönen karanlık bir sır (anlatıcı bir söylenti olarak anlatır)';
@@ -202,8 +213,9 @@ export function makeOffer(sid: SettlementId, target: string, now: number): Indec
     id: `teklif_${now}`,
     by: o.by,
     byName: o.name,
+    age: o.age,
     target,
-    ask: pickOf(ASKS),
+    ask: pickOf([...withoutTopics(ASKS as string[]), 'bir akşam yemeğinde ona eşlik etmek'].slice(0, Math.max(1, withoutTopics(ASKS as string[]).length))),
     reward: { kind, amount, text },
     sid,
     at: now,

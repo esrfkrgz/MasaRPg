@@ -1,11 +1,14 @@
-import { serviceBlock } from '../strangers';
+import { isHeldAtGate, serviceBlock } from '../strangers';
 import type { WorldEconomyState } from '../economySimulation';
 import type { PlayerKnowledge } from '../playerKnowledge';
 import { effectiveTrust } from '../settlementPolitics';
 import type { InstantResult } from './actions';
 import type { PlayerCharacter } from './character';
-import { findItem, formatMoney, ITEMS, itemByName } from './items';
-import { members, type Companion } from './party';
+import { findItem, formatMoney, ITEMS } from './items';
+import { getParty, members, type Companion } from './party';
+import { shelterTeacher } from './openingQuest';
+import { closeDeal, openDeal } from './dealings';
+import { setBeat } from './beats';
 import {
   addSkillXp,
   factionOf,
@@ -16,6 +19,7 @@ import {
   raiseGate,
   rankLabel,
   skillGate,
+  skillCheck,
   skillLevel,
   SKILLS,
   TEACHER_GATE,
@@ -78,7 +82,7 @@ const TEACH_RULES: [RegExp, Partial<Record<SkillId, number>>][] = [
 
 /** Yoldaşların öğretebildikleri */
 const COMPANION_TEACH: Record<string, Partial<Record<SkillId, number>>> = {
-  yd_lyra: { yay: 6, iz: 5, gizlilik: 5 },
+  yd_lyra: { yay: 6, iz: 5, gizlilik: 5, otlar: 4, yon: 4, avcilik: 3 },
   yd_torvin: { avcilik: 6, iz: 6, tuzak: 5, deri: 4 },
   yd_rowan: { kilic: 5, kalkan: 6, mizrak: 4 },
   yd_sera: { gizlilik: 5, sokak: 6, yalan: 5 },
@@ -113,7 +117,7 @@ function teacherFromCompanion(c: Companion): Teacher | null {
 }
 
 /** Bulunduğun mekânda ders verebilecekler */
-export function teachersHere(k: PlayerKnowledge, economy: WorldEconomyState): Teacher[] {
+export function teachersHere(k: PlayerKnowledge, economy: WorldEconomyState, c: PlayerCharacter): Teacher[] {
   const out: Teacher[] = [];
   const sid = k.currentSettlement;
   const lm = sid ? getPlace(k) : null;
@@ -121,7 +125,8 @@ export function teachersHere(k: PlayerKnowledge, economy: WorldEconomyState): Te
     const t = teacherFromPerson(p, sid);
     if (t) out.push(t);
   }
-  for (const m of members()) {
+  const host = shelterTeacher(k, c);
+  for (const m of host ? [...members(), host] : members()) {
     const t = teacherFromCompanion(m);
     if (t) out.push(t);
   }
@@ -157,7 +162,8 @@ function find(list: Teacher[], who: string | undefined, skill: SkillId | null): 
 }
 
 /**
- * Ders almak ("ogren"). islem "izle": ustayı izleyerek öğrenmek (bedava, yavaş, en çok 2. düzey).
+ * Ders almak ("ogren"): ilk çağrı dersi açar (yoklama, gösterme; dealings.ts), sonrakiler oyuncunun denemesidir.
+ * İlerleme denemenin sonucuna bağlıdır; ücret ilk denemede alınır. islem "izle": ustayı izleyerek öğrenmek (bedava, yavaş, en çok 2. düzey).
  */
 export function resolveLesson(
   k: PlayerKnowledge,
@@ -168,7 +174,7 @@ export function resolveLesson(
   watch: boolean,
   now: number
 ): InstantResult {
-  const list = teachersHere(k, economy).filter((t) => !watch || !t.companion);
+  const list = teachersHere(k, economy, c).filter((t) => !watch || !t.companion);
   let skill = normalizeSkill(skillRaw ?? '');
   const t = find(list, who, skill);
   if (!t) {
@@ -206,7 +212,7 @@ export function resolveLesson(
   // Güven: yoldaşlar sana güvenmeli; yerleşimdekiler en azından temkinli olmamalı
   let trust = 0;
   if (t.companion) {
-    const m = members().find((x) => x.id === t.id);
+    const m = getParty().companions[t.id];
     trust = m?.trust ?? 0;
     if (trust < 15) return { minutes: 2, text: `ÖĞRENME (motor): ${t.name} sana henüz bildiklerini öğretecek kadar güvenmiyor.` };
   } else if (k.currentSettlement) {
@@ -220,18 +226,46 @@ export function resolveLesson(
   const last = p.lessons[t.id];
   // Güvendiği biri haftada bir hatırına bedava öğretir
   const favor = !t.companion && trust >= 50 && (!last || now - last.last > 7 * DAY);
-  const price = favor ? 0 : lessonPrice(c, t, skill);
+  const d = c.deal?.kind === 'ders' && c.deal.who === t.id && c.deal.skill === skill && c.deal.close == null ? c.deal : null;
+  const price = favor || d?.tries ? 0 : lessonPrice(c, t, skill);
   if ((c.money ?? 0) < price) {
     return { minutes: 1, text: `ÖĞRENME (motor): ${t.name} bir ders için ${formatMoney(price)} istiyor; o kadar paran yok. (Güvenini kazanırsan hatırına öğretebilir.)` };
   }
+  const label = SKILLS[skill].label;
+  if (!d) {
+    // Bu ustadan bu beceriyi daha önce çalıştıysa yeniden yoklamaz, doğrudan gösterir
+    openDeal(c, k, { kind: 'ders', who: t.id, name: t.name, skill, level: rankLabel(lv), price: price ? formatMoney(price) : undefined, tries: 0, step: last?.skill === skill ? 1 : 0, companion: t.companion }, now);
+    return { minutes: 2, text: `ÖĞRENME (motor): ${t.name} sana ${label} göstermeyi kabul etti${price ? `; ders ${formatMoney(price)}` : favor ? '; hatırın için para istemiyor' : ''}. Ders yeni başlıyor, henüz bir şey öğrenmedin.` };
+  }
+  if (d.step === 0) {
+    setBeat(d, 1);
+    return { minutes: 2, text: `ÖĞRENME (motor): ${t.name} derse geçti; şimdi gösterecek. Henüz denemedin.` };
+  }
   c.money -= price;
-  const gain = t.mood === 'sert' ? 11 : 8;
-  const gateNote = raiseGate(c, skill, Math.min(max, TEACHER_GATE)) ? ` ${t.name}'in dersleriyle ${SKILLS[skill].label} becerinde ${Math.min(max, TEACHER_GATE)}. düzeye kadar ilerleyebilirsin.` : '';
+  d.at = now;
+  // Deneme: ikinci denemede düzeltme, sabırlı ustada sabır işe yarar
+  const whole = t.companion ? 120 : 180;
+  const retry = (d.tries ?? 0) > 0;
+  const chk = skillCheck(c, skill, SKILLS[skill].ability, 11 + lv, now, { label: `${label} dersi`, words: ['başardın', 'olmadı'], extra: (retry ? 3 : 0) + (t.mood === 'sabırlı' ? 1 : 0), practice: 0 });
+  d.tries = (d.tries ?? 0) + 1;
+  if (!chk.ok && !retry) {
+    setBeat(d, 2);
+    return { minutes: (whole * 2) / 3, text: `ÖĞRENME (motor): ${t.name} gösterdi, sen denedin ama olmadı.${price ? ` (${formatMoney(price)} ödedin)` : ''} Ders bitmedi; önce hatanı düzeltecek.`, diceLogs: [chk.log] };
+  }
+  const gain = (t.mood === 'sert' ? 11 : 8) * (!chk.ok ? 0.6 : chk.natural === 'kritik' ? 1.5 : retry ? 1 : 1.25);
+  closeDeal(
+    d,
+    chk.ok
+      ? `Denemeni görür; ${retry ? 'düzelttiğin şeyi' : 'neyi doğru yaptığını'} tek cümleyle söyler ve dersi bitirir.`
+      : 'Bu kez de olmadığını saklamadan söyler; neyi kendi başına çalışman gerektiğini tek cümleyle anlatır ve dersi bitirir.'
+  );
+  const gateNote = chk.ok && raiseGate(c, skill, Math.min(max, TEACHER_GATE)) ? ` ${t.name}'in dersleriyle ${SKILLS[skill].label} becerinde ${Math.min(max, TEACHER_GATE)}. düzeye kadar ilerleyebilirsin.` : '';
   const notes = addSkillXp(c, skill, gain, now, max);
   p.lessons[t.id] = { n: (last?.n ?? 0) + 1, last: now, skill };
   if (t.companion) {
-    const m = members().find((x) => x.id === t.id);
-    if (m) m.trust = Math.min(100, m.trust + 1);
+    const m = getParty().companions[t.id];
+    // Sığınaktaki ilk dersler onları birbirine alıştırır
+    if (m) m.trust = Math.min(100, m.trust + (m.status === 'partide' ? 1 : 2));
   } else {
     shiftTrust(economy, t.id, t.mood === 'sert' ? 0 : 2);
     if (rival) shiftTrust(economy, rival, -3);
@@ -254,8 +288,9 @@ export function resolveLesson(
     if (tn) extra.push(tn);
   }
   return {
-    minutes: t.companion ? 120 : 180,
-    text: `ÖĞRENME (motor): ${t.name} sana ${t.companion ? '2' : '3'} saat ${SKILLS[skill].label} öğretti${price ? ` (${formatMoney(price)} ödedin)` : favor ? ' (hatırın için para almadı)' : ''}. ${moodLine}${gateNote} ${notes.join(' ')} ${extra.join(' ')}`.replace(/\s+/g, ' ').trim(),
+    minutes: retry ? whole / 3 : whole,
+    diceLogs: [chk.log],
+    text: `ÖĞRENME (motor): ${t.name} ile ${label} dersi bitti: ${chk.ok ? (retry ? 'ikinci denemende oldu' : 'ilk denemede başardın') : 'ikinci denemede de olmadı, ama bir şeyler kaptın'}${price ? ` (${formatMoney(price)} ödedin)` : favor ? ' (hatırın için para almadı)' : ''}. ${moodLine}${gateNote} ${notes.join(' ')} ${extra.join(' ')}`.replace(/\s+/g, ' ').trim(),
   };
 }
 
@@ -290,7 +325,8 @@ export function resolveRead(c: PlayerCharacter, want: string, now: number): Inst
 
 /** Anlatıcı özetine: buradaki öğretmenler (kısa) */
 export function describeTeachers(k: PlayerKnowledge, economy: WorldEconomyState, c: PlayerCharacter): string | null {
-  const list = teachersHere(k, economy);
+  if (k.currentSettlement && isHeldAtGate(economy, k.currentSettlement)) return null;
+  const list = teachersHere(k, economy, c);
   if (!list.length) return null;
   // Kısa tut: önce buradaki ustalar, sonra yoldaşlar; en çok 3 kişi, kişi başı 2 beceri
   const ordered = [...list.filter((t) => !t.companion), ...list.filter((t) => t.companion)];
@@ -305,6 +341,3 @@ export function describeTeachers(k: PlayerKnowledge, economy: WorldEconomyState,
   return parts.length ? `ÖĞRETEBİLECEKLER ("ogren" eylemi; izleyerek öğrenmek "ogren" islem "izle"): ${parts.join('; ')}.` : null;
 }
 
-export function bookDef(name: string) {
-  return itemByName(name)?.book;
-}

@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Race } from './settlements/types';
 import {
+  creatureFallbackUrl,
   hasBundledPortrait,
   hasUploadedPortrait,
   portraitUrl,
@@ -158,7 +159,7 @@ export function PortraitModal({ person, onClose }: { person: PortraitPerson; onC
       >
         <div className="relative">
           <img
-            src={url ?? silhouetteUrl(person.race)}
+            src={url ?? (person.id.startsWith('yaratik_') ? creatureFallbackUrl(person.id) : silhouetteUrl(person.race))}
             alt={person.name}
             className={`block aspect-[416/608] max-h-[62vh] w-full object-cover object-top ${person.inactive ? 'grayscale' : ''}`}
           />

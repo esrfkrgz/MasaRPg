@@ -1,4 +1,5 @@
 import { getGameCalendar } from '../gameTime';
+import { sfxLater } from './sfx';
 import { addRumor } from '../rumorNetwork';
 import { strangerStatus } from '../strangers';
 import { actorLabel, shiftReputation } from './playerWorld';
@@ -217,7 +218,7 @@ export function resolveHunt(ctx: ActionCtx): InstantResult {
   });
   const notes = [...chk.notes];
   soundEngine.playSfx(bow ? 'bow_shot' : spear ? 'sword_swing' : 'search_rustle', 0.9);
-  if (chk.ok && bow) window.setTimeout(() => soundEngine.playSfx('arrow_hit', 0.8), 160);
+  if (chk.ok && bow) sfxLater(() => soundEngine.playSfx('arrow_hit', 0.8), 160);
   // Avcılık hep biraz öğrenir (yaklaşmak, yüzmek)
   if (skill !== 'avcilik') notes.push(...addSkillXp(c, 'avcilik', chk.ok ? 0.8 : 0.4, ctx.minutes));
   const mins = 120 + Math.round(prey.d * KM_PER_PX * 20);

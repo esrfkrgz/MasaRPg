@@ -4,9 +4,10 @@ import type { PlayerKnowledge } from '../playerKnowledge';
 import { getSettlementName } from '../settlementPolitics';
 import { WALLED_CITIES, type LandmarkId } from '../worldData';
 import type { InstantResult } from './actions';
-import { canCarry, carryLimit, groupInventory, type PlayerCharacter } from './character';
+import { carryLimit, groupInventory, type PlayerCharacter } from './character';
 import { foldText, formatMoney, itemByName } from './items';
 import { getPlace, partyList } from './town';
+import { atShelter } from './openingQuest';
 
 /**
  * Eşya bırakmak, han odasında ve satın alınan evde depo.
@@ -80,6 +81,7 @@ export function atHome(c: PlayerCharacter, k: PlayerKnowledge): boolean {
 /** Odada ya da evde mi (uyku daha dinlendirici) */
 export function restsWell(c: PlayerCharacter, k: PlayerKnowledge, now: number): boolean {
   if (c.captive) return false;
+  if (atShelter(c, k)) return true;
   const inRoom = !!c.lodging && c.lodging.sid === k.currentSettlement && getPlace(k) === 'tavern' && c.lodging.until >= now;
   return inRoom || atHome(c, k);
 }
@@ -284,7 +286,7 @@ export function stepStorage(c: PlayerCharacter, now: number): string | null {
 }
 
 /** Anlatıcıya: ev ve depo durumu (kısa) */
-export function describeProperty(c: PlayerCharacter, k: PlayerKnowledge, now: number): string[] {
+export function describeProperty(c: PlayerCharacter, k: PlayerKnowledge, now: number, held = false): string[] {
   const lines: string[] = [];
   const houses = c.houses ?? [];
   if (houses.length) lines.push(`Evlerin: ${houses.map((h) => `${getSettlementName(h.sid as never)} (${h.lm})`).join(', ')}`);
@@ -296,13 +298,9 @@ export function describeProperty(c: PlayerCharacter, k: PlayerKnowledge, now: nu
   if (elsewhere.length) {
     lines.push(`Başka yerlerde bıraktıkların: ${elsewhere.map((b) => `${getSettlementName(b.sid as never)} ${b.kind === 'ev' ? 'evi' : 'hanı'} ${b.items.length} eşya`).join(', ')}`);
   }
-  if (k.currentSettlement && !houseIn(c, k.currentSettlement) && HOUSE_PRICE[k.currentSettlement]) {
+  if (!held && k.currentSettlement && !houseIn(c, k.currentSettlement) && HOUSE_PRICE[k.currentSettlement]) {
     lines.push(`Burada satılık ev: ~${formatMoney(HOUSE_PRICE[k.currentSettlement])} ("al" eylemi, esya "ev")`);
   }
   return lines;
 }
 
-/** Envanter dolu mu (hediye gibi kendiliğinden gelen eşyalar için) */
-export function roomFor(c: PlayerCharacter): boolean {
-  return canCarry(c);
-}

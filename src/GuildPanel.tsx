@@ -487,6 +487,8 @@ export function GuildBoardContent({
                   {p.lastOutcomeNote}
                 </p>
 
+                <p className="text-[10px] leading-snug text-slate-500">Uzmanlık: {p.specialty}</p>
+
                 <PartyMembersList party={p} now={currentMinutes} dense={compact} />
                 <PartyFinanceLine party={p} />
 
@@ -507,6 +509,14 @@ export function GuildBoardContent({
                   </span>
                   <span className="text-right">
                     Kasa: <strong className="text-amber-300">{formatMoneyCompact(p.purseCopper)}</strong>
+                  </span>
+                  <span>
+                    Toplam Kazanç:{' '}
+                    <strong className="text-emerald-300/90">{formatMoneyCompact(p.totalEarnedCopper)}</strong>
+                  </span>
+                  <span className="text-right">
+                    Toplam Gider:{' '}
+                    <strong className="text-rose-300/90">{formatMoneyCompact(p.totalExpensesCopper)}</strong>
                   </span>
                 </div>
               </div>

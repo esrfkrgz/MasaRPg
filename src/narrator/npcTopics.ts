@@ -25,10 +25,10 @@ function bentOf(occupation: string): Bent {
 
 const INTEREST: Record<Bent, RumorTopic[]> = {
   muhafiz: ['goblin_raid', 'goblin_raid_threat', 'hobgoblin', 'camp_sighted', 'camp_split', 'infiltration', 'crime_wave', 'riot', 'stranger_bad', 'stranger_goblins'],
-  tuccar: ['price', 'black_market', 'drought', 'refugees', 'goblin_raid', 'crime_wave', 'fire'],
+  tuccar: ['price', 'black_market', 'drought', 'refugees', 'goblin_raid', 'crime_wave', 'fire', 'family_tension'],
   ciftci: ['livestock_theft', 'drought', 'predator', 'infiltration', 'price', 'bear_raid'],
   avci: ['predator', 'legend_wolf', 'white_stag', 'bear_raid', 'wildfire', 'fish', 'camp_sighted', 'stranger_beast'],
-  meyhane: ['party_feat', 'party_split', 'adventurer_death', 'camp_cleared', 'stranger_good', 'stranger_bad', 'hobgoblin', 'riot'],
+  meyhane: ['family_tension', 'party_feat', 'party_split', 'adventurer_death', 'camp_cleared', 'stranger_good', 'stranger_bad', 'hobgoblin', 'riot'],
   sifaci: ['plague', 'fire', 'refugees', 'adventurer_death', 'predator'],
   genel: [],
 };

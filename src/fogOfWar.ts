@@ -1,5 +1,4 @@
 import { ObliqueBasis, proj } from './caravanAnimation';
-import { samplePolylineAt } from './hexPathfinding';
 import { GRID_COLS, GRID_ROWS, HEX_RADIUS, MAP_HEIGHT, MAP_WIDTH, getHexVertices, hexKey, hexToCenter } from './mapGrid';
 import type { PlayerKnowledge } from './playerKnowledge';
 import { SIGHT_PX, isHexKnown } from './playerKnowledge';
@@ -119,43 +118,6 @@ export function drawSightVignette(ctx: CanvasRenderingContext2D, k: PlayerKnowle
   ctx.restore();
 }
 
-/** Kalan yürüyüş rotası (sisin altında çizilir; bilinmeyen arazideki kısmı görünmez) */
-export function drawPlayerRoute(ctx: CanvasRenderingContext2D, k: PlayerKnowledge, sec: number) {
-  const t = k.travel;
-  if (t) {
-    // Kalan rota
-    ctx.save();
-    ctx.setLineDash([6, 6]);
-    ctx.lineDashOffset = -sec * 12;
-    ctx.lineWidth = 2.2;
-    ctx.strokeStyle = 'rgba(253, 230, 138, 0.85)';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
-    ctx.shadowBlur = 3;
-    ctx.beginPath();
-    ctx.moveTo(k.x, k.y);
-    let passed = 0;
-    let total = 0;
-    for (let i = 1; i < t.waypoints.length; i++) {
-      total += Math.hypot(t.waypoints[i].x - t.waypoints[i - 1].x, t.waypoints[i].y - t.waypoints[i - 1].y);
-    }
-    const done = total * t.progress;
-    for (let i = 1; i < t.waypoints.length; i++) {
-      const a = t.waypoints[i - 1];
-      const b = t.waypoints[i];
-      passed += Math.hypot(b.x - a.x, b.y - a.y);
-      if (passed > done) ctx.lineTo(b.x, b.y);
-    }
-    ctx.stroke();
-    const end = t.waypoints[t.waypoints.length - 1];
-    ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(253, 230, 138, 0.9)';
-    ctx.beginPath();
-    ctx.arc(end.x, end.y, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-}
-
 export interface PlayerAvatarState {
   name?: string;
   race?: string;
@@ -242,19 +204,12 @@ export function drawPlayerAvatar(
 ) {
   const u = (((sec % AVATAR_LOOP_SEC) + AVATAR_LOOP_SEC) % AVATAR_LOOP_SEC) / AVATAR_LOOP_SEC;
   const loopRad = u * Math.PI * 2;
-  const activity = avatar?.activity ?? (k.travel ? 'walk' : 'idle');
+  const activity = avatar?.activity ?? 'idle';
   const isWalking = activity === 'walk';
 
   let heading = Math.PI * 0.16;
   if (avatar?.headingX !== undefined && avatar?.headingY !== undefined && Math.hypot(avatar.headingX, avatar.headingY) > 1e-4) {
     heading = Math.atan2(avatar.headingY, avatar.headingX);
-  } else if (k.travel && k.travel.waypoints.length >= 2) {
-    const t = k.travel;
-    const p0 = samplePolylineAt(t.waypoints, k.x, k.y, k.x, k.y, Math.max(0, t.progress - 0.012));
-    const p1 = samplePolylineAt(t.waypoints, k.x, k.y, k.x, k.y, Math.min(1, t.progress + 0.015));
-    if (Math.hypot(p1.x - p0.x, p1.y - p0.y) > 1e-3) {
-      heading = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-    }
   }
 
   const cosH = Math.cos(heading);

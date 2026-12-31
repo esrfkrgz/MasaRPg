@@ -381,7 +381,7 @@ export function stepNpcSocial(state: WorldEconomyState, now: number, cal: GameCa
 }
 
 /** Bir kişinin ölümü: yerleşimden ayrılır, yakınları yas tutar, verdiği işler geri çekilir. */
-function npcDies(state: WorldEconomyState, p: NpcProfile, now: number, ctx: SocialContext, cause: string) {
+export function npcDies(state: WorldEconomyState, p: NpcProfile, now: number, ctx: SocialContext, cause: string) {
   if (!state.npcFlags) state.npcFlags = {};
   const old = state.npcFlags[p.id];
   const text = 'Hayatını kaybetti';

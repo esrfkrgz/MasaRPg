@@ -75,6 +75,26 @@ export const DEED_LABEL: Record<Deed, string> = {
   kabalik: 'kabalık',
 };
 
+/** Bir kişinin gördüğü davranış, cümle içinde ("Oyuncunun sözünü tuttuğunu gördü") */
+export const DEED_SEEN: Record<Deed, string> = {
+  yardim: 'karşılıksız yardım ettiğini',
+  comertlik: 'cömert davrandığını',
+  acgozluluk: 'açgözlülük ettiğini',
+  acimasizlik: 'acımasızca davrandığını',
+  masuma_zarar: 'masum birine zarar verdiğini',
+  yalan: 'yalan söylediğini',
+  hirsizlik: 'hırsızlık yaptığını',
+  cesaret: 'cesurca davrandığını',
+  korkaklik: 'korkakça davrandığını',
+  kanun_cignemek: 'kanunu çiğnediğini',
+  merhamet: 'düşmanına merhamet ettiğini',
+  zorbalik: 'zorbalık edip tehdit savurduğunu',
+  soz_bozmak: 'sözünü bozduğunu',
+  soz_tutmak: 'sözünü tuttuğunu',
+  kibarlik: 'kibar davrandığını',
+  kabalik: 'kaba davrandığını',
+};
+
 /** Korkular: motor bunları bağlamdan anlar (gece ormanı, kurt sürüsü, büyük şehir…) */
 export type FearKey = 'karanlik' | 'kurt' | 'goblin' | 'su' | 'kalabalik' | 'ates' | 'hastalik' | 'yalnizlik' | 'muhafiz' | 'yukseklik';
 

@@ -83,10 +83,6 @@ function ensureRulers(state: WorldEconomyState, now: number) {
   }
 }
 
-export function currentRulerId(state: WorldEconomyState, sid: SettlementId): string | undefined {
-  return state.rulers?.[sid]?.id ?? getRuler(sid)?.id;
-}
-
 /** Yerleşimin yönetimini birine verir (zincirler de bunu kullanır). */
 export function setRuler(state: WorldEconomyState, sid: SettlementId, id: string, how: string, now: number) {
   const c = getSettlementContent(sid);

@@ -1,7 +1,7 @@
+import { START_YEAR_YS } from './lore';
 import type { SettlementId, WorldEconomyState, WorldEvent, WorldEventKind } from './economySimulation';
 import type { MergedMapZone } from './cityPatch';
 import { isPointInsideMergedZone } from './cityPatch';
-import { findOverlandHexPath, samplePolylineAt, type Waypoint } from './hexPathfinding';
 import { GRID_COLS, GRID_ROWS, HEX_WIDTH, hexKey, hexToCenter, parseHexKey, pixelToHex } from './mapGrid';
 import { getGameCalendar } from './gameTime';
 import { getSettlementRumors, type RumorTopic } from './rumorNetwork';
@@ -25,8 +25,6 @@ import { getSettlementRumors, type RumorTopic } from './rumorNetwork';
 
 /** Açık arazide görüş yarıçapı (piksel). Bir hex komşusu ~38 px ≈ 2,6 km. */
 export const SIGHT_PX = HEX_WIDTH * 2.6;
-/** Yürüyüş hızı (km/sa), arazi zorluğu `effectiveCostKm` ile hesaba katılır. */
-const WALK_KMH = 4.5;
 const JOURNAL_MAX = 120;
 
 /**
@@ -35,27 +33,17 @@ const JOURNAL_MAX = 120;
  */
 export const START_HEX = { col: 52, row: 16 };
 
-export interface PlayerTravel {
-  waypoints: Waypoint[];
-  costKm: number;
-  distanceKm: number;
-  /** 0..1 */
-  progress: number;
-  destLabel: string;
-  /** Varınca açılacak yerleşim ekranı */
-  openOnArrival?: string;
-}
-
 export interface PlayerKnowledge {
   x: number;
   y: number;
-  travel: PlayerTravel | null;
   currentZoneId: string | null;
   currentSettlement: SettlementId | null;
   explored: Set<string>;
   charted: Set<string>;
   visitedSettlements: Set<string>;
   met: Set<string>;
+  /** Yolda fark ettiği yerleşim işaretleri (aynısı iki kez anlatılmaz) */
+  notedSigns?: Set<string>;
   knownCamps: Set<number>;
   heardRumors: Set<number>;
   journal: WorldEvent[];
@@ -66,8 +54,6 @@ export interface PlayerKnowledge {
   version: number;
   /** Yalnızca arazi (sis) değişince artar. */
   terrainVersion: number;
-  /** Varışta açılması istenen şehir (App okur ve temizler). */
-  arrivedOpenCity: string | null;
   /**
    * Yürüyüşü yarıda kesen bir şey oldu (kamp görüldü, yerleşime girildi, varıldı).
    * App okur, zamanı durdurur ve anlatıcıya not düşer.
@@ -106,7 +92,6 @@ export function createPlayerKnowledge(
   const k: PlayerKnowledge = {
     x: c.x,
     y: c.y,
-    travel: null,
     currentZoneId: null,
     currentSettlement: null,
     explored: new Set(),
@@ -121,13 +106,12 @@ export function createPlayerKnowledge(
     lastMinutes: economy.lastSimMinutes,
     version: 1,
     terrainVersion: 1,
-    arrivedOpenCity: null,
     interrupt: null,
   };
   // Başka bir diyardan gelen yabancı: hiçbir yeri bilmeden ormanda uyanır
   if (typeof start !== 'string') {
     addJournal(k, {
-      kind: 'civic',
+      kind: 'personal',
       atMinutes: economy.lastSimMinutes,
       title: 'Ormanda uyandın',
       detail: 'Sık ağaçların arasında, üzerinde yalnızca bir pantolon ve gömlekle gözlerini açtın. Nerede olduğunu bilmiyorsun.',
@@ -199,7 +183,7 @@ function addJournal(k: PlayerKnowledge, ev: Omit<WorldEvent, 'id' | 'timestampLa
   const cal = getGameCalendar(ev.atMinutes);
   k.journal.unshift({
     id: k.journalSeq++,
-    timestampLabel: ev.timestampLabel ?? `${cal.year}. Yıl · ${cal.day}. Gün · ${cal.formattedTime}`,
+    timestampLabel: ev.timestampLabel ?? `${START_YEAR_YS + cal.year} Y.S. · ${cal.day}. Gün · ${cal.formattedTime}`,
     ...ev,
   } as WorldEvent);
   if (k.journal.length > JOURNAL_MAX) k.journal.length = JOURNAL_MAX;
@@ -231,6 +215,7 @@ const RUMOR_KIND: Partial<Record<RumorTopic, WorldEventKind>> = {
   adventurer_death: 'quest',
   party_feat: 'quest',
   party_split: 'quest',
+  family_tension: 'npc',
 };
 
 /** Her karede çağrılır. Bir şey değiştiyse true döner. */
@@ -242,34 +227,9 @@ export function stepPlayerKnowledge(
   settlementNames: Record<string, string>
 ): boolean {
   let changed = false;
-  const dt = Math.max(0, Math.min(6 * 60, nowMinutes - k.lastMinutes));
   k.lastMinutes = nowMinutes;
 
-  // 1. Yürüyüş
-  if (k.travel && dt > 0) {
-    const t = k.travel;
-    const kmPerMin = WALK_KMH / 60;
-    t.progress = Math.min(1, t.progress + (dt * kmPerMin) / Math.max(0.2, t.costKm));
-    const p = samplePolylineAt(t.waypoints, k.x, k.y, k.x, k.y, t.progress);
-    k.x = p.x;
-    k.y = p.y;
-    changed = true;
-    if (t.progress >= 1) {
-      if (t.openOnArrival) k.arrivedOpenCity = t.openOnArrival;
-      k.travel = null;
-      k.interrupt = `${t.destLabel} yönündeki yürüyüşün bitti.`;
-    }
-  }
-  if (changed) {
-    revealAround(k);
-    const before = k.currentSettlement;
-    updatePresence(k, zones, economy);
-    if (k.travel && k.currentSettlement && k.currentSettlement !== before && k.travel.openOnArrival !== k.currentSettlement) {
-      k.interrupt = `Yürürken ${settlementNames[k.currentSettlement] ?? k.currentSettlement} yerleşimine girdin ve durdun.`;
-    }
-  }
-
-  // 2. Görüş alanındaki kamplar
+  // 1. Görüş alanındaki kamplar
   for (const camp of economy.goblinCamps) {
     if (k.knownCamps.has(camp.id)) continue;
     if (Math.hypot(camp.x - k.x, camp.y - k.y) <= SIGHT_PX) {
@@ -336,30 +296,6 @@ export function stepPlayerKnowledge(
   return changed;
 }
 
-/** Haritada bir noktaya yürümeye başla. */
-export function startTravel(
-  k: PlayerKnowledge,
-  toX: number,
-  toY: number,
-  destLabel: string,
-  openOnArrival?: string
-): PlayerTravel | null {
-  if (Math.hypot(toX - k.x, toY - k.y) < 4) return null;
-  const path = findOverlandHexPath(k.x, k.y, toX, toY);
-  if (!path.waypoints.length) return null;
-  const wps = [{ x: k.x, y: k.y }, ...path.waypoints.slice(1)];
-  k.travel = {
-    waypoints: wps,
-    costKm: path.effectiveCostKm,
-    distanceKm: path.distanceKm,
-    progress: 0,
-    destLabel,
-    openOnArrival,
-  };
-  k.version++;
-  return k.travel;
-}
-
 /**
  * Oyuncuyu bir noktaya taşı (anlatıcının yürüyüşü adım adım buradan ilerler).
  * Görüş açılır, bulunulan bölge güncellenir. Yeni bir yerleşime girildiyse adını döndürür.
@@ -378,17 +314,6 @@ export function movePlayerTo(
   updatePresence(k, zones, economy);
   k.version++;
   return { enteredSettlement: k.currentSettlement && k.currentSettlement !== before ? k.currentSettlement : null };
-}
-
-export function stopTravel(k: PlayerKnowledge) {
-  if (!k.travel) return;
-  k.travel = null;
-  k.version++;
-}
-
-/** Kalan yürüyüş süresi (oyun dakikası) */
-export function travelMinutesLeft(t: PlayerTravel): number {
-  return ((1 - t.progress) * t.costKm) / (WALK_KMH / 60);
 }
 
 /** Bir bölge haritası edinmek: arazinin sisi kalkar, kamplar ve canlılar gizli kalır. */
@@ -421,11 +346,6 @@ export function isZoneKnown(k: PlayerKnowledge, zone: MergedMapZone): boolean {
   if (zone.city && k.visitedSettlements.has(zone.city.id)) return true;
   for (const key of zone.hexKeys) if (k.explored.has(key) || k.charted.has(key)) return true;
   return false;
-}
-
-export function isPointKnown(k: PlayerKnowledge, x: number, y: number): boolean {
-  const h = pixelToHex(x, y);
-  return !!h && isHexKnown(k, hexKey(h.col, h.row));
 }
 
 export function isInSight(k: PlayerKnowledge, x: number, y: number, pad = 0): boolean {

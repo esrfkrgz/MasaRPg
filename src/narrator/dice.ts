@@ -1,4 +1,4 @@
-import { ABILITY_IDS, ABILITY_LABEL, abilityMod, formatMod, rollBonus, type AbilityId, type PlayerCharacter } from './character';
+import { ABILITY_IDS, ABILITY_LABEL, formatMod, rollBonus, type AbilityId, type PlayerCharacter } from './character';
 import { checkMod, skillCheck, SKILLS, type SkillId } from './skills';
 
 /** Anlatıcının istediği zar atışı. Atışı her zaman motor yapar. */

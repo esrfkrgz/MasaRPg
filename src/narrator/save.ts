@@ -5,6 +5,7 @@ import { rebalanceCharacter, type PlayerCharacter } from './character';
 import type { Encounter } from './combat';
 import { assignInnate, prog } from './skills';
 import { trails } from './trails';
+import { story } from './storyDirector';
 import type { ActiveAction } from './actions';
 import type { SessionSnapshot } from './session';
 import type { PartyState } from './party';
@@ -22,7 +23,7 @@ export type SaveSlot = 'oto' | 'el';
 
 export interface SaveData {
   /** 1: ilk biçim; 2: arama buluntuları, son konuşmalar, oyuncunun dünya kaydı; 3: seviye sınırı, depo ve ev; 4: beceriler, yetenekler, serüvenler (character.prog); 5: doğadaki izler, gizli mod, peşindekiler (character.prog.trails) */
-  version: 1 | 2 | 3 | 4 | 5;
+  version: 1 | 2 | 3 | 4 | 5 | 6;
   savedAt: number;
   minutes: number;
   economy: WorldEconomyState;
@@ -43,13 +44,15 @@ export interface SaveData {
   spotFinds?: Record<string, string[]>;
   /** Kişiyle son konuşma anları */
   lastTalk?: Record<string, number>;
+  /** Küçük motor durumları: bekleyen yoldaş karşılaşması, son devriye durdurması, son yerli karşılaşması */
+  misc?: { pendingEncounter?: Encounter | null; lastPatrolStop?: number | null; lastLocalAt?: number | null };
   /** Süren eylem (yürüyüş, dinlenme, uyku): yüklenince kaldığı yerden sürer */
   action?: ActiveAction | null;
   /** Tarayıcıda tutulan "masarpg." ayarları (panel konumları, görünüm…) */
   prefs?: Record<string, string>;
 }
 
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 /**
  * Eski kayıtları bugünkü biçime getirir. Yeni alanlar eklendikçe buraya bir adım eklenir;
@@ -83,6 +86,12 @@ export function migrateSave(d: SaveData): SaveData {
     // İzler: eski kayıtta iz ve takip yok; gizli mod kapalı başlar
     trails(d.character);
     d.version = 5;
+  }
+  if (d.version === 5) {
+    // Hikâye yönetmeni: eski kayıtta yay yok; ilk karar bir sonraki öğlen verilir
+    const st = story(d.character);
+    st.lastRunDay = Math.floor(d.minutes / (24 * 60)) - 1;
+    d.version = 6;
   }
   return d;
 }
@@ -127,7 +136,7 @@ function decodeSave(text: string): unknown {
 }
 
 function validSave(d: SaveData | null | undefined): SaveData | null {
-  return d && (d.version === 1 || d.version === 2 || d.version === 3 || d.version === 4 || d.version === 5) ? migrateSave(d) : null;
+  return d && (d.version === 1 || d.version === 2 || d.version === 3 || d.version === 4 || d.version === 5 || d.version === 6) ? migrateSave(d) : null;
 }
 
 /** Kaydın kısa bilgisi (menüde gösterilir). id: "otomatik/….json", "manuel/….json" ya da "idb:oto"/"idb:el" */

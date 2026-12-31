@@ -1,3 +1,4 @@
+import { START_YEAR_YS } from './lore';
 import { formatMoneyCompact } from './currency';
 import { collectWildlifeReports, getHuntingYieldMultiplier, stepEcology, tallyWildlifeLoss } from './ecologySim';
 import {
@@ -183,8 +184,6 @@ export interface SettlementSimState {
   maxPopulation: number;
   /** Fractional accumulator for realistic smooth population changes */
   popAccumulator: number;
-  totalBirths: number;
-  totalDeaths: number;
   /** Rolling 30-day births & deaths for clean UI readout */
   recentBirths: number;
   recentDeaths: number;
@@ -235,6 +234,7 @@ export type WorldEventKind =
   | 'season_change'
   | 'stock_alert'
   | 'civic'
+  | 'personal'
   | 'raid'
   | 'quest'
   | 'goblin_fission'
@@ -474,7 +474,14 @@ export interface WorldEconomyState {
   /** Kişiler arası ilişkiler, flörtler (npcSocial.ts) */
   npcSocial?: SocialState;
   /** Kişilerin kalıcı durumu: "görevden alındı", "kayıp" ... */
-  npcFlags?: Record<string, { text: string; inactive?: boolean; at: number }>;
+  /** Borçlar, iş sözleri, bilinen sırlar: kim kimin zor durumunu elinde tutuyor (leverage.ts) */
+  leverages?: import('./leverage').Leverage[];
+  /** Darlığından yararlanılan ya da oyuncuya darlığında yardım eden kişi ve bunun etkisinin biteceği an */
+  needTies?: Record<string, number>;
+  /** Oyuncunun sıkıştırdığı, bunu unutmayan kişiler */
+  grudges?: { id: string; sid: SettlementId; at: number }[];
+  leverageDay?: number;
+  npcFlags?: Record<string, { text: string; inactive?: boolean; at: number; /** Geçici yokluk (zindan, sürgün): bu andan sonra kayıt kalkar */ until?: number }>;
   /** Sırlardan doğan hikâye zincirleri (storyChains.ts) */
   storyChains?: Record<string, StoryChainState>;
   /** Veraset sonrası yerleşimi kimin yönettiği (yoksa lider ailenin yöneticisi) */
@@ -503,6 +510,8 @@ export interface WorldEconomyState {
     /** Sorgudaki cevapların toplam etkisi */
     score: number;
     answers: number;
+    /** Oyuncunun ekranda gördüğü soru sayısı; sorulmamış soruya cevap sayılmaz */
+    asked?: number;
     bound: boolean;
     until?: number;
     to?: SettlementId;
@@ -726,8 +735,6 @@ function createInitialSettlement(id: SettlementId): SettlementSimState {
     population: cfg.initialPop,
     maxPopulation: cfg.maxPop,
     popAccumulator: 0,
-    totalBirths: 0,
-    totalDeaths: 0,
     recentBirths: 0,
     recentDeaths: 0,
     happiness: cfg.initialHappiness,
@@ -844,7 +851,7 @@ export function createInitialWorldEconomy(): WorldEconomyState {
       kind: 'season_change',
       atMinutes: INITIAL_GAME_MINUTES,
       timestampLabel: dawnStamp,
-      title: '0. Yıl · İlkbahar başladı',
+      title: `${START_YEAR_YS} Y.S. · İlkbahar başladı`,
       detail:
         'Geçitler ve orman patikaları açık. Ambarlar dengeli, bölgesel ticaret hatları normal seyrinde işliyor.',
     },
@@ -1089,7 +1096,7 @@ function deliverCargo(
 
 function formatCargoTimestamp(minutes: number): string {
   const cal = getGameCalendar(minutes);
-  return `${cal.year}. Yıl · ${cal.day}. Gün · ${cal.formattedTime}`;
+  return `${START_YEAR_YS + cal.year} Y.S. · ${cal.day}. Gün · ${cal.formattedTime}`;
 }
 
 export function pushWorldEvent(
@@ -1592,7 +1599,7 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
       'season_change',
       stepEndMinutes,
       isNewYear
-        ? `${cal.year}. Yıl · ${cal.seasonLabel} başladı`
+        ? `${START_YEAR_YS + cal.year} Y.S. · ${cal.seasonLabel} başladı`
         : `${cal.seasonLabel} mevsimi başladı`,
       SEASON_TRANSITION_NOTES[season]
     );
@@ -1950,7 +1957,6 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
           s.maxPopulation + Math.round(s.maxPopulation * 0.01),
           s.population + gained
         );
-        s.totalBirths += gained;
         s.recentBirths += gained;
       } else if (s.popAccumulator <= -1) {
         const lost = Math.floor(-s.popAccumulator);
@@ -1959,7 +1965,6 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
           Math.round(cfg.initialPop * 0.72),
           s.population - lost
         );
-        s.totalDeaths += lost;
         s.recentDeaths += lost;
       }
     } else {
@@ -2018,13 +2023,11 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
         const gained = Math.floor(s.popAccumulator);
         s.popAccumulator -= gained;
         s.population = Math.min(s.maxPopulation, s.population + gained);
-        s.totalBirths += gained;
         s.recentBirths += gained;
       } else if (s.popAccumulator <= -1) {
         const lost = Math.floor(-s.popAccumulator);
         s.popAccumulator += lost;
         s.population = Math.max(220, s.population - lost);
-        s.totalDeaths += lost;
         s.recentDeaths += lost;
       }
 
@@ -2087,7 +2090,6 @@ function advanceHourStep(state: WorldEconomyState, stepEndMinutes: number) {
           const casualties = Math.floor(nextRand(state) * 4) + (s.aggression > 70 ? 2 : 0);
           if (casualties > 0) {
             s.population = Math.max(220, s.population - casualties);
-            s.totalDeaths += casualties;
             s.recentDeaths += casualties;
           }
 

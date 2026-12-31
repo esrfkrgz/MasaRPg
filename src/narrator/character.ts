@@ -65,6 +65,12 @@ export interface PlayerCharacter {
   houses?: import('./property').House[];
   /** Beceriler, yetenekler, unvanlar, yaralar, fraksiyonlar, serüvenler (skills.ts) */
   prog?: import('./skills').PlayerProgress;
+  /** Açılış görevi (openingQuest.ts); yalnızca yeni oyunda vardır, eski kayıtlarda yoktur */
+  opening?: import('./openingQuest').OpeningState;
+  /** Süren ders, iş görüşmesi ya da teslim (dealings.ts) */
+  deal?: import('./dealings').Deal;
+  /** Darlığını gören kişinin buna karar verdiği gün (plight.ts) */
+  plightSeen?: Record<string, number>;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +174,7 @@ export function createStartingCharacter(): PlayerCharacter {
     barefoot: true,
     inventory: [],
     money: 0,
+    opening: { stage: 'bekliyor' },
     background: [
       'Bu dünyadan değilsin. Bir ormanın içinde, nasıl geldiğini bilmeden uyandın.',
       'Burayı, buradaki yerleri, insanları ve dilleri bilmiyorsun. Nerede olduğuna dair hiçbir bilgin yok.',

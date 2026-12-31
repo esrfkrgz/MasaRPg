@@ -4,9 +4,13 @@ import { getSettlementContent } from '../settlements';
 import type { CustodyPolicy } from '../settlements/types';
 import { getSettlementName } from '../settlementPolitics';
 import { standingIn, type Companionish } from '../strangers';
+import { getGameCalendar } from '../gameTime';
 import { rollDie } from './dice';
 import { dative, locative } from '../turkishText';
+import { fold } from './narrationGuard';
 import { nearestOutside, routeKm, settlementCenter } from './travel';
+import { directionLabel } from './worldBrief';
+import { meetPerson } from '../playerKnowledge';
 
 /**
  * Gözaltı (Yeşilkoru gibi kapalı yerleşimler): sınır devriyesi kayıp bir yabancıyı salıp
@@ -30,10 +34,6 @@ function pushNews(text: string, now: number) {
 
 export function custodyPolicy(sid: string | undefined | null): CustodyPolicy | undefined {
   return sid ? getSettlementContent(sid as SettlementId)?.stranger.custody : undefined;
-}
-
-export function getCustody(e: WorldEconomyState): Custody | null {
-  return e.custody ?? null;
 }
 
 /** Devriye bu yabancıyı şehre götürmeli mi: politika var, oyuncu orada henüz kabul görmemiş, süreç yok */
@@ -89,8 +89,28 @@ function guideTarget(sid: SettlementId, pol: CustodyPolicy): SettlementId {
   return best;
 }
 
+/** Anlatıcı için: yasaklıyken kapının önünde. Yalnızca kapıda olabilecek şeyler; muhafızlar insan köylerinin yönünü bilir */
+export function describeAtGate(e: WorldEconomyState, sid: SettlementId): string[] {
+  const name = getSettlementName(sid);
+  const pol = custodyPolicy(sid);
+  const left = Math.max(1, Math.ceil(((e.strangerRefused?.[sid] ?? 0) - (e.lastSimMinutes ?? 0)) / DAY));
+  const from = settlementCenter(sid);
+  const near = [...(pol?.guideTo ?? [])].sort((a, b) => routeKm(sid, a) - routeKm(sid, b));
+  const ways = near.flatMap((t) => {
+    const p = settlementCenter(t);
+    return p && from ? [`${getSettlementName(t)} (${directionLabel(p.x - from.x, p.y - from.y)}, yürüyerek ~${Math.round(routeKm(sid, t))} km)`] : [];
+  });
+  return [
+    `OYUNCU KAPININ DIŞINDA: ${name} ona ${left} gün daha yasak ve kapıdaki muhafızlar yüzünü tanıyor. Şehrin içinde değil; içerideki hiçbir yere gidemez, orada iş göremez. Muhafızlar onu içeri yollamaz, içeriden bir yer ya da iş önermez; uzaklaşmasını isterler.`,
+    ...(pol ? [`KAPIDAKİLER: adları bilinmeyen iki muhafız; ölçülü, resmî ve soğuk konuşurlar. Oyuncuyu sorgulayan ${pol.authority.name} (${pol.authority.title}) burada değil.`] : []),
+    ...(ways.length ? [`MUHAFIZLARIN BİLDİĞİ İNSAN YERLEŞİMLERİ (oyuncu sorarsa adını ve yönünü doğru söylerler, başka yer uydurmazlar; ilki en yakını): ${ways.join('; ')}.`] : []),
+  ];
+}
+
 const MOVING = new Set(['escort', 'rehber', 'kov']);
 /** Hücrede ve sorgu sırasında yapılabilenler */
+/** Korucularla yürürken yapılamayanlar: durup oyalanmak, iş tutmak, gizlenmek */
+const ESCORT_NO = new Set(['ara', 'avla', 'calis', 'uret', 'gorev', 'lonca', 'seruven', 'baskin', 'siz', 'gizli', 'saklan']);
 const HELD_OK = new Set(['konus', 'dinlen', 'uyu', 'ye', 'ic', 'yoldas', 'ver', 'kullan', 'at', 'sir', 'gizli', 'yetenek']);
 
 export interface CustodyGuard {
@@ -129,6 +149,15 @@ export function custodyGuard(e: WorldEconomyState, k: PlayerKnowledge, tur: stri
       c.patrol = clamp(c.patrol - 3, -10, 10);
       return { minutes: 3, diceLog, text: `KAÇIŞ (motor): Üç adım bile atamadan bir korucu önüne çıktı, öteki kolunu kavradı. Bileklerini bağladılar; artık seni iple götürüyorlar ve sana daha da kuşkuyla bakıyorlar.` };
     }
+    if (c.stage !== 'rehber') {
+      if (tur === 'saldir') {
+        c.bound = true;
+        c.patrol = clamp(c.patrol - 5, -10, 10);
+        return { minutes: 3, text: `SALDIRI (motor): Daha hamleni tamamlamadan üstüne çullandılar; seni yere bastırıp bileklerini bağladılar. Kimse yaralanmadı ama artık sana düşman gibi bakıyorlar ve bunu yetkiliye anlatacaklar.` };
+      }
+      if (ESCORT_NO.has(tur)) return { text: `GÖZALTI (motor): Korucular buna izin vermiyor; yanlarından ayrılamaz, durup oyalanamazsın. Bir ihtiyacın varsa onlara söyleyebilirsin.` };
+      if (tur === 'uyu' && getGameCalendar(e.lastSimMinutes ?? 0).phase !== 'night') return { text: `GÖZALTI (motor): Korucular gündüz vakti uyuman için durmuyor; kısa bir mola isteyebilirsin.` };
+    }
     if (tur === 'yuru' || tur === 'yolculuk') {
       const dest = custodyDest(e, k);
       if (!dest) return null;
@@ -157,8 +186,53 @@ export function custodyImpression(e: WorldEconomyState, kisi: string, etki: numb
   const first = pol.authority.name.split(' ')[0].toLocaleLowerCase('tr');
   if (!(w.includes(first) || (pol.authority.id && w.includes(pol.authority.id)) || /sorgu|komutan|yetkili|muhafız|korucu/.test(w))) return false;
   c.score = clamp(c.score + clamp(Math.round(etki), -3, 3), -9, 9);
-  c.answers++;
   return true;
+}
+
+const stems = (t: string) =>
+  new Set(
+    fold(t)
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 2)
+      .map((w) => w.slice(0, 4))
+  );
+
+/** Yalnızca karşı soru soran ya da bir şey isteyen söz, sorulana cevap değildir */
+function onlyAsks(said: string): boolean {
+  const spoken = [...said.matchAll(/["“«]([^"“”«»]+)["”»]/g)].map((m) => m[1]).join(' ') || said;
+  const parts = spoken.match(/[^.!?…]+[.!?…]*/g)?.filter((p) => p.trim().length > 2) ?? [];
+  return parts.some((p) => /\?\s*$/.test(p)) && parts.every((p) => /\?\s*$/.test(p) || p.trim().split(/\s+/).length <= 2);
+}
+
+/**
+ * Oyuncunun sözü, ekranda sorulmuş ve cevap bekleyen soruya verilen cevaptır. Durum özeti yazılmadan önce
+ * çağrılır; böylece yetkili aynı turda sıradaki soruya geçer.
+ */
+export function custodyHeard(e: WorldEconomyState, said: string): void {
+  const c = e.custody;
+  if (c?.stage !== 'sorgu' || !said.trim() || (c.asked ?? 0) <= c.answers || onlyAsks(said)) return;
+  c.answers++;
+}
+
+/** Sıradaki soru anlatıda gerçekten soruldu mu; sorulmadıysa yetkilinin ağzından eklenir */
+export function custodyAsk(e: WorldEconomyState, text: string): string {
+  const c = e.custody;
+  const pol = c?.stage === 'sorgu' ? custodyPolicy(c.sid) : undefined;
+  const q = c && pol?.questions[c.answers];
+  if (!c || !q) return text;
+  const again = (c.asked ?? 0) > c.answers;
+  c.asked = c.answers + 1;
+  const want = stems(q);
+  const asked = (text.match(/[^.!?…"“”]+\?/g) ?? []).join(' ');
+  const hit = [...stems(asked)].filter((w) => want.has(w)).length;
+  if (again || hit >= Math.max(2, want.size * 0.25)) return text;
+  return `${text}\n\n"${q}"`;
+}
+
+/** Bütün sorular cevaplandı: karar bu anlatımın ardından gelir */
+export function custodyReady(e: WorldEconomyState): boolean {
+  const c = e.custody;
+  return c?.stage === 'sorgu' && c.answers >= (custodyPolicy(c.sid)?.questions.length ?? 0);
 }
 
 /** Sorgunun sonucu: zar + cevaplar + devriyenin sözü + duruş */
@@ -225,9 +299,10 @@ function tickInner(e: WorldEconomyState, k: PlayerKnowledge, party: Companionish
   if (c.stage === 'escort' && k.currentSettlement === c.sid) {
     c.stage = 'sorgu';
     c.at = now;
+    if (pol.authority.id) meetPerson(k, pol.authority.id);
     return [`GÖZALTI (motor): Korucular seni ${dative(name)} soktu ve doğruca sorgu yerine götürdü: ${pol.where}. ${pol.authority.name} (${pol.authority.title}) seni sorgulamak için bekliyor.`];
   }
-  if (c.stage === 'sorgu' && (c.answers >= 3 || now - c.at >= 60)) {
+  if (c.stage === 'sorgu' && (c.answers >= pol.questions.length || now - c.at >= 90)) {
     return [resolveInterrogation(e, c, pol, party, now)];
   }
   if (c.stage === 'hapis' && now >= (c.until ?? 0)) {
@@ -240,7 +315,7 @@ function tickInner(e: WorldEconomyState, k: PlayerKnowledge, party: Companionish
     delete e.custody;
     return [`REHBER (motor): ${dative(getSettlementName(c.to))} vardınız. Rehberin seni yerleşimin girişinde bıraktı, kısa bir başla selam verip geldiği yola döndü. Artık serbestsin.`];
   }
-  if (c.stage === 'kov' && k.currentSettlement !== c.sid && now - c.at >= 30) {
+  if (c.stage === 'kov' && k.currentSettlement !== c.sid && now - c.at >= 5) {
     delete e.custody;
     return [`KOVULDUN (motor): Korucular seni ${name} sınırının dışında bıraktı ve geri dönmemeni söyleyip ağaçların arasında kayboldu. Artık serbestsin ama ${pol.banDays} gün kapıdan alınmayacaksın.`];
   }
@@ -263,13 +338,19 @@ function stageLines(e: WorldEconomyState): string[] {
   switch (c.stage) {
     case 'escort':
       return [
-        `GÖTÜRÜLÜYORSUN: Devriye seni ${dative(name)} götürüyor${c.bound ? '; bileklerin önden bir iple bağlı' : '; bağlı değilsin ama iki korucu iki yanında yürüyor'}. Oyuncu yürümek ya da yolculuk etmek isterse motor onu korucularla şehre sürer (eylem: yolculuk). Kaçmaya kalkarsa "kac" eylemi (zar). Korucular yolda kısa ve soğuk konuşur, soruları kendi bildikleri kadar yanıtlar; seni bırakmaları için yalvarmak işe yaramaz, kararı şehirde ${a.name} verecek.`,
+        `GÖTÜRÜLÜYORSUN: Devriye seni ${dative(name)} götürüyor${c.bound ? '; bileklerin önden bir iple bağlı' : '; bağlı değilsin ama iki korucu iki yanında yürüyor'}. Oyuncu yürümek ya da yolculuk etmek isterse motor onu korucularla şehre sürer (eylem: yolculuk). Kaçmaya kalkarsa "kac" eylemi (zar). Yolda rastlanan biri oyuncuyu durdurup sorgulamaz; merak ettiğini koruculara sorar ve yürüyüş sürer. Korucular yolda kısa ve soğuk konuşur, soruları kendi bildikleri kadar yanıtlar; susuz kalana mataralarından su verirler (oyuncu içerse eylem: ic); seni bırakmaları için yalvarmak işe yaramaz, kararı şehirde ${a.name} verecek.`,
       ];
     case 'sorgu': {
-      const q = pol.questions[Math.min(c.answers, pol.questions.length - 1)];
+      const q = pol.questions[c.answers];
+      const first = a.name.split(' ')[0];
+      const judge = `Cevabın onu nasıl etkilediğini "izlenim" alanına yaz (kisi: "${first}", etki -3..3: tutarlı, dürüst ve saygılı cevap artı; yalan, kaçamak, kibir ya da tehdit eksi). Kararı (kalma, gönderme, kovma, hapis) motor verecek; önceden söyleme ya da ima etme.`;
+      const water = 'Susuz birine su vermek onların yasasıdır: su isterse kısa bir sözle verirler (oyuncu içerse eylem: ic).';
       return [
         `SORGU: ${pol.where}. ${a.name} (${a.title}) seni sorguluyor. KONUŞMA TARZI: ${a.speech}.`,
-        `BU TUR ${a.name.split(' ')[0].toLocaleUpperCase('tr')}: şu soruyu kendi ağzından, "replikler" alanında doğrudan sor: "${q}" Oyuncu cevap verdiyse önce cevaba kısaca karşılık ver. Cevabın onu nasıl etkilediğini "izlenim" alanına yaz (kisi: "${a.name.split(' ')[0]}", etki -3..3: tutarlı, dürüst ve saygılı cevap artı; yalan, kaçamak, kibir ya da tehdit eksi). Kararı (kalma, gönderme, kovma, hapis) motor verecek; önceden söyleme ya da ima etme.`,
+        q
+          ? `BU TUR ${first.toLocaleUpperCase('tr')}: ${(c.asked ?? 0) > c.answers ? 'oyuncunun karşı sorusuna ya da isteğine kısaca karşılık ver ve hâlâ cevap beklediğini belli et; sorduğu soru' : 'oyuncu cevap verdiyse önce cevaba kısaca karşılık ver, sonra şu soruyu kendi ağzından, "replikler" alanında doğrudan sor'}: "${q}" ${judge}`
+          : `BU TUR ${first.toLocaleUpperCase('tr')}: soruları bitti. Son cevaba kısaca karşılık verir ve kararını tartmak için bir an susar; yeni soru sormaz. ${judge}`,
+        water,
       ];
     }
     case 'hapis': {

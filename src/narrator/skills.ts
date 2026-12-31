@@ -400,7 +400,7 @@ export const PERKS: PerkDef[] = [
   { id: 'ruh_sezisi', label: 'Ruh sezisi', skills: ['ruh'], min: 2, desc: 'birinin gizlediği niyeti sezersin' },
   { id: 'sokak_kulagi', label: 'Sokak kulağı', skills: ['sokak'], min: 3, desc: 'yalancı iş verenleri ve kara borsayı sezersin' },
   { id: 'pazar_kurdu', label: 'Pazar kurdu', skills: ['pazarlik'], min: 4, desc: 'alımda ve satımda ek %10' },
-  { id: 'yol_bilen', label: 'Yol bilen', skills: ['yon'], min: 3, desc: 'suyu ve yolu bulursun; arazide daha az yorulursun' },
+  { id: 'yol_bilen', label: 'Yol bilen', skills: ['yon'], min: 3, desc: 'suyu daha kolay bulursun; yürürken dörtte bir daha az yorulursun' },
   { id: 'usta_isi', label: 'Usta işi', skills: ['demirci', 'deri', 'simya', 'asci'], min: 5, desc: 'ürettiğin eşyalar adlı ve daha iyi olur' },
 ];
 
