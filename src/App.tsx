@@ -239,7 +239,7 @@ import { getLastTalk, peopleHere, setLastTalk } from './narrator/town';
 import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
 import { beastEncounter, goblinEncounter, patrolProfile } from './narrator/combat';
-import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, openSceneNote, sceneOptions, sexualBlock, sceneSays, setAct, setMinds, takeMindDice, updateMinds } from './narrator/npcMind';
+import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, openSceneNote, parleyHandled, sceneOptions, sexualBlock, sceneSays, setAct, setMinds, takeMindDice, takeParleyMinutes, updateMinds } from './narrator/npcMind';
 import { custodyAsk, custodyGuard, custodyHeard, custodyReady, takeCustodyNews } from './narrator/custody';
 import { blockedNote, escapedSentences, fitOptions, type OptionCtx } from './narrator/options';
 import { readScene } from './narrator/scene';
@@ -1015,6 +1015,7 @@ export default function App() {
     // Sığınakta konuşurken modelin "oturmak" için verdiği yer değiştirme bir eylem değildir
     if ((a.tur === 'mekan' || a.tur === 'yolculuk') && openingLeads(characterRef.current, 'yd_lyra') && atShelter(characterRef.current, knowledgeRef.current!) && (a.tur === 'mekan' || /s[ıi][ğg][ıi]na/i.test(a.yer))) return { kind: 'none' };
     if (dryRun) {
+      if (parleyHandled() && (a.tur === 'konus' || a.tur === 'ver')) return { kind: 'none' };
       const enc0 = getEncounter();
       if (openingMove(characterRef.current, knowledgeRef.current!, a)) return { kind: 'started' };
       const combat = a.tur === 'saldir' || a.tur === 'kac' || a.tur === 'saklan' || a.tur === 'konus';
@@ -1100,6 +1101,8 @@ export default function App() {
       case 'kac':
       case 'saklan':
       case 'konus': {
+        // Yol kesene verilen cevap bu turda zaten işlendi (parley.ts)
+        if (a.tur === 'konus' && parleyHandled()) return { kind: 'none' };
         const r = resolveCombatAction(ctx, a.tur);
         if (r) return { kind: 'instant', result: r };
         // Barışçıl devriye karşılaşması: oyuncu terslenir ya da emre uymazsa devriye sertleşir ve silah çeker
@@ -1420,6 +1423,7 @@ export default function App() {
         return { kind: 'instant', result: { minutes: 0, text } };
       }
       case 'ver': {
+        if (parleyHandled()) return { kind: 'none' };
         const r = giveInToDemand(ctx);
         setKnowledgeVersion((v) => v + 1);
         return r
@@ -3803,6 +3807,7 @@ export default function App() {
               custodyHeard(economyRef.current, said ?? '');
               // Oyuncunun sözüne, seslendiği kişi kendi kararıyla cevap verir
               answerPlayer(mind, reading ?? null, said ?? '');
+              advanceBudgetRef.current += takeParleyMinutes();
               for (const d of [...takeStoryDice(), ...takeMindDice()]) narratorSession.addLog('dice', d.text, { success: d.success });
               for (const n of takeCustodyNews()) narratorSession.addLog('engine', n);
               return briefNow();

@@ -24,6 +24,8 @@ export interface Scene {
   hidden: boolean;
   /** Peşinde olduğunu bildiği biri yakında */
   pursued: boolean;
+  /** Yarası var ve hareketini etkiliyor */
+  hurt: boolean;
   /** Ağır yaralı görünüyor */
   wounded: boolean;
   night: boolean;
@@ -48,6 +50,7 @@ export function readScene(i: SceneInput, enc: Pick<Encounter, 'kind' | 'hostile'
     hostile: !!enc?.hostile,
     hidden: isStealth(i.character),
     pursued: trails(i.character).pursuits.some((p) => p.known && p.distKm <= 2),
+    hurt: i.character.hp < i.character.maxHp * 0.7,
     wounded: i.character.hp < i.character.maxHp * 0.4,
     night: getGameCalendar(i.minutes).phase === 'night',
     inTown: !!i.k.currentSettlement,
@@ -76,7 +79,8 @@ export function describeScene(s: Scene): string[] {
   if (s.escorted) p.push('oyuncu korucuların elinde; onunla ilgilenen zaten onlar');
   else if (s.guard) p.push('oyuncuyu bir devriye durdurmuş; başkaları araya girmez');
   if (s.pursued && !s.guard && !s.hostile) p.push('oyuncunun peşinde birileri var ve yakınlar; acelesi ve arkasını kollaması belli oluyor, uzun sohbete vakit yok');
-  if (s.wounded) p.push('oyuncunun ağır yaralı olduğu ilk bakışta belli');
+  if (s.wounded) p.push('oyuncunun ağır yaralı olduğu ilk bakışta belli; acısı her hareketinde görünür, hızlı ya da çevik davranamaz');
+  else if (s.hurt) p.push('oyuncu yaralı; hareket ederken canı yanar, çevik ya da zahmetsiz davranamaz');
   if (s.night && !s.confined) {
     p.push(
       s.inTown

@@ -63,7 +63,7 @@ export interface Encounter {
   /** Kendi kararıyla yolunu kesen kişi (npcMind) */
   mindId?: string;
   /** Soygun ya da haraç talebi: oyuncu "ver" ile boyun eğebilir */
-  demand?: { by: string; mindId: string; money: number; food: boolean; text: string };
+  demand?: { by: string; mindId: string; money: number; food: boolean; text: string; parley?: import('./parley').Parley };
 }
 
 type BeastKind = WildlifeGroupState['kind'];

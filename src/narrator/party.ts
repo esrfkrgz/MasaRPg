@@ -29,7 +29,7 @@ import { addMemory, memorableFor, memoryLine, agoText } from './personalMemory';
 import { playerNeeds } from '../leverage';
 import { adultProfile, FEMBOY_NOTE, makeOffer, offererFemale, offerOff, makeStrangerSpec, POLY_LABEL, type IndecentOffer, type PolyView } from './adultContent';
 import { formatMoney } from './items';
-import { companionTraits, pickWanderer, type WandererArchetype } from './npcMind';
+import { companionTraits, getMinds, pickWanderer, type WandererArchetype } from './npcMind';
 import { decideBetween, type Situation, type Verdict } from './decision';
 import { gainOf } from './answer';
 import { partyMayChat, readScene, strangerMayStop, type Scene } from './scene';
@@ -3096,7 +3096,9 @@ export function describeParty(k: PlayerKnowledge, ch: PlayerCharacter, now: numb
 
 /** Yerleşimdeki aday gezginlerin kişi listesine eklenecek satırları */
 function adultCandidateNote(c: Companion, now: number): string {
-  if (!isAdultMode() || !freeAdult(c)) return '';
+  // Yol kesen ya da saldıran birine romantik rol notu gitmez
+  const st = getMinds()[c.id]?.stance;
+  if (!isAdultMode() || !freeAdult(c) || st === 'soy' || st === 'saldir') return '';
   const a = adultOf(c);
   const p: string[] = [];
   if (a.femboy) p.push(FEMBOY_NOTE);

@@ -405,7 +405,8 @@ export function NarratorPanel({ character, getBrief, initiative, getListeners, g
       // Eylemi yalnızca oyuncu seçer: açılışta ya da kendiliğinden anlatımda modelin önerdiği eylem işletilmez
       // (yoksa sonuç yeniden anlatım ister, model yine eylem verir ve anlatıcı hiç durmaz)
       const playerTurn = !!userText && userText !== 'HİKÂYEYİ BAŞLAT';
-      const noAuto = <T extends { action: unknown }>(t: T): T => (playerTurn && !blocked ? t : { ...t, action: null });
+      // Oyuncu hamle yapmadan zar da atılmaz; düşman karşısında zarları hep motor atar
+      const noAuto = <T extends { action: unknown; dice: unknown }>(t: T): T => (playerTurn && !blocked ? (getEncounter()?.hostile ? { ...t, dice: null } : t) : { ...t, action: null, dice: null });
       turn = noAuto(turn);
       // Karar verildi: anlatıcının ikna zarı onu değiştiremez
       if (answered) turn.dice = null;
