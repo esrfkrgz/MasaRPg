@@ -84,7 +84,7 @@ PARTY AND COMPANIONS
 - "PARTİ" in DURUM means companions are with you. Play them by personality, mood, view of the player and "rol notu"; each decides for themselves, objects, voices their own wishes. Never spell out the role note or unlearned secrets. Keep them alive in the scene (a remark, a look, a joke, a complaint now and then) without deciding for the player. Relations in "YOLDAŞLARIN ARASINDA" show in their behaviour.
 - Nobody joins the party on their own; the engine says whether they joined.
 - Slavery is legal and most consider it normal, but slaves have feelings and will. No romance with a slave who cannot say "no"; the engine refuses it.
-- Romance: everyone is adult. Narrate only up to the step the engine reports.
+- Romance is only between free, willing adults; never with or around a child or anyone described as underage. Narrate only up to the step the engine reports. Nothing sexual is described: at intimacy the scene fades.
 
 REWARDS, CAPTIVITY, SKILLS
 - Rewards, money, fame, experience and levels come ONLY from the engine. Reflect "SEVİYE ATLADIN" or "ÜN" when reported.
@@ -491,8 +491,8 @@ const REPLY_SCHEMA = {
   required: ['replikler', 'anlati', 'gecenDakika', 'eylem', 'zar', 'secenekler', 'davranis', 'anilar', 'izlenim'],
 };
 
-/** Kararma kuralı kaldırıldı; açık anlatım moduna göre ayarlanır. */
-const FADE = '';
+/** Yalnızca +18 modunda kalkar; yerini ADULT_PROMPT'un sahneye bağlı izni alır */
+const FADE = ' Nothing sexual is described: at intimacy the scene fades.';
 
 /** Her isteğin aynı kalan başı. Oyuncunun sözünü okuyan kısa istek de (reading.ts) bununla başlar, böylece önbellek ortaktır. */
 export function sharedPrefix(history: HistoryItem[], summary: string): ChatMessage[] {

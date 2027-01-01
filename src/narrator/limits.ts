@@ -34,7 +34,12 @@ export interface Limits {
 const DEFAULTS: Limits = { level: 'acik', topics: [], people: [], trust: 0, offers: true, kinds: { escinsel: true, biseksuel: true, femboy: true } };
 
 /** Yalnızca gösterim: denetimlerin kendisi koddadır, bu listeye bağlı değildir */
-export const FIXED_LIMITS: { title: string; text: string }[] = [];
+export const FIXED_LIMITS: { title: string; text: string }[] = [
+  { title: 'Yalnızca yetişkinler', text: 'Yaşı küçük ya da çocuk diye betimlenen kimse romantik ya da cinsel bir sahnede yer almaz; yanında da böyle bir sahne olmaz.' },
+  { title: 'Rıza', text: 'Herkes kendi kararını verir, istediği an durur. Zorlama olmaz.' },
+  { title: 'Ayık ve kendinde', text: 'Sarhoş ya da baygın biriyle yakınlaşma olmaz.' },
+  { title: 'Özgürlük', text: 'Esir, köle, tehdit altında ya da borçla, kozla bağlı biriyle yakınlaşma olmaz; iki yönde de.' },
+];
 
 const KEY = 'masarpg.sinirlar';
 export const MAX_TOPICS = 40;

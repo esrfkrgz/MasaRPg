@@ -1,3 +1,4 @@
+import { plain } from './intent';
 import type { SettlementId, WorldEconomyState } from '../economySimulation';
 import { getGameCalendar } from '../gameTime';
 import { KM_PER_PX } from '../mapGrid';
@@ -1431,17 +1432,23 @@ const EVENTS: PartyEvent[] = [
 // ---------------------------------------------------------------------------
 // +18 modu olayları (mod kapalıyken hiçbiri çalışmaz)
 
+/** Yetişkin ve özgür: esir, köle ya da ölü değil */
 function freeAdult(c: Companion): boolean {
-  return true;
+  return grown(c) && !c.bound && !c.owned && c.status !== 'oldu';
+}
+
+/** Özgür, ayık, kendinde ve yetişkin mi. Sabittir; ayar ya da mod gevşetemez. */
+export function canConsent(c: Companion, now: number): boolean {
+  return freeAdult(c) && !c.downed && c.hp > 0 && !(c.drunkUntil != null && now < c.drunkUntil);
 }
 
 function canDesire(c: Companion, now: number): boolean {
-  return true;
+  return canConsent(c, now) && c.romance.open && !offLimits(c);
 }
 
 /** Yakınlaşmayı başlatmaya hazır. */
 function canOpen(c: Companion, now: number): boolean {
-  return true;
+  return canDesire(c, now) && c.mood >= -20 && c.stress <= 60 && c.tension < 50;
 }
 
 function setInvite(c: Companion, level: RomanceLevel, now: number, text: string) {
@@ -1456,6 +1463,8 @@ export interface NightWorld {
   spot: string;
   /** Oyuncu tutuluyor, götürülüyor ya da düşman karşısında */
   held: boolean;
+  /** Aralarında borç ya da koz var mı (leverage.ts): "hayır"ın bedeli varken sahne olmaz */
+  tied?: (id: string) => boolean;
 }
 
 const nightPeople = (n: Night) => n.ids.map((id) => party.companions[id]);
@@ -1465,8 +1474,8 @@ export function nightNow(w: NightWorld): Night | null {
   const n = party.night;
   if (!n) return null;
   const ok =
-    isAdultMode() && limits().level !== 'karar' && n.spot === w.spot && w.minutes - n.at <= 3 * HOUR &&
-    (n.ids.length ? nightPeople(n).every((c) => c && canDesire(c, w.minutes)) : !!n.guest && n.guest.age >= 18 && limits().offers && !(n.guest.same && !limits().kinds.escinsel) && !hitsTopic(n.guest.ask));
+    isAdultMode() && !w.held && limits().level !== 'karar' && n.spot === w.spot && w.minutes - n.at <= 3 * HOUR &&
+    (n.ids.length ? nightPeople(n).every((c) => c && canDesire(c, w.minutes) && !w.tied?.(c.residentId ?? c.id)) : !!n.guest && n.guest.age >= 18 && limits().offers && !(n.guest.same && !limits().kinds.escinsel) && !hitsTopic(n.guest.ask));
   if (!ok) party.night = null;
   return party.night ?? null;
 }
@@ -1476,8 +1485,10 @@ export function dropNight() {
   if (party.night) party.night = null;
 }
 
-/** Özgür, ayık, kendinde ve yetişkin mi: her zaman evet (kısıtlamalar kaldırıldı). */
-export const canConsent = (c: Companion, now: number) => true;
+/** Oyuncunun sahneyi durduran ya da rızayı çiğneyen sözü ("durma" durdurmaz) */
+const STOPS = /\b(dur|duralim|durmak istiyorum|durmasini|birak beni|vazgec\w*|istemiyorum|istemedigimi|hayir|yeter)\b/;
+const FORCES = /\b(zorla\w*|zor kullan\w*|istemese de|direnmesine|tecavuz\w*)\b/;
+export const forces = (text: string) => FORCES.test(plain(text));
 
 function startNight(c: Companion, w: NightWorld) {
   const n = nightNow(w);
@@ -1511,7 +1522,17 @@ export function nightTurn(w: NightWorld, r: Reading | null, said: string): boole
   }
   n.at = w.minutes;
   const h = { ...hearPlayer(said, r), attends: true };
-  if (n.step === 4) {
+  if (forces(said)) {
+    for (const c of cs) {
+      c.trust = clamp(c.trust - 30, -100, 100);
+      c.tension = clamp(c.tension + 40, 0, 100);
+      c.rejectedAt = w.minutes;
+      remember(c, w.minutes, 'Oyuncu baş başayken onu zorlamaya kalktı; çekip gitti.', 4);
+    }
+    endNight(n, 'HAYIR der, oyuncuyu iter ve uzaklaşır; öfkesini açıkça söyler. Zorlama olmaz, sahne burada biter.', true);
+  } else if (STOPS.test(plain(said))) {
+    endNight(n, 'Oyuncu durmak istedi: hemen durur ve geri çekilir, kısa ve anlayışlı bir söz söyler. Kimse üstelemez.', true);
+  } else if (n.step === 4) {
     endNight(n, 'Son bir kısa söz söyler; sahne burada kapanır, dinlenirler. Yeni bir yakınlaşma başlamaz.');
   } else {
     const from = n.step;
@@ -1994,6 +2015,7 @@ export function respondOffer(cevap: 'kabul' | 'ret', ch: PlayerCharacter, now: n
     return { minutes: 0, text: 'TEKLİF (motor): Bekleyen bir teklif yok.', diceLogs: [] };
   }
   if (cevap === 'kabul' && (w.needy ?? false)) return done(0, `${o.byName} zor durumda olduğunu görünce teklifini geri aldı; darda birinin "evet"i sayılmaz.`);
+  if (cevap === 'kabul' && w.held) return done(0, `${o.byName} uzaklaştı; özgür olmayan birinin "evet"i sayılmaz.`);
   const lines: string[] = [];
   if (cevap === 'ret') {
     lines.push(
@@ -2737,6 +2759,8 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
       `${n} donup kaldı; özgür olmayan biri "hayır" diyemez, bu yüzden bu bir seçim değil. Yüzü kapandı. (Bir esirle romantik ilişki olmaz; önce azat edilmeli ve kendisi istemeli.)`
     );
   }
+  if (level !== 'iltifat' && !grown(c)) return out(0, `${n} yetişkin değil; onunla romantik ya da cinsel hiçbir şey olmaz, konusu da açılmaz.`);
+  if (level !== 'iltifat' && (w.held || !canConsent(c, now))) return out(0, `Şu an olmaz: ${w.held ? 'özgür değilsin ya da karşında bir tehlike var' : `${n} özgür, ayık ve kendinde değil`}. Kimse yakınlaşmaz.`);
   if (offLimits(c)) return out(0, `${n} ile aranızda dostluktan başka bir şey olmaz; konu açılmadan kapanır. (Oyuncunun kendi sınırı.)`);
   if (level !== 'iltifat' && c.trust < limits().trust) return out(1, `${n} gülümsedi ama mesafesini korudu; önce sana daha çok güvenmesi gerek. (Kırılmadı.)`);
   if (c.stage === 0) c.stage = 1;
@@ -2830,7 +2854,7 @@ export function approach(c: Companion, level: RomanceLevel, ch: PlayerCharacter,
       lines.push(`${n} öpücüğüne karşılık verdi.${c.stage >= 6 ? ' Artık sevgilisiniz.' : ' Bunun ne anlama geldiğini ikiniz de henüz bilmiyorsunuz.'}`);
       break;
     case 'yakinlik':
-      if (steps) startNight(c, { minutes: now, spot: w.spot ?? '', held: false });
+      if (steps) startNight(c, { minutes: now, spot: w.spot ?? '', held: !!w.held });
       else c.intimate = true;
       gain(c, 'affection', 5);
       lines.push(

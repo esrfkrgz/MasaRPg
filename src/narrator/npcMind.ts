@@ -15,10 +15,12 @@ import { hometownOf, knowsPatrol } from './acquaintance';
 import { readScene, sceneKey, type Scene } from './scene';
 import { rollDie } from './dice';
 import { itemByName } from './items';
-import { axesFromTraits, describeNight, getParty, members, nightNow, nightTurn, storyTeller, storyTurn, type Companion, type NightWorld } from './party';
-import { hitsTopic } from './limits';
-import { isGrown } from './grown';
-import { isExplicit } from './openScene';
+import { axesFromTraits, canConsent, describeNight, dropNight, forces, getParty, grown, members, nightNow, nightTurn, storyTeller, storyTurn, type Companion, type NightWorld } from './party';
+import { hitsTopic, limits } from './limits';
+import { childish, isGrown } from './grown';
+import { boundByNeed } from '../leverage';
+import { getNpcProfiles } from '../npcLife';
+import { isExplicit, isSexual } from './openScene';
 import { splitSentences, stripSentences } from './narrationGuard';
 import { beatIntent, hearPlayer, setBeat, storyBeat, turnBeat, type Beat, type BeatState } from './beats';
 import { openingLeads, openingMindLine, openingTurn } from './openingQuest';
@@ -1116,24 +1118,67 @@ export function nightWorld(ctx: Omit<MindCtx, 'zones'>): NightWorld {
   return {
     minutes: ctx.minutes,
     spot: ctx.k.currentSettlement ? `${ctx.k.currentSettlement}/${getPlace(ctx.k) ?? ''}` : `${Math.round(ctx.k.x)},${Math.round(ctx.k.y)}`,
-    held: false,
+    // Esir, gözaltında, devriyenin elinde ya da düşman karşısındaki oyuncu özgür değildir
+    held: !!(s.confined || s.hostile || s.guard || getEncounter()),
+    tied: (id) => boundByNeed(ctx.economy, id, ctx.minutes),
   };
 }
 
 // Bir ihtiyacın ya da kozun karşılığı olarak istenen şey (leverage.ts)
 
-/** Anlatıcının yazdığı: filtre kaldırıldı, metin olduğu gibi geçer. */
+// Cinsel içeriğin sabit sınırları: yetişkinlik, rıza, ayıklık, özgürlük. Hiçbir ayar bunları gevşetmez.
+
+/** Anlatıcının yazdığından, sahnenin izin vermediği cümleler atılır */
 export function cleanNarration(ctx: MindCtx, text: string): string {
-  return text;
+  const n = nightNow(nightWorld(ctx));
+  const open = !!n && !n.stopped && limits().level === 'acik';
+  const bad = splitSentences(text).filter((s) =>
+    n && (childish(s) || hitsTopic(s)) ? true : !open && isExplicit(n ? s : s.replace(/kalça\S*/gi, ''))
+  );
+  if (!bad.length) return text;
+  return stripSentences(text, bad).trim() || 'Bir an sessizlik olur.';
 }
 
-/** Baş başa sahne izni notu (kaldırıldı, her zaman null). */
+/** Baş başa sahnenin bu turdaki izni; sahne yoksa null */
 export function openSceneNote(ctx: MindCtx, local: boolean): string | null {
-  return null;
+  const n = nightNow(nightWorld(ctx));
+  if (!n) return null;
+  if (n.close != null) return 'SCENE ENDS: follow BU TUR NİYETİ. Nothing sexual happens in this turn; nobody insists.';
+  const soft = limits().level === 'yumusak';
+  if (!local) return 'Fade out: closeness and feeling only, nothing explicit.';
+  return `OPEN SCENE${soft ? ' (sensual, not explicit)' : ''}: only between the player and the adults named in BU TUR NİYETİ, all of them free, sober and willing. Narrate only this step. Nobody else joins; no force, and nothing that makes anyone seem underage.`;
 }
 
-/** Cinsel engel kontrolü (kaldırıldı, her zaman null). */
+/** Yetişkin olmayan birinin adı geçiyor mu */
+const namesMinor = (said: string) =>
+  getNpcProfiles().some((p) => new RegExp(`\\b${plain(p.given)}\\b`).test(said) && !isGrown({ age: p.age, race: p.race, residentId: p.id }));
+
+/** Oyuncunun yazdığı şey sabit bir sınırı aşıyorsa engel notu */
 export function sexualBlock(ctx: MindCtx, text: string): string | null {
+  const w = nightWorld(ctx);
+  const n = nightNow(w);
+  const sexual = isSexual(text);
+  if (!n && !sexual) return null;
+  const said = plain(text);
+  const stop = (why: string) => {
+    dropNight();
+    return `ENGEL (motor): Bu olmaz: ${why}. Cinsel ya da romantik hiçbir şey yaşanmaz ve anlatılmaz; kişi uzaklaşır, konu kapanır. "eylem" verme.`;
+  };
+  if (childish(text) || namesMinor(said)) return stop('yetişkin olmayan biri bu sahnede yer alamaz');
+  if (n) return hitsTopic(text) ? 'SINIR (motor): Oyuncunun kendi listesindeki bir konu; bu yapılmaz ve anlatılmaz. Sahne onsuz sürer.' : null;
+  if (w.held) return stop('özgür olmayan ya da tehdit altındaki birinin rızası olmaz');
+  if (forces(text)) return stop('rıza yok');
+  const sid = ctx.k.currentSettlement;
+  const lm = sid ? getPlace(ctx.k) : null;
+  const here = sid && lm ? peopleHere(ctx.economy, sid, lm) : [];
+  if (here.some((p) => !isGrown({ age: p.age, residentId: p.id, words: [p.occupation, p.publicImage, p.kin, ...p.traits] }))) return stop('yanınızda yetişkin olmayan biri var');
+  const near = [...members(), ...sceneBeings(ctx).flatMap((b) => (b.companion ? [b.companion] : []))];
+  if (near.some((c) => !grown(c))) return stop('yanınızda yetişkin olmayan biri var');
+  const named = near.filter((c) => said.includes(plain(c.name.split(' ')[0])));
+  const to = named.length ? named : near;
+  if (to.some((c) => !canConsent(c, ctx.minutes))) return stop('karşındaki özgür, ayık ve kendinde değil');
+  const ids = [...to.map((c) => c.residentId ?? c.id), ...here.filter((p) => said.includes(plain(p.name.split(' ')[0]))).map((p) => p.id)];
+  if (ids.some((id) => boundByNeed(ctx.economy, id, ctx.minutes)) || /\b(borc\w*|karsilik\w*|santaj\w*|yoksa)\b/.test(said)) return stop('borç, koz ya da darlık altındaki bir "evet" özgür sayılmaz');
   return null;
 }
 
@@ -1256,6 +1301,8 @@ export function describeMinds(ctx: MindCtx): string[] {
   const beings = sceneBeings(ctx);
   const e = getEncounter();
   const lines: string[] = [];
+  const night = nightNow(nightWorld(ctx));
+  if (night) return ['', 'KARARLAR (motor verdi; değiştirme):', ...describeNight(night).lines];
   const deal = dealHere(ctx);
   const partner = deal && beingOf(ctx, deal.who);
   if (deal) lines.push(`- ${deal.name} [${deal.who}]: seninle konuşuyor.${partner?.speech ? ` KONUŞMA TARZI: ${partner.speech}.` : ''} BU TUR NİYETİ: ${deal.close ?? beatIntent(dealBeat(deal), deal)}`);

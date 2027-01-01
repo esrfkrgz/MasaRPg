@@ -1,7 +1,7 @@
 import type { SettlementId } from '../economySimulation';
 import type { LandmarkId } from '../worldData';
 import { rollDie } from './dice';
-import { type GrownInfo } from './grown';
+import { isGrown, type GrownInfo } from './grown';
 import { limits, personOff, withoutTopics } from './limits';
 
 export type PolyView = 'acik' | 'belki' | 'kapali';
@@ -90,7 +90,7 @@ export const FEMBOY_NOTE = 'femboy: açıkça yetişkin bir erkek, narin ve kad�
 
 /** Bir sakin ya da kişi için anlatıcıya giden +18 rol notu */
 export function adultPersonNote(id: string, female: boolean, age: number, who: Pick<GrownInfo, 'words'>): string | null {
-  if (personOff(id)) return null;
+  if (personOff(id) || !isGrown({ age, residentId: id, words: who.words })) return null;
   const a = adultProfile({ id, female, age });
   const p: string[] = [];
   if (a.femboy) p.push(FEMBOY_NOTE);

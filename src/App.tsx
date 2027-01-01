@@ -233,13 +233,13 @@ import { resolveQuestAction, stepPlayerQuests } from './narrator/quests';
 import { atGuild, resolveGuildAction, stepGuildPlayer } from './narrator/guildPlayer';
 import { findItem, ITEMS } from './narrator/items';
 import { gainXp } from './narrator/character';
-import { playerNeeds } from './leverage';
+import { boundByNeed, playerNeeds } from './leverage';
 import { leverageIntent, resolveLeverage, stepPlayerLeverage } from './narrator/plight';
 import { getLastTalk, peopleHere, setLastTalk } from './narrator/town';
 import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
 import { beastEncounter, goblinEncounter, patrolProfile } from './narrator/combat';
-import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, sceneOptions, sceneSays, setAct, setMinds, takeMindDice, updateMinds } from './narrator/npcMind';
+import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, openSceneNote, sceneOptions, sexualBlock, sceneSays, setAct, setMinds, takeMindDice, updateMinds } from './narrator/npcMind';
 import { custodyAsk, custodyGuard, custodyHeard, custodyReady, takeCustodyNews } from './narrator/custody';
 import { blockedNote, escapedSentences, fitOptions, type OptionCtx } from './narrator/options';
 import { readScene } from './narrator/scene';
@@ -1281,12 +1281,12 @@ export default function App() {
         const others = partyMembers().filter((m) => m.id !== c.id).length;
         const intro = introduce(ctx, c);
         focusCompanion(c, ctx.minutes);
-        const r = approach(c, a.seviye, ctx.character, { minutes: ctx.minutes, private: true, spot: nw.spot });
+        const r = approach(c, a.seviye, ctx.character, { minutes: ctx.minutes, private: true, held: nw.held || boundByNeed(ctx.economy, c.residentId ?? c.id, ctx.minutes), spot: nw.spot });
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: r.minutes, text: `${r.text}${intro}`, diceLogs: r.diceLogs } };
       }
       case 'teklif': {
-        const r = respondOffer(a.cevap, ctx.character, ctx.minutes, { needy: playerNeeds(ctx.character, ctx.economy).length > 0 });
+        const r = respondOffer(a.cevap, ctx.character, ctx.minutes, { needy: playerNeeds(ctx.character, ctx.economy).length > 0, ...nightWorld(ctx) });
         setKnowledgeVersion((v) => v + 1);
         return { kind: 'instant', result: { minutes: r.minutes, text: r.text, diceLogs: r.diceLogs } };
       }
@@ -3712,8 +3712,8 @@ export default function App() {
               const c = WALLED_CITIES.find((c) => new RegExp(`${c.name}['’]?y?[ae](\\s|[.,!]|$)`).test(out));
               return c && resolveDestination(c.name, knowledgeRef.current!, economyRef.current!, travelExtras(makeActionCtx())) ? c.name : null;
             }}
-            blockedNote={(t) => blockedNote(t, optionCtx(), getEncounter())}
-            openScene={(local) => null}
+            blockedNote={(t) => sexualBlock({ ...optionCtx(), zones: mergedZones }, t) ?? blockedNote(t, optionCtx(), getEncounter())}
+            openScene={(local) => openSceneNote({ ...optionCtx(), zones: mergedZones }, local)}
             quickAction={(text, lastDir) => {
               const ctx = makeActionCtx();
               const scene = readScene(ctx, getEncounter());
