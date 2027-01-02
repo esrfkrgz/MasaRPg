@@ -25,7 +25,16 @@ const DAY = 24 * 60;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** Son gözaltı olayı (anlatıcı özetinde kısa bir süre görünür) ve kayda henüz yazılmamışlar */
-let news: { text: string; at: number } | null = null;
+let news: { text: string; at: number; told?: boolean } | null = null;
+
+/** Haber anlatıldı: bir daha gönderilmez */
+export function custodyNewsTold() {
+  if (news) news.told = true;
+}
+/** Başka bir kayıt ya da yeni oyun açıldı */
+export function clearCustodyNews() {
+  news = null;
+}
 let unseen: string[] = [];
 function pushNews(text: string, now: number) {
   news = { text, at: now };
@@ -198,7 +207,7 @@ const stems = (t: string) =>
   );
 
 /** Yalnızca karşı soru soran ya da bir şey isteyen söz, sorulana cevap değildir */
-function onlyAsks(said: string): boolean {
+export function onlyAsks(said: string): boolean {
   const spoken = [...said.matchAll(/["“«]([^"“”«»]+)["”»]/g)].map((m) => m[1]).join(' ') || said;
   const parts = spoken.match(/[^.!?…]+[.!?…]*/g)?.filter((p) => p.trim().length > 2) ?? [];
   return parts.some((p) => /\?\s*$/.test(p)) && parts.every((p) => /\?\s*$/.test(p) || p.trim().split(/\s+/).length <= 2);
@@ -324,7 +333,7 @@ function tickInner(e: WorldEconomyState, k: PlayerKnowledge, party: Companionish
 
 /** Anlatıcı özeti için gözaltı satırları */
 export function describeCustody(e: WorldEconomyState, now: number): string[] {
-  const recent = news && now - news.at <= 30 ? [`AZ ÖNCE (motor, bunu anlat): ${news.text}`] : [];
+  const recent = news && !news.told && now - news.at <= 30 ? [`AZ ÖNCE (motor, bunu anlat): ${news.text}`] : [];
   return [...recent, ...stageLines(e)];
 }
 

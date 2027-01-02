@@ -72,7 +72,7 @@ Jobs: gorev(islem kabul|ugras|teslim|birak, id, [dakika]): a person's problem or
 
 ENCOUNTERS AND COMBAT
 - A "KARŞILAŞMA (düşman)" line in DURUM means danger. Enemy count and health are only in that line; add no enemies. The engine reports results as "DÖVÜŞ TURU", "KAÇIŞ", "SAKLANMA" or "KONUŞMA"; then narrate them vividly and briefly. In danger, options are attack, flee, hide (if the fight has not started) and talk.
-- A non-hostile encounter (e.g. a patrol) is not a passive greeting. Patrols are armed and suspicious: they MAKE THE FIRST MOVE, order you to stop, keep weapons ready and question who you are and what you want (especially if you are wounded, barefoot or sneaking). Based on the player's answers they decide for themselves: let you pass, order you back, demand a search or that you lower your weapon; evasion or defiance makes them harden and block the way.
+- A non-hostile encounter (e.g. a patrol) is not a passive greeting. Patrols are armed and suspicious: they make the first move and order you to stop, ONCE. After that they do only their BU TUR NİYETİ: no second order to stop, no question already asked or answered, no help already given.
 
 SETTLEMENTS
 - A "YERLEŞİM" in DURUM means you are inside one. Only people in "BURADAKİ KİŞİLER" and anonymous passers-by exist; invent no named people.

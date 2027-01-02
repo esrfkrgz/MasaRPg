@@ -74,7 +74,7 @@ import { resolveCraft, resolveHunt } from './narrator/crafting';
 import { stepProgress, applyAbility } from './narrator/progressStep';
 import type { Race as StoryRace } from './settlements/types';
 import { getLastLocalAt, setLastLocalAt } from './narrator/approach';
-import { polishStoryLines, storyAiEnabled, storyIgnored, storyNeedsPolish, STORY_POLISH_SCHEMA, storyReact, talkStoryPerson } from './narrator/storyDirector';
+import { polishStoryLines, storyAiEnabled, storyAwaits, storyIgnored, storyNeedsPolish, STORY_POLISH_SCHEMA, storyReact, talkStoryPerson } from './narrator/storyDirector';
 import { chat as ollamaChat, loadModelName } from './narrator/ollama';
 import { resolveSagaAction } from './narrator/questEngine';
 import { bountyIn, getFaction, payBounty, prog, type FactionId } from './narrator/skills';
@@ -181,7 +181,7 @@ import {
 import { ScenePortraits } from './ScenePortraits';
 import { buyHouse, isHouseWant, resolveDrop, resolveStore, restsWell, stepStorage } from './narrator/property';
 import { resolveDestination, settlementCenter, type Destination } from './narrator/travel';
-import { plainWalk, quickIntent } from './narrator/intent';
+import { isTalk, plainWalk, quickIntent } from './narrator/intent';
 import { fixWay, introduces, maskName, wayText, type Way } from './narrator/facts';
 import { peoplePresent } from './narrator/narrationGuard';
 import { itemByName } from './narrator/items';
@@ -239,7 +239,7 @@ import { getLastTalk, peopleHere, setLastTalk } from './narrator/town';
 import { syncNotableProfiles } from './npcLife';
 import type { ActionOutcome } from './narrator/NarratorPanel';
 import { beastEncounter, goblinEncounter, patrolProfile } from './narrator/combat';
-import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, openSceneNote, parleyHandled, sceneOptions, sexualBlock, sceneSays, setAct, setMinds, takeMindDice, takeParleyMinutes, updateMinds } from './narrator/npcMind';
+import { answerPlayer, applyImpressions, escortInstead, getMinds, giveInToDemand, initiativeFor, cleanNarration, listenersFor, nightWorld, notesTold, openSceneNote, parleyHandled, sceneOptions, sexualBlock, sceneSays, setAct, setMinds, takeMindDice, takeParleyMinutes, updateMinds } from './narrator/npcMind';
 import { custodyAsk, custodyGuard, custodyHeard, custodyReady, takeCustodyNews } from './narrator/custody';
 import { blockedNote, escapedSentences, fitOptions, type OptionCtx } from './narrator/options';
 import { readScene } from './narrator/scene';
@@ -377,6 +377,8 @@ export default function App() {
       activeActionRef.current = null;
     }
   }, [godMode]);
+  /** Oyuncunun bu turda yazdığı */
+  const saidRef = useRef('');
   const characterRef = useRef<ReturnType<typeof createStartingCharacter>>(null as unknown as ReturnType<typeof createStartingCharacter>);
   if (!characterRef.current) characterRef.current = bootSave?.character ?? createStartingCharacter();
   // Kayıttan açılışta anlatıcı geçmişi, karşılaşma ve şehirdeki yer bir kez geri kurulur
@@ -1015,7 +1017,7 @@ export default function App() {
     // Sığınakta konuşurken modelin "oturmak" için verdiği yer değiştirme bir eylem değildir
     if ((a.tur === 'mekan' || a.tur === 'yolculuk') && openingLeads(characterRef.current, 'yd_lyra') && atShelter(characterRef.current, knowledgeRef.current!) && (a.tur === 'mekan' || /s[ıi][ğg][ıi]na/i.test(a.yer))) return { kind: 'none' };
     if (dryRun) {
-      if (parleyHandled() && (a.tur === 'konus' || a.tur === 'ver')) return { kind: 'none' };
+      if (parleyHandled() && (a.tur === 'konus' || a.tur === 'ver' || a.tur === 'ceza')) return { kind: 'none' };
       const enc0 = getEncounter();
       if (openingMove(characterRef.current, knowledgeRef.current!, a)) return { kind: 'started' };
       const combat = a.tur === 'saldir' || a.tur === 'kac' || a.tur === 'saklan' || a.tur === 'konus';
@@ -1107,6 +1109,7 @@ export default function App() {
         if (r) return { kind: 'instant', result: r };
         // Barışçıl devriye karşılaşması: oyuncu terslenir ya da emre uymazsa devriye sertleşir ve silah çeker
         if (a.tur === 'konus' && enc?.kind === 'patrol' && !enc.hostile) {
+          if (a.tutum === 'olumlu') enc.warnings = undefined;
           if (a.tutum === 'olumsuz') {
             enc.warnings = (enc.warnings ?? 0) + 1;
             if (enc.warnings >= 2) {
@@ -1431,10 +1434,11 @@ export default function App() {
           : { kind: 'error', text: 'Şu an senden bir şey isteyen yok.' };
       }
       case 'ceza': {
+        if (parleyHandled()) return { kind: 'none' };
         // Ödülü koyan yerleşimin devriyesine de ödenebilir
         const sid = ctx.k.currentSettlement ?? (enc?.kind === 'patrol' ? (patrolProfile(enc.label)?.sid ?? null) : null);
         const text = sid ? payBounty(ctx.character, sid) : 'CEZA (motor): Ödülü ödemek için bir yerleşimin yönetimine ya da onun devriyesine gitmelisin.';
-        if (sid && enc?.kind === 'patrol' && enc.hostile && !enc.fighting) {
+        if (sid && enc?.kind === 'patrol' && enc.hostile && !enc.fighting && bountyIn(ctx.character, sid) <= 0) {
           enc.hostile = false;
           enc.foes = [];
         }
@@ -3753,6 +3757,8 @@ export default function App() {
             }}
             finishSpeech={(text) => custodyAsk(economyRef.current, text)}
             onNarrated={(text) => {
+              // Gönderilen olaylar ve emirler anlatıldı: bir daha gitmez
+              notesTold({ k: knowledgeRef.current!, economy: economyRef.current, character: characterRef.current, minutes: gameMinutesRef.current });
               // Adını kendi ağzından söyleyen yolcuyla tanışılmış olur
               for (const c of strangersHere()) {
                 if (!introduces(text, c.name)) continue;
@@ -3795,6 +3801,12 @@ export default function App() {
                 { k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current },
                 ms
               );
+              // Anlatılmış hikâye sahnesine verilen cevap, model eylem vermese de işlenir
+              const tone = ms.reduce((t, x) => t + x.etki, 0);
+              const sr = isTalk(saidRef.current, true) && storyAwaits(characterRef.current)
+                ? storyReact(characterRef.current, economyRef.current, knowledgeRef.current!, tone > 0 ? 'olumlu' : tone < 0 ? 'olumsuz' : 'notr', gameMinutesRef.current)
+                : null;
+              if (sr) narratorSession.engineNote(sr, false);
               // Son soru da cevaplandı: karar oyuncunun yeniden sormasını beklemeden gelir
               if (custodyReady(economyRef.current)) narratorSession.requestNarration();
             }}
@@ -3803,6 +3815,7 @@ export default function App() {
             getBrief={(reading, said) => {
               // Sahnedeki varlıklar kendi kararlarını verir (yardım, soru, soygun, saldırı…) ve motor uygular
               const mind = { k: knowledgeRef.current!, economy: economyRef.current, zones: mergedZones, character: characterRef.current, minutes: gameMinutesRef.current };
+              saidRef.current = said ?? '';
               updateMinds(mind);
               custodyHeard(economyRef.current, said ?? '');
               // Oyuncunun sözüne, seslendiği kişi kendi kararıyla cevap verir

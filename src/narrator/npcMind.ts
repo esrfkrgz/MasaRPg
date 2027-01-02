@@ -32,13 +32,15 @@ import { openPlight } from './plight';
 import { directionLabel } from './worldBrief';
 import { topicsLine } from './npcTopics';
 import { getLastTalk, getPlace, partyList, peopleHere } from './town';
-import { custodyImpression, shouldEscort, startEscort, tickCustody } from './custody';
+import { clearCustodyNews, custodyImpression, custodyNewsTold, custodyPolicy, onlyAsks, shouldEscort, startEscort, tickCustody } from './custody';
+import { arrestTurn, atGunpoint, surrenders } from './arrest';
+import { storyScenesTold } from './storyDirector';
 import { bountyIn, isFeared } from './skills';
 import { nearestSettlement } from './playerWorld';
 import { getReputation, getSettlementName } from '../settlementPolitics';
 import { answerTo, type Answer, type AnswerFacts } from './answer';
 import { seeded, traitsOf, type PastDecision, type Traits } from './decision';
-import { plain } from './intent';
+import { isTalk, plain } from './intent';
 import type { Ask, Listener, Reading } from './reading';
 
 /**
@@ -71,8 +73,12 @@ export const STANCE_LABEL: Record<Stance, string> = {
 export interface MindState {
   stance: Stance | null;
   at: number;
-  /** Bu tutuma geçtiği an (karar yinelenince değişmez) */
-  since?: number;
+  /** Ağzından çıkmış emirler ve anlatılmış olaylar (anahtar → an): bir daha istenmez */
+  told?: Record<string, number>;
+  /** Sorusu: soruldu, oyuncu cevap verdi. Yoksa henüz sorulmadı */
+  asking?: 'soruldu' | 'cevap';
+  /** Soruya kaç kez cevap yerine başka şey geldi */
+  waits?: number;
   why: string;
   /** Oyuncunun cevaplarının ve davranışının bıraktığı izlenim (-10..10) */
   impression: number;
@@ -128,6 +134,59 @@ export function getMinds(): Record<string, MindState> {
 }
 export function setMinds(v: Record<string, MindState> | null | undefined) {
   minds = v ?? {};
+  shown = [];
+  clearCustodyNews();
+}
+
+// ---------------------------------------------------------------------------
+// Söylendi defteri: motorun notu üç türdür.
+//   Olay   (su verdi, şehre soktu)     bir kez anlatılır, sonra gitmez.
+//   İstek  (soru, teklif, emir)        bir kez söylenir; oyuncu cevap verince kapanır.
+//   Durum  (mesafeli, yanında yürüyor) arka plandır; kimseye yeni bir şey yaptırmaz.
+// Not yazılırken yalnızca "gösterildi" denir; anlatıcı gerçekten anlatınca notesTold() onu kapatır.
+// Böylece başarısız bir model çağrısında hiçbir şey kaybolmaz. Yeni bir emir yazan, once() ile yazar.
+
+/** Aynı emir bu kadar süre (dk) yinelenmez */
+const TOLD_FOR = 6 * HOUR;
+let shown: { id: string; key: string }[] = [];
+
+const wasTold = (m: MindState, key: string, now: number) => now - (m.told?.[key] ?? -Infinity) < TOLD_FOR;
+function tell(m: MindState, key: string, now: number) {
+  (m.told ??= {})[key] = now;
+}
+/** İlk kez söylenecekse emir, söylendiyse yalnızca karşılık */
+function once(b: Being, m: MindState, key: string, now: number, order: string, after = ANSWER_ONLY): string {
+  if (wasTold(m, key, now)) return after;
+  shown.push({ id: b.id, key });
+  return order;
+}
+const ANSWER_ONLY = 'KARŞILIK VER: oyuncunun dediğine ya da yaptığına kısaca karşılık verir; söylediğini yinelemez, yeni bir şey istemez. Oyuncu ona bir şey demediyse susabilir.';
+
+/** Anlatıcı bu turu anlattı: gösterilen olaylar ve emirler kapanır */
+export function notesTold(ctx: Omit<MindCtx, 'zones'>): void {
+  for (const { id, key } of shown) {
+    const m = minds[id];
+    if (!m) continue;
+    if (key === 'soru') m.asking = 'soruldu';
+    else tell(m, key, ctx.minutes);
+  }
+  shown = [];
+  const e = getEncounter();
+  if (e && !e.hostile) e.told = true;
+  else if (e) e.warned = true;
+  custodyNewsTold();
+  storyScenesTold(ctx.character, ctx.k);
+}
+
+/** Oyuncu konuştu: sorulmuş soru cevaplandıysa kapanır. Karşı soru ya da başka bir iş en çok bir tur bekletir */
+function hearAnswers(ctx: MindCtx, said: string) {
+  if (!said) return;
+  for (const b of sceneBeings(ctx)) {
+    const m = minds[b.id];
+    if (m?.stance !== 'sorgula' || m.asking !== 'soruldu') continue;
+    if (!isTalk(said, true) || onlyAsks(said)) m.waits = (m.waits ?? 0) + 1;
+    if ((m.waits ?? 0) >= 2 || (isTalk(said, true) && !onlyAsks(said))) m.asking = 'cevap';
+  }
 }
 
 function mindOf(id: string): MindState {
@@ -433,6 +492,8 @@ function decideAlone(b: Being, pr: PlayerRead, m: MindState, ctx: MindCtx): Deci
 
   // --- Devriye: görevine bağlı
   if (b.kind === 'devriye') {
+    // Silahını çekmiş devriye ne sorgular ne yol tarif eder
+    if (b.enc?.hostile) return { stance: 'saldir', why: b.conflictWhy ?? 'sabırları tükendi; seni zorla durduruyorlar' };
     if (b.conflict >= 2 && (m.answered > 0 || m.asked > 0) && m.impression <= 0) return { stance: 'saldir', why: `${b.conflictWhy}; ödemedin, teslim de olmadın` };
     if (m.asked === 0) return { stance: 'sorgula', why: b.conflictWhy ? `${b.conflictWhy}; önce hesap soracaklar` : 'yabancıları durdurup kim olduklarını sormak görevleri' };
     // Kapalı yerleşimin devriyesi (ör. Yeşilkoru) kayıp yabancıyı salmaz: cevabını aldıktan sonra şehre götürür
@@ -474,7 +535,7 @@ function decideAlone(b: Being, pr: PlayerRead, m: MindState, ctx: MindCtx): Deci
     if (!goalWins) return { stance: 'yardim', why: [...why, `sen ${pr.needText} görünüyorsun ve iyiliği kendi işinden ağır bastı`].join('; ') };
     why.push('iyiliği var ama kendi derdi/çıkarı önde');
   }
-  if (b.archetype === 'tuccar' || (a.hirs >= 1 && a.sosyallik >= 1 && !b.inTown)) return { stance: 'ticaret', why: [...why, 'senden kazanç umuyor'].join('; ') };
+  if ((b.archetype === 'tuccar' || (a.hirs >= 1 && a.sosyallik >= 1 && !b.inTown)) && !wasTold(m, 'istemedi', ctx.minutes)) return { stance: 'ticaret', why: [...why, 'senden kazanç umuyor'].join('; ') };
   if (help >= 0.8 || trust >= 0.15) return { stance: 'dostca', why: why.join('; ') || 'sana karşı içi iyi' };
   return { stance: 'mesafeli', why: why.join('; ') || 'seni tanımıyor, temkinli' };
 }
@@ -607,6 +668,7 @@ function applyDecision(b: Being, d: Decision, m: MindState, ctx: MindCtx, pr: Pl
     case 'saldir': {
       if (b.kind === 'devriye' && b.enc) {
         patrolFoes(b.enc);
+        if (b.enc.hostile) return null;
         b.enc.hostile = true;
         b.enc.talkDc = 15;
         b.enc.label = b.enc.label.replace(/, düşmanca değiller/, '') + ', seni yakalamak için silahlarını çektiler';
@@ -658,7 +720,7 @@ const KEEPS_REPLY = new Set<Stance>(['yardim', 'sorgula', 'ticaret', 'dostca', '
 
 /** Bu turda oyuncunun sözüne cevap veren kişi ve kararı */
 const SCENE_ANSWER: Answer = { id: 'cevap', ask: 'yok', topic: 'sahne', why: '', text: '', price: 0, verdict: null };
-let replying: { b: Being; text: string; answer: Answer } | null = null;
+let replying: { b: Being; text: string; answer: Answer; asks?: boolean } | null = null;
 
 /** Bu turun durum özetinde oyuncunun sözüne verilmiş karar */
 export function currentAnswer(): Answer | null {
@@ -721,7 +783,7 @@ function factsFor(b: Being, m: MindState, ctx: MindCtx, r: Reading, said: string
     inTown: s.inTown,
     healer: b.healer,
     worry: b.goal,
-    openQuestion: m.stance === 'sorgula' && m.answered === 0 ? (m.questions[0] ?? null) : null,
+    openQuestion: m.stance === 'sorgula' && m.answered === 0 && m.asking !== 'cevap' ? (m.questions[0] ?? null) : null,
     hunger: Math.max(ch.needs.aclik, ch.needs.susuzluk) / 10,
     wound: (1 - ch.hp / Math.max(1, ch.maxHp)) * 10,
     exposed: clamp((pr.armed ? 0 : 2) + (s.night ? 2 : 0) + (s.inTown ? 0 : 2 + (pr.allies ? 0 : 1) + (danger.wolf || danger.goblin ? 1 : 0) + (ctx.k.visitedSettlements.size ? 0 : 1)), 0, 10),
@@ -798,6 +860,8 @@ export function answerPlayer(ctx: MindCtx, r: Reading | null, said: string): Ans
   parleyMinutes = 0;
   parleySpoke = false;
   if (parleying(getEncounter())) return answerRobber(ctx, said);
+  if (said && atGunpoint(getEncounter())) return answerGuards(ctx, said);
+  hearAnswers(ctx, said);
   const led = sceneBeings(ctx).find((b) => ledByOpening(ctx, b.id));
   if (led) {
     // Derse geçildiyse tanışma konuşması bitmiştir
@@ -876,17 +940,28 @@ export function answerPlayer(ctx: MindCtx, r: Reading | null, said: string): Ans
     if (r.ask === 'gotur' && b.companion?.status === 'partide') return null;
     a = answerTo(r, factsFor(b, m, ctx, r, said), `${b.id}|${Math.floor(ctx.minutes / 1440)}`, m.decided);
   }
-  if (!a) return null;
+  if (!a) {
+    // "Hayır" teklifi kapatır
+    if (r.ask === 'ret' && m.stance === 'ticaret') {
+      tell(m, 'istemedi', ctx.minutes);
+      Object.assign(m, { stance: 'mesafeli', why: 'teklifini istemedin', at: ctx.minutes, reply: undefined });
+      replying = { b, text: 'KABULLENİR: ısrar etmez, tek kısa sözle kapatır; yeni bir teklif yapmaz.', answer: SCENE_ANSWER };
+      return replying.answer;
+    }
+    return null;
+  }
   if (a.verdict && a.topic !== 'belirsiz') (m.decided ??= {})[a.topic] = { id: a.id, v: a.verdict.scores };
   const done = a.id === 'yardim' ? giveHelp(b, m, a.ask, a.price, ctx) : '';
-  const ask = m.stance === 'sorgula' && m.answered === 0 && (a.id === 'cevap' || a.id === 'kisa') ? ` Sonra kendi sorusunu sorar: ${m.questions[0]}` : '';
-  replying = { b, answer: a, text: `${a.text}${done ? ` ${done}` : ''}${ask}` };
+  const ask = m.stance === 'sorgula' && m.answered === 0 && !m.asking && (a.id === 'cevap' || a.id === 'kisa') ? ` Sonra kendi sorusunu sorar: ${m.questions[0]}` : '';
+  replying = { b, answer: a, text: `${a.text}${done ? ` ${done}` : ''}${ask}`, asks: !!ask || a.id === 'once_sor' };
   m.reply = { ask: a.ask, id: a.id, at: ctx.minutes, price: a.price };
   const st = STANCE_OF[a.id];
   if (st) {
     m.stance = st;
     m.why = a.why;
     m.effect = undefined;
+    // Teklifini ya da yardımını bu cevapla söyledi; sonraki tur yeniden teklif etmez
+    tell(m, st, ctx.minutes);
   }
   if (st || m.stance) {
     m.at = ctx.minutes;
@@ -937,7 +1012,7 @@ export function updateMinds(ctx: MindCtx): string[] {
     const stale = (m.scene ?? '') !== key;
     if (!m.dirty && !stale && m.stance && ctx.minutes - m.at < HOUR) continue;
     // Dövüş sürerken ya da kişi yolunu kesmişken karar değişmez
-    if (b.enc?.fighting || getEncounter()?.mindId === b.id) continue;
+    if (b.enc?.fighting || b.enc?.surrendered != null || getEncounter()?.mindId === b.id) continue;
     const d = decide(b, pr, m, ctx);
     m.dirty = false;
     m.scene = key;
@@ -948,19 +1023,23 @@ export function updateMinds(ctx: MindCtx): string[] {
     m.why = d.why;
     if (!changed) continue;
     m.stance = d.stance;
-    m.since = ctx.minutes;
     m.offer = undefined;
+    // Gönlü yumuşayan devriyenin uyarısı düşer
+    if (b.enc && (d.stance === 'yardim' || d.stance === 'dostca')) b.enc.warnings = undefined;
     if (d.stance === 'gozetim') {
       m.answered = 0;
       if (b.companion?.archetype) b.companion.goalHint = 'Seninle değil, yanındaki devriyeyle ilgileniyor.';
     }
     if (d.stance === 'sorgula') {
       m.asked++;
+      m.asking = undefined;
+      m.waits = undefined;
       m.questions = questionsFor(b, ctx);
     }
     const t = vouch(b, ctx) ?? applyDecision(b, d, m, ctx, pr);
     if (t) {
       m.effect = { text: t, at: ctx.minutes };
+      delete m.told?.olay;
       notes.push(`KARAR (motor): ${t}`);
     }
   }
@@ -985,6 +1064,9 @@ export function applyImpressions(ctx: MindCtx, list: { kisi: string; etki: numbe
     const m = mindOf(b.id);
     touched.add(b.id);
     if (m.readAt !== ctx.minutes) impress(b, m, it.etki, ctx);
+    if (it.etki > 0 && b.enc) b.enc.warnings = undefined;
+    // Soru bu turda ilk kez soruldu: cevabı henüz gelmedi
+    if (m.stance === 'sorgula' && m.asking === 'soruldu') continue;
     m.answered++;
     m.dirty = true;
     // Sınır devriyesi oyuncu hakkındaki kanısını yerleşimin kapısına iletir (strangers.ts: kapı sorgusu)
@@ -999,7 +1081,7 @@ export function applyImpressions(ctx: MindCtx, list: { kisi: string; etki: numbe
       if (m.answered >= 2 && b.companion) b.companion.roadSpot = null;
       continue;
     }
-    if (!m || m.stance !== 'sorgula' || touched.has(b.id)) continue;
+    if (!m || m.stance !== 'sorgula' || m.asking === 'soruldu' || touched.has(b.id)) continue;
     m.answered++;
     m.dirty = true;
   }
@@ -1040,6 +1122,39 @@ function answerRobber(ctx: MindCtx, said: string): Answer | null {
     if (c?.roadSpot) c.roadSpot = null;
   }
   if (b) replying = { b, text, answer: SCENE_ANSWER };
+  return SCENE_ANSWER;
+}
+
+/** Silah çekmiş devriyeye söylenen söz (arrest.ts). Teslim olmak değilse null: ikna etmeyi zar belirler */
+function answerGuards(ctx: MindCtx, said: string): Answer | null {
+  const e = getEncounter()!;
+  const sid = e.bounty ?? e.patrolSid ?? patrolProfile(e.label)?.sid ?? null;
+  // Peşine başka bir sebeple düşmüş avcılar teslim almaz
+  if (!sid) return null;
+  const b = sceneBeings(ctx).find((x) => x.enc === e);
+  if (!b) return null;
+  const m = mindOf(b.id);
+  if (e.surrendered == null && surrenders(said) && e.patrolSid && custodyPolicy(sid) && shouldEscort(ctx.economy, sid)) {
+    e.hostile = false;
+    e.told = true;
+    startEscort(ctx.economy, sid as SettlementId, Math.min(-3, m.impression), ctx.minutes);
+    Object.assign(m, { stance: 'gotur', why: 'teslim oldun', at: ctx.minutes, dirty: false, answered: 1, effect: undefined });
+    tell(m, 'gotur', ctx.minutes);
+    parleySpoke = true;
+    replying = { b, text: 'TESLİM ALIR: vurmaz; bileklerini bağlar, sorgu için şehre götüreceklerini tek cümleyle söyler.', answer: SCENE_ANSWER };
+    return SCENE_ANSWER;
+  }
+  const r = arrestTurn(e, ctx.character, sid, said);
+  if (!r) return null;
+  parleySpoke = true;
+  if (r.fight) e.fighting = true;
+  else if (!r.over) Object.assign(m, { stance: 'mesafeli', why: 'teslim oldun; cezanı ödeyip ödemeyeceğini bekliyorlar', at: ctx.minutes, dirty: false, effect: undefined });
+  replying = { b, text: r.text, answer: SCENE_ANSWER };
+  if (r.over) {
+    Object.assign(m, { stance: 'mesafeli', why: 'teslim oldun, hesabı görüldü', at: ctx.minutes, dirty: false, answered: 1, effect: undefined });
+    tell(m, 'mesafeli', ctx.minutes);
+    clearEncounter();
+  }
   return SCENE_ANSWER;
 }
 
@@ -1089,39 +1204,45 @@ function intentFor(b: Being, m: MindState, ctx: MindCtx): string {
   if (replying?.b.id === b.id && parleySpoke) return replying.text;
   if (b.enc?.fighting || (getEncounter()?.mindId === b.id && getEncounter()?.fighting)) return 'DÖVÜŞÜYOR: soru sormaz, sohbet etmez; en çok kısa bir bağırış ya da tehdit.';
   if (!b.enc && sceneNow(ctx).hostile && getEncounter()?.mindId !== b.id) return 'KENARDA DUR: çatışmayı izler ya da siper alır; en çok kısa bir uyarı bağırır, soru sormaz.';
-  if (replying?.b.id === b.id) return replying.text;
+  if (replying?.b.id === b.id) {
+    if (replying.asks) shown.push({ id: b.id, key: 'soru' });
+    return replying.text;
+  }
   if (acting?.b.id === b.id) return actIntent();
   if (b.companion?.escortUntil && b.companion.escortUntil > ctx.minutes) return 'BİRLİKTE YÜRÜYOR: söz verdiği gibi yanında gidiyor; söylenene kısaca karşılık verir.';
-  const recent = m.effect && ctx.minutes - m.effect.at <= 30 ? m.effect.text : '';
+  const recent = m.effect && !m.told?.olay && ctx.minutes - m.effect.at <= 30 ? m.effect.text : '';
+  const now = ctx.minutes;
   const patrol = b.kind === 'devriye';
-  const gate = patrol && b.sid && !ctx.k.visitedSettlements.has(b.sid as SettlementId) ? ` Yerleşimlerine gidecekse kapıda ayrıca sorgulanacağını söyle.` : '';
+  const gate = () => patrol && b.sid && !ctx.k.visitedSettlements.has(b.sid as SettlementId) ? once(b, m, 'kapi', ctx.minutes, ' Yerleşimlerine gidecekse kapıda ayrıca sorgulanacağını söyle.', '') : '';
   switch (m.stance) {
     case 'sorgula': {
       const q = m.questions[Math.min(m.answered, m.questions.length - 1)] ?? 'Kimsin, ne istiyorsun?';
       const asked = /\?|\b(kimsin|neden|nereye|ne istiyorsun)/.test(plain(askedFor)) ? 'Önce oyuncunun sorusuna kısaca cevap verir. ' : '';
+      if (m.asking === 'cevap') return 'CEVABI TART: oyuncunun cevabına kendi huyuyla kısaca karşılık verir (inanır, kuşkulanır ya da önemsemez). Soruyu yinelemez, yeni soru sormaz, kararını henüz söylemez.';
+      if (m.asking) return `${asked}BEKLE: cevap beklediğini tek kısa sözle ya da bakışla belli eder; sorusunu aynı sözlerle yinelemez.`;
+      shown.push({ id: b.id, key: 'soru' });
       return `${asked}SORU SOR (kendi ağzından, doğrudan): ${q} Cevabı bekle; cevap gelince ona karşılık ver, susup bakmakla yetinme.`;
     }
     case 'yardim':
       if (m.offer) return beatIntent(offerBeat(m.offer), m.offer);
-      return recent
-        ? `YARDIM ET ve bunu SÖZLE yap (yol tarifinde yönü ve uzaklığı yüksek sesle söyle): ${recent}${gate}`
-        : `YARDIM TEKLİF ET: bildiği bir bilgiyi, yolu ya da şifacıyı kendi sözleriyle söyle.${gate}`;
+      if (recent) return `${once(b, m, 'olay', now, 'YARDIM ET ve bunu SÖZLE yap (yol tarifinde yönü ve uzaklığı yüksek sesle söyle): ')}${recent}${gate()}`;
+      // Yardımını yaptı ya da teklif etti
+      if (m.effect) return ANSWER_ONLY;
+      return once(b, m, 'yardim', now, `YARDIM TEKLİF ET: bildiği bir bilgiyi, yolu ya da şifacıyı kendi sözleriyle söyle.${wasTold(m, 'yardim', now) ? '' : gate()}`);
     case 'dostca':
-      return `DOSTÇA KONUŞ: oyuncunun sorusunu bildiği kadarıyla yanıtla, bir şey sor ya da öner.${gate}`;
+      return `DOSTÇA KONUŞ: oyuncunun sorusunu bildiği kadarıyla yanıtla, bir şey sor ya da öner.${gate()}`;
     case 'mesafeli':
-      return patrol && told(m, ctx)
-        ? 'KISACA KARŞILIK VER: oyuncunun dediğine ya da sorusuna cevap verir; ne istediklerini zaten söylediler, yinelemezler.'
-        : patrol
-        ? `KISA VE SOĞUK KONUŞ: oyuncunun sorusunu bildiği kadarıyla kısaca yanıtla, sonra ne yapmasını istediklerini açıkça söyle (yoluna gitmesini, sınırdan uzak durmasını ya da kapıya gitmesini).${gate}`
+      return patrol
+        ? once(b, m, 'mesafeli', now, `KISA VE SOĞUK KONUŞ: oyuncunun sorusunu bildiği kadarıyla kısaca yanıtla, sonra ne yapmasını istediklerini açıkça söyle (yoluna gitmesini, sınırdan uzak durmasını ya da kapıya gitmesini).${wasTold(m, 'mesafeli', now) ? '' : gate()}`)
         : 'KISA YANITLA: soruyu geçiştirmeden ama fazlasını açmadan cevapla; işine dönmek istediği belli olsun.';
     case 'ticaret':
-      return 'TEKLİF ET: takas ya da alışveriş öner, ne istediğini söyle.';
+      return once(b, m, 'ticaret', now, 'TEKLİF ET: takas ya da alışveriş öner, ne istediğini söyle.', 'KARŞILIK VER: oyuncu ilgilenirse malını ve ne istediğini konuşur; ilgilenmiyorsa üstelemez, teklifini yinelemez.');
     case 'soy': {
       const e = getEncounter();
       return parleying(e) ? parleyIntent(e) : 'TALEP ET: ne istediğini açıkça söyle; vermezse ne olacağını tek sözle belli et.';
     }
     case 'saldir':
-      return 'SON UYARIYI HAYKIR ya da saldırıya geç.';
+      return once(b, m, 'saldir', now, patrol ? 'SON UYARI: silahını bırakıp teslim olmasını bir kez, tek cümleyle söyler.' : 'SON UYARIYI HAYKIR ya da saldırıya geç.', 'SİLAHI DOĞRULTULMUŞ BEKLER: oyuncunun dediğine tek kısa sözle karşılık verir; uyarısını yinelemez.');
     case 'gozetim': {
       const sid = sceneNow(ctx).guard;
       const c = b.companion;
@@ -1129,10 +1250,11 @@ function intentFor(b: Being, m: MindState, ctx: MindCtx): string {
       const hail = kin ? (knowsPatrol(c, sid) ? 'devriyeden tanıdığı birini adıyla selamlar' : 'devriyeyi kıyafetinden tanıyıp başıyla selamlar') : 'devriyeye yol verir';
       return m.answered === 0
         ? `DEVRİYEYLE KONUŞ, oyuncuyla değil: ${hail}, isterse oyuncunun kim olduğunu ONLARA sorar; bir devriye üyesi kısaca yanıtlar. Oyuncuya soru sorma, yolunu kesme, cevap bekleme; yürüyüş sürer.`
-        : 'YOLUNA DÖN: kısa bir sözle devriyeden ayrılır. Oyuncu ona seslenirse kısaca yanıtlar, ama ona soru sorup cevap beklemez.';
+        : once(b, m, 'ayril', now, 'YOLUNA DÖN: kısa bir sözle devriyeden ayrılır. Oyuncu ona seslenirse kısaca yanıtlar, ama ona soru sorup cevap beklemez.');
     }
     case 'gotur':
-      if (told(m, ctx)) return 'GÖTÜRÜYOR: nereye ve neden götürdüklerini zaten söylediler, yinelemezler. Oyuncunun sorusuna ya da sözüne kısaca cevap verir, yürüyüş bir adım ilerler. Yol tarif edip onu salmak YOK.';
+      if (wasTold(m, 'gotur', now)) return 'GÖTÜRÜYOR: nereye ve neden götürdüklerini zaten söylediler, yinelemezler. Oyuncunun sorusuna ya da sözüne kısaca cevap verir, yürüyüş bir adım ilerler. Yol tarif edip onu salmak YOK.';
+      shown.push({ id: b.id, key: 'gotur' });
       return `SÖYLE (kendi ağzından, kesin): onu ormanda bırakmayacaklarını, kendileriyle ${b.sid ? getSettlementName(b.sid as never) : 'yerleşimlerine'} geleceğini ve orada bir yetkilinin onu sorgulayacağını açıkça söyle. İtiraz ederse kısa ve kesin cevap ver; yalvarmak işe yaramaz. Yol tarif edip onu salmak YOK.`;
     case 'kacin':
       return 'KISA BİR SÖZLE ÇEKİL: gitmeden önce bir şey söyle (uyarı, bahane, küfür).';
@@ -1140,9 +1262,6 @@ function intentFor(b: Being, m: MindState, ctx: MindCtx): string {
       return 'Oyuncu ona hitap ederse doğrudan cevap ver.';
   }
 }
-
-/** Bu tutumunu daha önceki bir turda söyledi ve oyuncu da karşılık verdi: aynı emir yinelenmez */
-const told = (m: MindState, ctx: MindCtx) => !!askedFor && ctx.minutes > (m.since ?? m.at);
 
 /** Konuşmalar sürerken atılan zarlar (ekran kaydı için) */
 const mindDice: { text: string; success: boolean }[] = [];
@@ -1247,6 +1366,9 @@ function beatOptions(ctx: MindCtx): { own: string[]; only: boolean } {
   if (t) return { own: t.story.close == null ? (storyBeat(t.story).options ?? []) : [], only: t.story.cue !== 'eski' };
   const e = getEncounter();
   if (parleying(e)) return { own: parleyBeat(e).options ?? [], only: true };
+  const g = getEncounter();
+  if (g?.surrendered != null) return { own: ['Cezayı öderim.', 'O kadar param yok derim.', 'Suçumun ne olduğunu sorarım.'], only: true };
+  if (atGunpoint(g) && (g.bounty || g.patrolSid)) return { own: ['Silahımı bırakıp teslim olurum.', 'Konuşup durumu açıklarım.', 'Kaçmaya çalışırım.'], only: true };
   if (sceneNow(ctx).hostile) return { own: [], only: false };
   const o = sceneBeings(ctx).map((b) => minds[b.id]?.offer).find(Boolean);
   return { own: o ? (offerBeat(o).options ?? []) : [], only: false };
@@ -1285,7 +1407,7 @@ export function initiativeFor(ctx: MindCtx, r: Reading | null, said: string): Ac
   if (replying || nightNow(nightWorld(ctx)) || s.hostile || s.confined || s.guard || getEncounter() || tellingNow(ctx) || dealHere(ctx)) return null;
   const beings = sceneBeings(ctx);
   if (beings.some((b) => ledByOpening(ctx, b.id) || minds[b.id]?.offer || minds[b.id]?.stance === 'sorgula')) return null;
-  const free = beings.filter((b) => b.traits && (!minds[b.id]?.stance || FREE.has(minds[b.id].stance!)) && !(minds[b.id]?.effect && ctx.minutes - minds[b.id].effect!.at <= 30));
+  const free = beings.filter((b) => b.traits && (!minds[b.id]?.stance || FREE.has(minds[b.id].stance!)) && !(minds[b.id]?.effect && !minds[b.id].told?.olay && ctx.minutes - minds[b.id].effect!.at <= 30));
   let b: Being | undefined;
   if (r) {
     const people = talkers(ctx, said);
@@ -1357,6 +1479,7 @@ function actIntent(): string {
 export function describeMinds(ctx: MindCtx): string[] {
   const beings = sceneBeings(ctx);
   const lines: string[] = [];
+  shown = [];
   const night = nightNow(nightWorld(ctx));
   if (night) return ['', 'KARARLAR (motor verdi; değiştirme):', ...describeNight(night).lines];
   const deal = dealHere(ctx);
@@ -1371,7 +1494,7 @@ export function describeMinds(ctx: MindCtx): string[] {
     const m = minds[b.id];
     if (!m?.stance) continue;
     const who = b.kind === 'goblin' ? 'Goblinler' : b.kind === 'devriye' ? 'Devriye' : `${shownName(b, ctx)} [${b.id}]`;
-    let s = b.enc?.fighting ? `- ${who}: seninle dövüşüyor.` : `- ${who}: ${m.offer ? 'sana yardım etmeyi düşünüyor' : STANCE_LABEL[m.stance]} (neden: ${m.why}).`;
+    let s = b.enc?.fighting ? `- ${who}: seninle dövüşüyor.` : `- ${who}: ${m.offer ? 'sana yardım etmeyi düşünüyor' : m.stance === 'saldir' && b.kind === 'devriye' ? 'silahını çekti, teslim olmanı bekliyor' : STANCE_LABEL[m.stance]} (neden: ${m.why}).`;
     if (b.speech) s += ` KONUŞMA TARZI: ${b.speech}.${b.sample ? ` Tarz örneği (aynen kopyalama): "${b.sample}"` : ''}`;
     if (b.knows) s += ` BİLDİKLERİ (yalnızca bunları bilir; bilmediğini sorarsa "bilmiyorum" der): ${b.knows.replace(/\.+$/, '')}.`;
     const tsid = (b.kind === 'yolcu' ? b.companion?.home?.sid : b.sid) as SettlementId | undefined;
@@ -1381,7 +1504,7 @@ export function describeMinds(ctx: MindCtx): string[] {
     }
     if (m.impression) s += ` Sana bakışı: ${m.impression >= 3 ? 'ikna oldu, güveniyor' : m.impression > 0 ? 'biraz yumuşadı' : m.impression <= -3 ? 'kuşkulu, düşmanca' : 'kuşkusu arttı'}.`;
     s += ` BU TUR NİYETİ: ${intentFor(b, m, ctx)}`;
-    if (b.companion?.vouchedAt != null && ctx.minutes - b.companion.vouchedAt <= 10) s += ' Bu arada devriyeye oyuncuyu nerede ve ne hâlde bulduğunu kendi ağzından bir cümleyle anlatır (bir kez).';
+    if (b.companion?.vouchedAt != null && ctx.minutes - b.companion.vouchedAt <= 10) s += once(b, m, 'tanik', ctx.minutes, ' Bu arada devriyeye oyuncuyu nerede ve ne hâlde bulduğunu kendi ağzından bir cümleyle anlatır.', '');
     // Adını ancak kendi ağzından söyleyince bilinir; ilk sorusuna cevap aldıktan sonra kendini tanıtır
     if (unnamed(b, ctx) && b.kind === 'yolcu') s += m.answered > 0 && !m.offer ? ` KENDİNİ TANIT: bu tur sözünün içinde adını söyler ("${b.name.split(' ')[0]}").` : ' Adını henüz söylemedi; oyuncu adını bilmiyor.';
     lines.push(s);

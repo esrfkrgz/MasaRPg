@@ -91,7 +91,8 @@ export interface Arc {
   sagaId?: number;
   /** Bekleyen sahne */
   pending?: { readyAt: number; until: number };
-  lastScene?: { at: number; text: string };
+  /** told: anlatıldı; spot: anlatıldığı yer */
+  lastScene?: { at: number; text: string; told?: boolean; spot?: { sid: string | null; x: number; y: number } };
   history: string[];
   outcome?: string;
   parent?: string;
@@ -2915,14 +2916,32 @@ function attitudeWord(v: number): string {
   return v >= 50 ? 'sana bağlı dost' : v >= 20 ? 'sıcak' : v > -20 ? 'mesafeli' : v > -50 ? 'soğuk' : 'düşman';
 }
 
+/** Sahne anlatıldığı yerde geçerlidir: oyuncu uzaklaşınca kişileri de geride kalır */
+function sameSpot(s: { sid: string | null; x: number; y: number } | undefined, k: PlayerKnowledge): boolean {
+  if (!s) return true;
+  return s.sid || k.currentSettlement ? s.sid === (k.currentSettlement ?? null) : Math.hypot(s.x - k.x, s.y - k.y) * KM_PER_PX < 1.5;
+}
+
+/** Bu turda gönderilen hikâye sahneleri anlatıldı */
+export function storyScenesTold(c: PlayerCharacter, k: PlayerKnowledge) {
+  for (const a of (c.prog as { story?: StoryState } | undefined)?.story?.arcs ?? []) {
+    if (a.lastScene && !a.lastScene.told) Object.assign(a.lastScene, { told: true, spot: { sid: k.currentSettlement ?? null, x: k.x, y: k.y } });
+  }
+}
+
+/** Anlatılmış bir sahne oyuncunun cevabını bekliyor mu */
+export function storyAwaits(c: PlayerCharacter): boolean {
+  return !!(c.prog as { story?: StoryState } | undefined)?.story?.arcs.some((a) => a.status === 'suruyor' && a.awaiting && a.lastScene?.told);
+}
+
 export function describeStory(c: PlayerCharacter, k: PlayerKnowledge, now: number): string[] {
   const p = c.prog as (ReturnType<typeof prog> & { story?: StoryState }) | undefined;
   const st = p?.story;
   if (!st) return [];
   const lines: string[] = [];
   const known = st.arcs.filter((a) => a.status === 'suruyor' && a.known);
-  const recent = st.arcs.filter((a) => a.lastScene && now - a.lastScene.at <= 3 * HOUR);
-  for (const a of recent) lines.push(`HİKÂYE SAHNESİ (az önce yaşandı; kişiler hâlâ sahnede olabilir): ${a.lastScene!.text}`);
+  const recent = st.arcs.filter((a) => a.lastScene && now - a.lastScene.at <= 3 * HOUR && sameSpot(a.lastScene.spot, k));
+  for (const a of recent) lines.push(`HİKÂYE SAHNESİ (${a.lastScene!.told ? 'burada yaşandı, anlatıldı; yineleme' : 'az önce yaşandı; kişiler hâlâ sahnede olabilir'}): ${a.lastScene!.text}`);
   for (const a of st.arcs.filter((x) => x.status === 'suruyor' && x.awaiting)) {
     const def = beatOf(a, a.beat);
     if (def?.check) lines.push(`HİKÂYE TEPKİ BEKLİYOR (${a.title}): ${def.check.label}. Oyuncunun cevabını bekle; sonucu sen belirleme, motor zarı oyuncu konuşunca atar.`);

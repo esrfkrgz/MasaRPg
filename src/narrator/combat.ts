@@ -54,6 +54,14 @@ export interface Encounter {
   patrolContext?: string;
   /** Barışçıl karşılaşmada devriyenin kaç kez uyarı verdiği */
   warnings?: number;
+  /** Karşılaşma anlatıldı: durdurma ve sorgu emri bir daha gitmez */
+  told?: boolean;
+  /** Silah çekip yaptıkları uyarı anlatıldı */
+  warned?: boolean;
+  /** Teslim oldu; ceza için kaç kez karşı soru sordu (arrest.ts) */
+  surrendered?: number;
+  /** Silah çekiliyken uyarıya kaç tur aldırmadı */
+  stalled?: number;
   /** Serüvenin dövüşü (questEngine sonucu işler) */
   sagaId?: number;
   /** Partide olmayan ama yanında dövüşen biri: kaç düşmanı oyaladığı; oyuncu düşerse onu o taşır */
@@ -300,20 +308,18 @@ export function describeEncounter(e: Encounter): string {
   if (!e.hostile) {
     const pp = e.kind === 'patrol' ? patrolProfile(e.label) : null;
     if (pp) {
-      const parts = [
-        `KARŞILAŞMA: ${e.label}.`,
-        `Görünüşleri: ${pp.look}.`,
-        `Tavırları: ${pp.mandate}`,
-      ];
-      if (e.patrolContext) parts.push(`Durum: ${e.patrolContext}`);
-      if (e.warnings) parts.push('Uyarı: Devriyenin sabrı tükenmek üzere; elleri silahlarında, bir kez daha terslenir ya da emre uymazsan zor kullanacaklar.');
-      parts.push('Kararları: Henüz saldırmadılar ama edilgen değiller; konuşur, durmanı ve cevap vermeni ister, gerekirse geri dönmeni ya da yolu açmanı dayatırlar.');
+      // Durdurma bir kez olan bir olaydır; sonrasında ne yapacakları yalnızca KARARLAR'daki niyettir
+      const first = !e.told && e.surrendered == null;
+      const parts = [`KARŞILAŞMA: ${first ? e.label : `${e.label.split(/; | seni tanıdı/)[0]} karşında; seni zaten durdurdular`}.`, `Görünüşleri: ${pp.look}.`];
+      if (first) parts.push(`Tavırları: ${pp.mandate}`);
+      if (first && e.patrolContext) parts.push(`Durum: ${e.patrolContext}`);
+      if (e.warnings) parts.push('Uyarı: Devriyenin sabrı tükenmek üzere; bir kez daha terslenirse zor kullanacaklar.');
       return parts.join(' ');
     }
     return `KARŞILAŞMA: ${e.label}.`;
   }
   const foes = e.foes.map((f) => `${f.name} (${f.state === 'ayakta' ? `can ${f.hp}/${f.maxHp}` : f.state})`).join(', ');
-  return `KARŞILAŞMA (düşman${e.fighting ? `, dövüş sürüyor, ${e.round}. tur` : ', henüz dövüş başlamadı'}): ${e.label}. ${foes}.`;
+  return `KARŞILAŞMA (düşman${e.fighting ? `, dövüş sürüyor, ${e.round}. tur` : ', henüz dövüş başlamadı'}): ${e.kind === 'patrol' && e.warned && !e.fighting ? `${e.label.split(/; | seni tanıdı|,/)[0]} silahlarını doğrultmuş` : e.label}. ${foes}.`;
 }
 
 function alive(e: Encounter): Foe[] {
